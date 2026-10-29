@@ -1,0 +1,64 @@
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+_build/
+
+# STANDARDS.md section 5 required entries
+.worktrees/
+.env
+.env.*
+MACHINES.md
+data/
+outputs/
+*.log
+CLAUDE.local.md
+
+# Raster, vector and archive formats never enter git, wherever they sit
+*.tif
+*.tiff
+*.cog
+*.jp2
+*.vrt
+*.zarr/
+*.nc
+*.h5
+*.hdf5
+*.zip
+*.tar
+*.tar.gz
+*.parquet
+*.feather
+*.npy
+*.npz
+*.gpkg
+*.geojson
+*.shp
+*.shx
+*.dbf
+*.prj
+
+# Scratch and intermediate
+scratch/
+tmp/
+
+# data/ is ignored above; the source manifest required by the research-code profile is tracked
+!data/
+data/*
+!data/SOURCES.md
+
+# dbt and DuckDB
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+logs/
+*.duckdb
+*.duckdb.wal

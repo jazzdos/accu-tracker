@@ -1,0 +1,33 @@
+name: accu-tracker
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pandas
+  - geopandas
+  - pyogrio
+  - rasterio
+  - rioxarray
+  - xarray
+  - xarray-spatial
+  - dask
+  - pystac-client
+  - odc-stac
+  - odc-geo
+  - scikit-learn
+  - scipy
+  - pyarrow
+  - python-duckdb
+  - dbt-core
+  - dbt-duckdb
+  - matplotlib
+  - leafmap
+  - jupyterlab
+  - ipykernel
+  - nbformat
+  - pyyaml
+  - pytest
+  - ruff
+  - mypy
+  - pip

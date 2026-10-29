@@ -1,0 +1,49 @@
+# accu-tracker
+
+Tracks changes in the Clean Energy Regulator's ACCU Scheme project register (monthly CSV) as a type-2 history, joins the area-based project boundaries from data.gov.au, and measures Sentinel-2 NDVI trends inside WA planting and plantation project areas.
+Design: `docs/plans/2026-10-29-design.md`. Stage 1 plan: `docs/plans/2026-10-29-stage-1.md`. Framework findings: `docs/research/framework-findings.md`.
+
+## Verification
+
+Run in this order, one command per line, so a failure names its step:
+
+```
+conda activate accu-tracker
+ruff check src tests
+ruff format --check src tests
+mypy src
+pytest -q
+```
+
+A deliberately red test is marked `xfail(strict=True)` so it fails the gate once it starts passing. `pytest -q` builds the whole pipeline on `tests/fixtures/` (20 projects, 2 register snapshots, 5 boundaries) in a temporary data root; it never touches the network or `~/data`.
+
+dbt by hand: `ACCU_TRACKER_DUCKDB=~/data/accu-tracker/curated/accu.duckdb dbt build --project-dir dbt --profiles-dir dbt`.
+
+## Layout
+
+```text
+CLAUDE.md  AGENTS.md  README.md  geospatial-practices.md
+environment.yml  pyproject.toml
+src/accu_tracker/     # ingest, boundaries, load, snapshots (dbt driver), budget, s2_trend, cli
+dbt/                  # dbt project: models/{staging,marts}, snapshots, tests, macros, profiles.yml
+notebooks/  tests/  tests/fixtures/  data/SOURCES.md  outputs/
+docs/{plans,decisions,handoffs,research}/
+.github/workflows/ci.yml
+```
+
+Data root is `~/data/accu-tracker/{raw,external,interim,curated,reports}` (override with `ACCU_TRACKER_DATA`). Only `data/SOURCES.md` is tracked under `data/`. The DuckDB file is `curated/accu.duckdb` (override with `ACCU_TRACKER_DUCKDB`).
+
+## Rules
+
+- Every dataset gets a row in `data/SOURCES.md` (URL, licence, fetch date, checksum, CRS, redistribute_public) in the commit that first uses it. `accu-tracker ingest` writes the row. Never export or publish a dataset whose `redistribute_public` is not true.
+- Raw snapshots under `raw/register/<as_of>/` and `raw/boundaries/<as_of>/` are append-only: a snapshot folder is never rewritten, and a re-download whose checksum matches an existing snapshot is discarded.
+- Fixed CRS pair: vectors are stored in EPSG:7844 (GDA2020 geographic, the source CRS); every area and the Sentinel-2 grid use EPSG:3577 (GDA94 / Australian Albers, DEA's grid). Code asserts both with `geoframe.crs.expect_epsg`; nothing infers a CRS from coordinates.
+- Record the source CRS, operation CRS and units with every output.
+- Notebooks follow the geospatial-framework module skeleton: setup and data download first, outputs to `outputs/`.
+- Nothing downloads without `--yes` (metered connection). Agents never install packages.
+
+## Locked decisions
+
+- conda with `environment.yml`, not uv; one environment per project (geospatial-framework ADR 0001).
+- dbt-duckdb owns transforms, history and data tests; Python owns ingest, curation and rasters (design 2026-10-29).
+- Stage 1 subset for rasters: WA environmental plantings and plantation forestry projects with a polygon; tables hold every project (design 2026-10-29).

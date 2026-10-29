@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "accu-tracker"
+version = "0.1.0"
+description = "ACCU Scheme project register change tracker: SCD2 history, project areas, Sentinel-2 vegetation trends"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+# Runtime dependencies come from environment.yml (geospatial-framework ADR 0001).
+dependencies = ["geoframe>=0.1.0"]
+
+[project.scripts]
+accu-tracker = "accu_tracker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+accu_tracker = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+# pandas, geopandas and duckdb return Any from most accessors; keep the rest of strict.
+warn_return_any = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
