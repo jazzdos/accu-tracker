@@ -14,11 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check out geospatial-framework (private; read token)
+      - name: Check out geospatial-framework (private; read-only deploy key)
         uses: actions/checkout@v4
         with:
           repository: jazzdos/geospatial-framework
-          token: ${{ secrets.GEOFRAME_READ_TOKEN }}
+          ssh-key: ${{ secrets.GEOFRAME_DEPLOY_KEY }}
           path: .geospatial-framework
 
       - name: Create the conda environment
