@@ -18,7 +18,7 @@ dependencies:
   - scikit-learn
   - scipy
   - pyarrow
-  - python-duckdb
+  - python-duckdb>=1.5,<2
   - dbt-core
   - dbt-duckdb
   - matplotlib
