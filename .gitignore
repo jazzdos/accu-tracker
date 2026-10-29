@@ -62,3 +62,6 @@ dbt/logs/
 logs/
 *.duckdb
 *.duckdb.wal
+.geospatial-framework/
+.ci-data/
+dbt/.user.yml

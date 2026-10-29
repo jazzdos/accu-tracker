@@ -1,0 +1,252 @@
+"""Fetch or register raw snapshots of the register and the project areas.
+
+Snapshots are append-only under ``raw/<dataset>/<as_of>/``. Nothing here
+reaches the network unless the caller passes a ``fetch`` callable; the CLI
+only passes ``http_fetch`` after ``--yes`` (metered connection). Every
+snapshot gets a row in ``data/SOURCES.md`` (template rule).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import urllib.request
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Literal
+
+from geoframe.data import sha256sum
+
+from accu_tracker.config import BOUNDARIES_FILENAME, REGISTER_FILENAME, Paths
+from accu_tracker.schema import check_header, parse_header
+from accu_tracker.sources import SourceRow, upsert
+
+REGISTER_URL = "https://cer.gov.au/document/accu-scheme-project-register-0"
+REGISTER_LICENCE = "CC BY 4.0 (cer.gov.au copyright policy)"
+REGISTER_ATTRIBUTION = (
+    "Based on Clean Energy Regulator material licensed under a "
+    "Creative Commons Attribution 4.0 licence"
+)
+CKAN_PACKAGE_ID = "4eac1209-869f-466f-b583-70ffded90a56"
+CKAN_PACKAGE_URL = f"https://data.gov.au/data/api/3/action/package_show?id={CKAN_PACKAGE_ID}"
+BOUNDARIES_RESOURCE_ID = "f696a1cb-be0c-42cc-8a2b-98d77f923f83"
+BOUNDARIES_LICENCE = "CC BY 4.0 (CKAN license_id cc-by-4.0)"
+BOUNDARIES_CRS = "EPSG:7844"
+BOUNDARIES_MEMBER = "ACCU_ProjectAreas.shp"
+
+Dataset = Literal["register", "boundaries"]
+Fetch = Callable[[str], tuple[bytes, dict[str, str]]]
+
+
+def http_fetch(url: str) -> tuple[bytes, dict[str, str]]:
+    """GET ``url`` and return the body with lower-cased headers. Only the CLI calls this."""
+    with urllib.request.urlopen(url, timeout=600) as response:  # noqa: S310 - fixed URLs above
+        return response.read(), {key.lower(): value for key, value in response.headers.items()}
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    dataset: Dataset
+    as_of: str
+    path: Path
+    checksum: str
+    created: bool
+    """False when the bytes matched a snapshot already on disk (nothing written)."""
+
+
+def as_of_from_headers(headers: dict[str, str], fallback: str) -> str:
+    """ISO date of the HTTP ``Last-Modified`` header, or ``fallback`` when absent."""
+    value = headers.get("last-modified")
+    if not value:
+        return fallback
+    return parsedate_to_datetime(value).date().isoformat()
+
+
+def validate_as_of(as_of: str) -> str:
+    """Return ``as_of`` when it is a plain ISO date (it becomes a folder name under raw/)."""
+    try:
+        valid = date.fromisoformat(as_of).isoformat() == as_of
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise ValueError(f"as-of {as_of!r} is not an ISO date (YYYY-MM-DD)")
+    return as_of
+
+
+def validate_register_bytes(data: bytes) -> None:
+    """Raise unless ``data`` is a CSV with the expected register header (e.g. not an HTML page)."""
+    check_header(parse_header(data))
+
+
+def validate_boundaries_bytes(data: bytes) -> None:
+    """Raise unless ``data`` is a zip holding the ``ACCU_ProjectAreas`` shapefile."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise ValueError("project areas download is not a zip archive")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = [name.rsplit("/", 1)[-1] for name in archive.namelist()]
+    if BOUNDARIES_MEMBER not in names:
+        raise ValueError(f"project areas zip has no {BOUNDARIES_MEMBER} member")
+
+
+def boundaries_resource(package: dict[str, object]) -> dict[str, str | None]:
+    """The project-areas zip resource from a CKAN ``package_show`` response."""
+    result = package.get("result")
+    resources = result.get("resources", []) if isinstance(result, dict) else []
+    for resource in resources:
+        if isinstance(resource, dict) and resource.get("id") == BOUNDARIES_RESOURCE_ID:
+            return {
+                str(key): None if value is None else str(value) for key, value in resource.items()
+            }
+    raise ValueError(
+        f"CKAN package {CKAN_PACKAGE_ID} has no resource {BOUNDARIES_RESOURCE_ID}; "
+        "the dataset layout changed"
+    )
+
+
+def existing_checksums(paths: Paths, dataset: Dataset) -> dict[str, str]:
+    snapshots = paths.register_snapshots() if dataset == "register" else paths.boundary_snapshots()
+    return {sha256sum(path): as_of for as_of, path in snapshots}
+
+
+def store_snapshot(
+    paths: Paths,
+    dataset: Dataset,
+    as_of: str,
+    data: bytes,
+    filename: str,
+    sidecars: dict[str, str] | None = None,
+) -> Snapshot:
+    """Write ``data`` under ``raw/<dataset>/<as_of>/`` unless an identical snapshot exists."""
+    validate_as_of(as_of)
+    checksum = hashlib.sha256(data).hexdigest()
+    known = existing_checksums(paths, dataset)
+    if checksum in known:
+        folder = paths.raw / dataset / known[checksum]
+        return Snapshot(dataset, known[checksum], folder / filename, checksum, created=False)
+    folder = paths.raw / dataset / as_of
+    if folder.exists():
+        raise FileExistsError(f"{folder} exists with different content; snapshots are append-only")
+    folder.mkdir(parents=True)
+    target = folder / filename
+    target.write_bytes(data)
+    for name, text in (sidecars or {}).items():
+        (folder / name).write_text(text, encoding="utf-8")
+    if sha256sum(target) != checksum:
+        raise OSError(f"checksum mismatch after writing {target}")
+    return Snapshot(dataset, as_of, target, checksum, created=True)
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def _require_as_of(as_of: str | None) -> str:
+    if as_of is None:
+        raise ValueError("--as-of YYYY-MM-DD is required with --from-file")
+    return as_of
+
+
+def _require_fetch(fetch: Fetch | None) -> Fetch:
+    if fetch is None:
+        raise ValueError("downloading needs --yes on a metered connection (no fetch function)")
+    return fetch
+
+
+def ingest_register(
+    paths: Paths,
+    *,
+    sources_md: Path,
+    fetch: Fetch | None = None,
+    from_file: Path | None = None,
+    as_of: str | None = None,
+    today: str | None = None,
+) -> Snapshot:
+    """Snapshot the register CSV from the CER site, or register a local copy."""
+    fetched_on = today or _today()
+    sidecars: dict[str, str] = {}
+    if from_file is not None:
+        data, snapshot_as_of = from_file.read_bytes(), _require_as_of(as_of)
+        mode = f"registered from {from_file.name}"
+    else:
+        data, headers = _require_fetch(fetch)(REGISTER_URL)
+        snapshot_as_of = as_of or as_of_from_headers(headers, fetched_on)
+        sidecars["headers.json"] = json.dumps(headers, indent=2, sort_keys=True)
+        mode = "downloaded"
+    validate_register_bytes(data)
+    snapshot = store_snapshot(paths, "register", snapshot_as_of, data, REGISTER_FILENAME, sidecars)
+    upsert(
+        sources_md,
+        SourceRow(
+            source="CER ACCU Scheme project register",
+            url=REGISTER_URL,
+            licence=REGISTER_LICENCE,
+            fetch_date=fetched_on,
+            checksum=snapshot.checksum,
+            crs="n/a (tabular; Project location is a state name)",
+            redistribute_public="true",
+            notes=(
+                f"snapshot as_of {snapshot.as_of}, {mode}; "
+                f"raw/register/{snapshot.as_of}/{REGISTER_FILENAME}; {REGISTER_ATTRIBUTION}"
+            ),
+        ),
+    )
+    return snapshot
+
+
+def ingest_boundaries(
+    paths: Paths,
+    *,
+    sources_md: Path,
+    fetch: Fetch | None = None,
+    from_file: Path | None = None,
+    as_of: str | None = None,
+    today: str | None = None,
+) -> Snapshot:
+    """Snapshot the project-areas zip via the data.gov.au CKAN API, or register a local copy."""
+    fetched_on = today or _today()
+    sidecars: dict[str, str] = {}
+    url = f"https://data.gov.au/data/dataset/{CKAN_PACKAGE_ID}"
+    if from_file is not None:
+        data, snapshot_as_of = from_file.read_bytes(), _require_as_of(as_of)
+        mode = f"registered from {from_file.name}"
+    else:
+        get = _require_fetch(fetch)
+        package_bytes, _ = get(CKAN_PACKAGE_URL)
+        package: dict[str, object] = json.loads(package_bytes)
+        resource = boundaries_resource(package)
+        resource_url = resource.get("url")
+        if not resource_url:
+            raise ValueError("CKAN project areas resource has no url")
+        url = resource_url
+        modified = resource.get("last_modified") or resource.get("metadata_modified")
+        snapshot_as_of = as_of or (modified or fetched_on)[:10]
+        data, _ = get(url)
+        sidecars["ckan-package-show.json"] = package_bytes.decode("utf-8")
+        mode = "downloaded"
+    validate_boundaries_bytes(data)
+    snapshot = store_snapshot(
+        paths, "boundaries", snapshot_as_of, data, BOUNDARIES_FILENAME, sidecars
+    )
+    upsert(
+        sources_md,
+        SourceRow(
+            source="ACCU Scheme project areas (data.gov.au)",
+            url=url,
+            licence=BOUNDARIES_LICENCE,
+            fetch_date=fetched_on,
+            checksum=snapshot.checksum,
+            crs=BOUNDARIES_CRS,
+            redistribute_public="true",
+            notes=(
+                f"snapshot as_of {snapshot.as_of}, {mode}; "
+                f"raw/boundaries/{snapshot.as_of}/{BOUNDARIES_FILENAME}; "
+                "layer ACCU_ProjectAreas; whole cadastral parcels, not CEAs"
+            ),
+        ),
+    )
+    return snapshot

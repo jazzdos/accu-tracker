@@ -1,0 +1,36 @@
+version: 2
+
+models:
+  - name: stg_register
+    description: Every register snapshot, typed. One row per (as_of, project_id).
+    columns:
+      - name: project_id
+        tests: [not_null]
+      - name: as_of
+        tests: [not_null]
+      - name: date_registered
+        tests: [not_null]
+  - name: stg_register_current
+    description: The latest snapshot only.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+  - name: stg_project_state
+    columns:
+      - name: state
+        tests: [not_null]
+  - name: stg_issuance
+    columns:
+      - name: unit_type
+        tests:
+          - accepted_values:
+              values: ["KACCU", "NKACCU"]
+      - name: units_issued
+        tests: [not_null]
+  - name: stg_boundaries
+    description: Latest curated project areas without geometry.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+      - name: area_ha_3577
+        tests: [not_null]

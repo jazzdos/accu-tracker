@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out geospatial-framework (private; read token)
+        uses: actions/checkout@v4
+        with:
+          repository: jazzdos/geospatial-framework
+          token: ${{ secrets.GEOFRAME_READ_TOKEN }}
+          path: .geospatial-framework
+
+      - name: Create the conda environment
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment.yml
+          cache-environment: true
+
+      - name: Install geoframe and this package
+        run: |
+          pip install -e .geospatial-framework --no-deps --no-build-isolation
+          pip install -e . --no-deps --no-build-isolation
+
+      - name: Lint
+        run: ruff check src tests notebooks
+
+      - name: Format check
+        run: ruff format --check src tests notebooks
+
+      - name: Type check
+        run: mypy src
+
+      - name: Tests
+        run: pytest -q
+
+      - name: Pipeline smoke test on the committed fixture
+        run: |
+          python tests/fixture_root.py .ci-data
+          export ACCU_TRACKER_DATA="$PWD/.ci-data"
+          accu-tracker curate boundaries
+          accu-tracker load
+          accu-tracker dbt snapshot-all
+          accu-tracker dbt build

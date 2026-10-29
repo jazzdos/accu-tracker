@@ -1,0 +1,7 @@
+# Test fixture
+
+Twenty WA environmental-planting and plantation projects from the CER ACCU Scheme project register (snapshot 2026-10-20, CC BY 4.0, "Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 licence") and five of their project areas from data.gov.au `accu_project_mapping` (2026-09-17, CC BY 4.0), geometries simplified at 0.0005 degrees with `AREA_HA` recomputed in EPSG:3577.
+
+`register_2026-11-20.csv` is synthetic: the same 20 rows with EOP100702 renamed (tracked), ERF101339 revoked (tracked), EOP100754 given 1,000 more KACCUs in FY 2026/27 (issuance only), EOP100974 moved to another method (tracked; its old method is absent from the latest register), EOP100636's Notes edited (untracked), plus the real row for ERF101385 as a new project. `vegetation_trend.csv` is synthetic with known slopes (`make_fixture.py`, `TREND_SLOPES`); ERF101309 has one year (2020) with too few observations; ERF101365 has a post-registration spike in 2022 and EOP100754's post-registration values sit 0.05 above its 2013 value, so the Theil-Sen tests cannot pass with a mean, a least-squares fit or pre-registration years included.
+
+Regenerate with `make_fixture.py` (module docstring); the pipeline tests read these files only.

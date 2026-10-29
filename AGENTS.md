@@ -9,8 +9,8 @@ Run in this order, one command per line, so a failure names its step:
 
 ```
 conda activate accu-tracker
-ruff check src tests
-ruff format --check src tests
+ruff check src tests notebooks
+ruff format --check src tests notebooks
 mypy src
 pytest -q
 ```

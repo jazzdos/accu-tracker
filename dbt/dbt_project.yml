@@ -1,0 +1,29 @@
+name: accu_tracker
+version: "0.1.0"
+config-version: 2
+profile: accu_tracker
+
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Register snapshot date to replay; null means the latest as_of in stg_register.
+  as_of: null
+  # Clear observations an annual NDVI median needs to count towards a trend.
+  min_observations: 3
+
+models:
+  accu_tracker:
+    +materialized: table
+    staging:
+      +schema: staging
+    marts:
+      +schema: marts
+
+snapshots:
+  accu_tracker:
+    +schema: snapshots

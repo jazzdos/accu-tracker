@@ -1,0 +1,132 @@
+"""Load raw snapshots into DuckDB schema ``raw`` for dbt to transform.
+
+The register is read all-varchar with its 73 headers renamed to snake case;
+typing happens in dbt staging so a format change in the CSV fails a dbt test,
+not a Python cast. Extension auto-install and auto-load are switched off so
+nothing reaches the network (metered connection).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import duckdb
+
+from accu_tracker.config import Paths
+from accu_tracker.schema import REGISTER_COLUMNS, check_header
+
+VEGETATION_TREND_DDL = """
+create or replace table raw.vegetation_trend (
+    project_id varchar,
+    year integer,
+    ndvi_median double,
+    ndvi_mean double,
+    valid_fraction double,
+    pixel_count bigint,
+    observation_count integer,
+    item_ids varchar,
+    crs varchar,
+    resolution_m double,
+    window_start date,
+    window_end date,
+    run_at timestamp
+)
+"""
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def connect(paths: Paths) -> duckdb.DuckDBPyConnection:
+    paths.duckdb.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(paths.duckdb))
+    con.execute("set autoinstall_known_extensions = false")
+    con.execute("set autoload_known_extensions = false")
+    con.execute("create schema if not exists raw")
+    return con
+
+
+def _literal(path: Path) -> str:
+    return "'" + str(path).replace("'", "''") + "'"
+
+
+def _as_of_literal(as_of: str) -> str:
+    if not ISO_DATE.match(as_of):
+        raise ValueError(f"snapshot folder {as_of!r} is not an ISO date")
+    return f"date '{as_of}'"
+
+
+def csv_header(con: duckdb.DuckDBPyConnection, csv_path: Path) -> list[str]:
+    relation = con.sql(
+        f"select * from read_csv({_literal(csv_path)}, header = true, all_varchar = true) limit 0"
+    )
+    return list(relation.columns)
+
+
+def load_register(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    snapshots = paths.register_snapshots()
+    if not snapshots:
+        raise FileNotFoundError(f"no register snapshots under {paths.register_dir}")
+    selects = []
+    for as_of, csv_path in snapshots:
+        check_header(csv_header(con, csv_path))
+        renames = ", ".join(
+            f'"{source}" as {target}' for source, target in REGISTER_COLUMNS.items()
+        )
+        selects.append(
+            f"select {renames}, {_as_of_literal(as_of)} as as_of, "
+            f"'{csv_path.name}' as source_file "
+            f"from read_csv({_literal(csv_path)}, header = true, all_varchar = true)"
+        )
+    con.execute("create or replace table raw.register_snapshots as " + " union all ".join(selects))
+    return _count(con, "raw.register_snapshots")
+
+
+def load_boundaries(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    files = sorted(paths.boundaries_curated.glob("*.parquet"))
+    if not files:
+        raise FileNotFoundError(
+            f"no curated boundaries under {paths.boundaries_curated}; "
+            "run `accu-tracker curate boundaries`"
+        )
+    selects = [f"select * exclude (geometry) from read_parquet({_literal(f)})" for f in files]
+    con.execute("create or replace table raw.boundaries as " + " union all by name ".join(selects))
+    return _count(con, "raw.boundaries")
+
+
+def load_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(VEGETATION_TREND_DDL)
+    if paths.vegetation_trend.is_file():
+        con.execute(
+            "insert into raw.vegetation_trend by name "
+            f"select * from read_parquet({_literal(paths.vegetation_trend)})"
+        )
+    return _count(con, "raw.vegetation_trend")
+
+
+def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
+    row = con.sql(f"select count(*) from {table}").fetchone()
+    return int(row[0]) if row else 0
+
+
+def load_all(paths: Paths) -> dict[str, int]:
+    """(Re)build every ``raw`` table from the data root in one transaction; returns row counts.
+
+    Any failure rolls back, so ``raw`` keeps the previous load and dbt never sees a half-built
+    schema.
+    """
+    con = connect(paths)
+    try:
+        con.begin()
+        try:
+            counts = {
+                "register_snapshots": load_register(con, paths),
+                "boundaries": load_boundaries(con, paths),
+                "vegetation_trend": load_vegetation_trend(con, paths),
+            }
+        except BaseException:
+            con.rollback()
+            raise
+        con.commit()
+        return counts
+    finally:
+        con.close()

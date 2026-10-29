@@ -1,0 +1,7 @@
+accu_tracker:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('ACCU_TRACKER_DUCKDB') }}"
+      threads: 1

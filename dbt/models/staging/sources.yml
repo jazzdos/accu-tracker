@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Tables written by `accu-tracker load` from the data root.
+    schema: raw
+    tables:
+      - name: register_snapshots
+        description: Every register CSV snapshot, all varchar, with as_of and source_file.
+      - name: boundaries
+        description: Curated project areas without geometry (area_ha_3577 measured in EPSG:3577).
+      - name: vegetation_trend
+        description: Annual NDVI zonal statistics per project from `accu-tracker s2 run`.

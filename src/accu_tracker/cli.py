@@ -1,0 +1,195 @@
+"""Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
+
+Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
+applies to ``ingest`` without ``--from-file`` and to ``s2 run``; ``s2 estimate``
+prints the download budget first so the decision is informed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from accu_tracker import budget, s2_trend
+from accu_tracker.boundaries import curate
+from accu_tracker.config import Paths
+from accu_tracker.ingest import http_fetch, ingest_boundaries, ingest_register
+from accu_tracker.load import load_all
+from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
+
+METERED_MESSAGE = "refusing to download on a metered connection without --yes"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="accu-tracker", description=__doc__)
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=None,
+        help="data root (default $ACCU_TRACKER_DATA or ~/data/accu-tracker)",
+    )
+    parser.add_argument(
+        "--duckdb",
+        type=Path,
+        default=None,
+        help="DuckDB file (default $ACCU_TRACKER_DUCKDB or <data-root>/curated)",
+    )
+    groups = parser.add_subparsers(dest="group", required=True)
+
+    ingest = groups.add_parser("ingest", help="store a register or boundaries snapshot")
+    datasets = ingest.add_subparsers(dest="dataset", required=True)
+    for dataset in ("register", "boundaries"):
+        sub = datasets.add_parser(dataset)
+        sub.add_argument(
+            "--from-file",
+            type=Path,
+            default=None,
+            help="store this local file instead of downloading",
+        )
+        sub.add_argument(
+            "--as-of", default=None, help="snapshot date YYYY-MM-DD (with --from-file)"
+        )
+        sub.add_argument("--yes", action="store_true", help="allow the download")
+        sub.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+
+    curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
+    curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
+    curate_sub.add_argument("--as-of", default=None, help="raw snapshot to curate (default latest)")
+
+    groups.add_parser("load", help="load every raw snapshot into DuckDB schema raw")
+
+    dbt = groups.add_parser("dbt").add_subparsers(dest="command", required=True)
+    for command in ("snapshot-all", "build"):
+        dbt.add_parser(command).add_argument("--project-dir", type=Path, default=PROJECT_DIR)
+
+    s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
+    for command in ("estimate", "run"):
+        sub = s2.add_parser(command)
+        selection = sub.add_mutually_exclusive_group()
+        selection.add_argument("--sample", type=int, default=20, help="stratified sample size")
+        selection.add_argument("--full", action="store_true", help="every project in the subset")
+        selection.add_argument("--only", nargs="+", default=None, metavar="PROJECT_ID")
+        sub.add_argument("--years", nargs="+", type=int, default=list(budget.YEARS))
+        sub.add_argument("--cap-gb", type=float, default=budget.DEFAULT_CAP_GB)
+        sub.add_argument("--observations", type=int, default=budget.ASSUMED_OBS_PER_WINDOW)
+        if command == "run":
+            sub.add_argument("--yes", action="store_true", help="allow the download")
+    return parser
+
+
+def _ingest(args: argparse.Namespace, paths: Paths) -> int:
+    if args.from_file is None and not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    ingest = ingest_register if args.dataset == "register" else ingest_boundaries
+    snapshot = ingest(
+        paths,
+        sources_md=args.sources,
+        fetch=http_fetch if args.from_file is None else None,
+        from_file=args.from_file,
+        as_of=args.as_of,
+    )
+    state = "stored" if snapshot.created else "unchanged"
+    print(f"{snapshot.dataset} {snapshot.as_of} {state}: {snapshot.path}")
+    return 0
+
+
+def _curate(args: argparse.Namespace, paths: Paths) -> int:
+    snapshots = paths.boundary_snapshots()
+    if not snapshots:
+        print(
+            "no raw boundaries snapshot; run `accu-tracker ingest boundaries` first",
+            file=sys.stderr,
+        )
+        return 1
+    if args.as_of is None:
+        as_of, zip_path = snapshots[-1]
+    else:
+        matches = [(a, p) for a, p in snapshots if a == args.as_of]
+        if not matches:
+            print(f"no raw boundaries snapshot for {args.as_of}", file=sys.stderr)
+            return 1
+        as_of, zip_path = matches[0]
+    out = paths.boundaries_parquet(as_of)
+    gdf = curate(zip_path, as_of, out)
+    print(f"boundaries {as_of}: {len(gdf)} polygons -> {out}")
+    return 0
+
+
+def _load(paths: Paths) -> int:
+    for name, count in load_all(paths).items():
+        print(f"{name}: {count}")
+    return 0
+
+
+def _dbt(args: argparse.Namespace, paths: Paths) -> int:
+    if args.command == "snapshot-all":
+        as_ofs = snapshot_all(paths, project_dir=args.project_dir)
+        print(f"snapshotted {len(as_ofs)} register dates: {', '.join(as_ofs)}")
+    else:
+        build(paths, project_dir=args.project_dir)
+        print("dbt build passed")
+    return 0
+
+
+def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Project]:
+    projects = s2_trend.load_subset(paths)
+    if args.only:
+        wanted = set(args.only)
+        projects = [p for p in projects if p.project_id in wanted]
+        missing = wanted - {p.project_id for p in projects}
+        if missing:
+            raise ValueError(f"not in the subset: {', '.join(sorted(missing))}")
+        return projects
+    if args.full:
+        return projects
+    return s2_trend.stratified_sample(projects, args.sample)
+
+
+def _s2(args: argparse.Namespace, paths: Paths) -> int:
+    projects = _select_projects(args, paths)
+    pixels = [
+        budget.bbox_pixels(p.geometry, p.geometry_crs, s2_trend.RESOLUTION_M) for p in projects
+    ]
+    estimate = budget.estimate(
+        pixels, years=args.years, observations=args.observations, cap_gb=args.cap_gb
+    )
+    print(estimate.summary())
+    if args.command == "estimate":
+        return 0
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    if estimate.over_cap:
+        print(
+            f"estimate exceeds the cap of {args.cap_gb} GB; raise --cap-gb or shrink the selection",
+            file=sys.stderr,
+        )
+        return 2
+    written = s2_trend.run(paths, projects, args.years)
+    print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    paths = Paths.from_env(root=args.data_root, duckdb=args.duckdb)
+    try:
+        if args.group == "ingest":
+            return _ingest(args, paths)
+        if args.group == "curate":
+            return _curate(args, paths)
+        if args.group == "load":
+            return _load(paths)
+        if args.group == "dbt":
+            return _dbt(args, paths)
+        return _s2(args, paths)
+    except (DbtError, ValueError, FileNotFoundError, FileExistsError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

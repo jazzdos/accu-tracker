@@ -1,0 +1,72 @@
+version: 2
+
+models:
+  - name: dim_project
+    description: Type-2 project history; one row per project per tracked change.
+    columns:
+      - name: project_sk
+        tests: [unique, not_null]
+      - name: project_id
+        tests: [not_null]
+      - name: valid_from
+        tests: [not_null]
+      - name: method
+        tests:
+          - relationships:
+              to: ref('dim_method')
+              field: method
+  - name: dim_method
+    columns:
+      - name: method
+        tests: [unique, not_null]
+      - name: method_family
+        tests:
+          - accepted_values:
+              values:
+                - HIR
+                - savanna
+                - soil carbon
+                - plantation forestry
+                - environmental plantings
+                - other vegetation
+                - other
+  - name: fct_issuance
+    description: Units issued per project, unit type and financial year (blank cells are 0).
+    columns:
+      - name: issuance_sk
+        tests: [unique, not_null]
+      - name: unit_type
+        tests:
+          - accepted_values:
+              values: ["KACCU", "NKACCU"]
+      - name: project_id
+        tests:
+          - relationships:
+              to: ref('stg_register_current')
+              field: project_id
+  - name: fct_project_area
+    description: One row per project polygon with its register family and states.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+      - name: area_ha_3577
+        tests: [not_null]
+  - name: missing_boundaries
+    description: Mapped projects with no polygon in the latest project-areas layer.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+  - name: fct_vegetation_trend
+    columns:
+      - name: project_id
+        tests: [not_null]
+      - name: year
+        tests: [not_null]
+      - name: crs
+        tests:
+          - accepted_values:
+              values: ["EPSG:3577"]
+  - name: fct_vegetation_summary
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
