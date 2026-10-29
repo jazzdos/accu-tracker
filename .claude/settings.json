@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "geospatial-framework": {
+      "source": {
+        "source": "github",
+        "repo": "jazzdos/geospatial-framework"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "geospatial@geospatial-framework": true
+  }
+}
