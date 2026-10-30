@@ -51,6 +51,10 @@ whether credits are justified.
 
 ## Job-ad sweep (2026-10-30, unverified)
 
+The reference list is now geospatial-framework `docs/research/2026-10-30-wa-gis-job-skills.md`
+(ca6a205): 52 ads, with SQL 14, web mapping 15, field apps 4 and Power BI or Tableau 6. The
+table below is the first count from the brainstorm session.
+
 50 WA GIS ads after dedupe (13 government, 12 carbon and small consultancy, 25 resources and
 large consultancy), mostly closed ads from 2024 to 2026 read from search snippets. Not run
 through claim-verifier; treat counts as a rough guide.
