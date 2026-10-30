@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "storiesDir": "stories",
+  "merge": "self",
+  "gates": {
+    "test": {
+      "kind": "command",
+      "run": "conda run -n accu-tracker pytest -q"
+    },
+    "lint": {
+      "kind": "command",
+      "run": "conda run -n accu-tracker sh -c 'ruff check src tests notebooks && ruff format --check src tests notebooks && mypy src'"
+    }
+  },
+  "defaults": {
+    "feature": [
+      "test",
+      "lint"
+    ],
+    "bug": [
+      "test",
+      "lint"
+    ],
+    "chore": [
+      "test",
+      "lint"
+    ]
+  },
+  "gateLock": true,
+  "budgets": {
+    "maxStalls": 3,
+    "maxFixRoundsPerStory": 3
+  }
+}

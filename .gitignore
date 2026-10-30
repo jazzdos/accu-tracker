@@ -66,5 +66,6 @@ logs/
 .ci-data/
 dbt/.user.yml
 
-# git worktrees
+# git worktrees and story-board local state
 .worktrees/
+.agents/shousper-stories/local/
