@@ -2,8 +2,11 @@
 
 Snapshots are append-only under ``raw/<dataset>/<as_of>/``. Nothing here
 reaches the network unless the caller passes a ``fetch`` callable; the CLI
-only passes ``http_fetch`` after ``--yes`` (metered connection). Every
-snapshot gets a row in ``data/SOURCES.md`` (template rule).
+only passes ``http_fetch`` after ``--yes`` (metered connection). Every fetch
+is logged to ``manifest/fetches.jsonl`` in the data root. The ``data/SOURCES.md``
+row is written only for a new dataset or changed terms (URL, licence, CRS or
+redistribute_public), so its fetch date and checksum record the first fetch or
+the last change of terms.
 """
 
 from __future__ import annotations
@@ -23,8 +26,9 @@ from typing import Literal
 from geoframe.data import sha256sum
 
 from accu_tracker.config import BOUNDARIES_FILENAME, REGISTER_FILENAME, Paths
+from accu_tracker.fetchlog import record_fetch
 from accu_tracker.schema import check_header, parse_header
-from accu_tracker.sources import SourceRow, upsert
+from accu_tracker.sources import SourceRow
 
 REGISTER_URL = "https://cer.gov.au/document/accu-scheme-project-register-0"
 REGISTER_LICENCE = "CC BY 4.0 (cer.gov.au copyright policy)"
@@ -179,9 +183,14 @@ def ingest_register(
         mode = "downloaded"
     validate_register_bytes(data)
     snapshot = store_snapshot(paths, "register", snapshot_as_of, data, REGISTER_FILENAME, sidecars)
-    upsert(
-        sources_md,
-        SourceRow(
+    record_fetch(
+        paths,
+        sources_md=sources_md,
+        dataset="register",
+        as_of=snapshot.as_of,
+        path=snapshot.path,
+        created=snapshot.created,
+        row=SourceRow(
             source="CER ACCU Scheme project register",
             url=REGISTER_URL,
             licence=REGISTER_LICENCE,
@@ -210,7 +219,8 @@ def ingest_boundaries(
     """Snapshot the project-areas zip via the data.gov.au CKAN API, or register a local copy."""
     fetched_on = today or _today()
     sidecars: dict[str, str] = {}
-    url = f"https://data.gov.au/data/dataset/{CKAN_PACKAGE_ID}"
+    page_url = f"https://data.gov.au/data/dataset/{CKAN_PACKAGE_ID}"
+    url = page_url
     if from_file is not None:
         data, snapshot_as_of = from_file.read_bytes(), _require_as_of(as_of)
         mode = f"registered from {from_file.name}"
@@ -232,11 +242,17 @@ def ingest_boundaries(
     snapshot = store_snapshot(
         paths, "boundaries", snapshot_as_of, data, BOUNDARIES_FILENAME, sidecars
     )
-    upsert(
-        sources_md,
-        SourceRow(
+    record_fetch(
+        paths,
+        sources_md=sources_md,
+        dataset="boundaries",
+        as_of=snapshot.as_of,
+        path=snapshot.path,
+        created=snapshot.created,
+        url=url,
+        row=SourceRow(
             source="ACCU Scheme project areas (data.gov.au)",
-            url=url,
+            url=page_url,
             licence=BOUNDARIES_LICENCE,
             fetch_date=fetched_on,
             checksum=snapshot.checksum,
