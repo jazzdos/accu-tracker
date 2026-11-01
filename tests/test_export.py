@@ -1,0 +1,256 @@
+"""``accu-tracker export``: versioned names, manifest last, redistribution gate."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+
+from accu_tracker import sources
+from accu_tracker.cli import main
+from accu_tracker.config import Paths
+from accu_tracker.export import (
+    AREAS_SOURCE,
+    DEA_S2_SOURCE,
+    REGISTER_SOURCE,
+    run_export,
+)
+
+LOGICAL_NAMES = {
+    "trend.parquet",
+    "issuance.parquet",
+    "projects.parquet",
+    "changes.parquet",
+    "summary.json",
+    "trend-by-project.json",
+    "changes.json",
+    "issuance.json",
+}
+
+
+def write_sources(
+    path: Path,
+    *,
+    register: str | None = "true",
+    areas: str | None = "true",
+    dea: str | None = "true",
+) -> Path:
+    for name, value in (
+        (REGISTER_SOURCE, register),
+        (AREAS_SOURCE, areas),
+        (DEA_S2_SOURCE, dea),
+    ):
+        if value is None:
+            continue
+        row = sources.SourceRow(
+            name, "https://example.invalid", "CC BY 4.0", "2026-11-01", "0" * 64, "n/a", value, ""
+        )
+        sources.upsert(path, row)
+    return path
+
+
+@pytest.fixture
+def paths(tmp_path: Path, warehouse: Paths) -> Paths:
+    """A private data root per test; the session warehouse DuckDB is only read."""
+    return Paths(root=tmp_path, duckdb_override=warehouse.duckdb)
+
+
+def cli(paths: Paths, sources_md: Path) -> int:
+    argv = [
+        "--data-root",
+        str(paths.root),
+        "--duckdb",
+        str(paths.duckdb),
+        "export",
+        "--sources",
+        str(sources_md),
+    ]
+    return main(argv)
+
+
+def manifest_of(paths: Paths) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads((paths.export_dir / "manifest.json").read_text("utf-8"))
+    return loaded
+
+
+def parquet_rows(path: Path) -> list[dict[str, Any]]:
+    con = duckdb.connect()
+    try:
+        relation = con.execute("select * from read_parquet(?)", [str(path)])
+        names = [d[0] for d in relation.description]
+        return [dict(zip(names, row, strict=True)) for row in relation.fetchall()]
+    finally:
+        con.close()
+
+
+def test_export_writes_every_output(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    files = {p.name for p in paths.export_dir.iterdir()}
+    assert "manifest.json" in files
+    assert len([f for f in files if f.endswith(".parquet")]) == 4
+    assert len([f for f in files if f.endswith(".json")]) == 5
+    manifest = manifest_of(paths)
+    assert set(manifest["files"]) == LOGICAL_NAMES
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        expected = {
+            "trend.parquet": "select count(*) from marts.fct_vegetation_trend",
+            "issuance.parquet": "select count(*) from marts.fct_issuance",
+            "projects.parquet": "select count(*) from marts.dim_project where is_current",
+        }
+        for name, sql in expected.items():
+            entry = manifest["files"][name]
+            count = len(parquet_rows(paths.export_dir / entry["file"]))
+            assert count == entry["rows"] == con.execute(sql).fetchone()[0], name  # type: ignore[index]
+    finally:
+        con.close()
+    assert manifest["files"]["projects.parquet"]["rows"] == 21
+    changes = manifest["files"]["changes.parquet"]
+    assert len(parquet_rows(paths.export_dir / changes["file"])) == changes["rows"]
+
+
+def test_manifest_hashes_match_files(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    for entry in manifest_of(paths)["files"].values():
+        target = paths.export_dir / entry["file"]
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        assert digest == entry["sha256"]
+        assert digest[:8] in entry["file"]
+
+
+def test_manifest_is_written_last(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    manifest_mtime = (paths.export_dir / "manifest.json").stat().st_mtime_ns
+    for child in paths.export_dir.iterdir():
+        assert child.stat().st_mtime_ns <= manifest_mtime, child.name
+
+
+def test_refuses_areas_not_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", areas="false")) != 0
+    err = capsys.readouterr().err
+    assert "trend" in err
+    assert AREAS_SOURCE in err
+    assert not (tmp_path / "reports").exists()
+
+
+def test_refuses_register_not_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", register="false")) != 0
+    err = capsys.readouterr().err
+    for table in ("projects", "issuance", "changes", "summary"):
+        assert f"table '{table}'" in err
+    assert REGISTER_SOURCE in err
+    assert not (tmp_path / "reports").exists()
+
+
+def test_refuses_missing_dea_row(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", dea=None)) != 0
+    err = capsys.readouterr().err
+    assert "trend" in err
+    assert DEA_S2_SOURCE in err
+    assert "no row" in err
+    assert not (tmp_path / "reports").exists()
+
+
+def test_refuses_dea_not_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", dea="false")) != 0
+    err = capsys.readouterr().err
+    assert "trend" in err
+    assert DEA_S2_SOURCE in err
+    assert not (tmp_path / "reports").exists()
+
+
+def test_refuses_missing_sources_file(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, tmp_path / "absent.md") != 0
+    assert "no row" in capsys.readouterr().err
+    assert not (tmp_path / "reports").exists()
+
+
+def test_changes_lists_this_months_register_changes(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    entry = manifest_of(paths)["files"]["changes.parquet"]
+    rows = {r["project_id"]: r for r in parquet_rows(paths.export_dir / entry["file"])}
+    assert set(rows) == {"EOP100702", "ERF101339", "EOP100974", "ERF101385"}
+    assert rows["ERF101385"]["change_type"] == "new"
+    for project in ("EOP100702", "ERF101339", "EOP100974"):
+        assert rows[project]["change_type"] == "changed"
+    assert "proponent" in rows["EOP100702"]["changed_columns"]
+    assert "is_revoked" in rows["ERF101339"]["changed_columns"]
+    assert "method" in rows["EOP100974"]["changed_columns"]
+    assert rows["ERF101385"]["changed_columns"] == ""
+    assert "EOP100636" not in rows
+    assert "EOP100754" not in rows
+    as_of_json = manifest_of(paths)["files"]["changes.json"]
+    listed = json.loads((paths.export_dir / as_of_json["file"]).read_text("utf-8"))
+    assert listed == json.loads(json.dumps(list(rows.values()), default=str))
+
+
+def test_rerun_on_unchanged_data_keeps_names_and_hashes(paths: Paths, tmp_path: Path) -> None:
+    sources_md = write_sources(tmp_path / "SOURCES.md")
+    first = run_export(paths, sources_md, now=datetime(2026, 11, 21, 1, tzinfo=UTC))
+    names = {p.name for p in paths.export_dir.iterdir()}
+    second = run_export(paths, sources_md, now=datetime(2026, 11, 22, 2, tzinfo=UTC))
+    assert {p.name for p in paths.export_dir.iterdir()} == names
+    for logical, entry in first["files"].items():
+        assert second["files"][logical]["file"] == entry["file"]
+        assert second["files"][logical]["sha256"] == entry["sha256"]
+    assert first["generated_at"] != second["generated_at"]
+
+
+def test_summary_and_trend_by_project(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    files = manifest_of(paths)["files"]
+    summary = json.loads((paths.export_dir / files["summary.json"]["file"]).read_text("utf-8"))
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        wa = con.execute(
+            "select count(distinct project_id) from staging.stg_project_state "
+            "where state = 'Western Australia' and project_id in "
+            "(select project_id from marts.dim_project where is_current)"
+        ).fetchone()
+        total = con.execute("select sum(units_issued) from marts.fct_issuance").fetchone()
+        trend_ids = {
+            r[0]
+            for r in con.execute("select project_id from marts.fct_vegetation_trend").fetchall()
+        }
+    finally:
+        con.close()
+    assert summary["as_of"] == "2026-11-20"
+    assert summary["projects"] == 21
+    assert wa is not None
+    assert summary["wa_projects"] == wa[0]
+    assert total is not None
+    assert summary["issuance"]["total_units"] == pytest.approx(float(total[0]))
+    assert set(summary["issuance"]["by_unit_type"]) <= {"KACCU", "NKACCU"}
+    by_project = json.loads(
+        (paths.export_dir / files["trend-by-project.json"]["file"]).read_text("utf-8")
+    )
+    assert set(by_project) == trend_ids
+    for series in by_project.values():
+        years = [point["year"] for point in series]
+        assert years == sorted(years)
+    for series in by_project.values():
+        for point in series:
+            assert point["crs"] == "EPSG:3577"
+            assert point["resolution_m"] == 10.0
+            assert point["window_start"] < point["window_end"]
+    for logical in ("trend.parquet", "trend-by-project.json"):
+        assert files[logical]["crs"] == ["EPSG:3577"]
+        assert files[logical]["resolution_m"] == [10.0]
+        assert files[logical]["resolution_unit"] == "metre"
+    assert files["summary.json"]["rows"] == 1
+    assert files["trend-by-project.json"]["rows"] == len(by_project)

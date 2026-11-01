@@ -18,7 +18,7 @@ flowchart LR
   DUCK -->|dbt staging| STG["typed staging models"]
   STG -->|"dbt snapshot, once per as_of"| SNAP["snap_project (SCD2)"]
   SNAP --> DIM["dim_project<br/>dim_method"]
-  STG --> FCT["fct_issuance<br/>fct_project_area<br/>missing_boundaries"]
+  STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries"]
   DEA["DEA Sentinel-2 ARD<br/>(STAC + S3)"] -->|"geoframe.dea via<br/>accu-tracker s2 run"| VEG["vegetation_trend.parquet"]
   VEG --> DUCK
   DUCK --> SUM["fct_vegetation_summary<br/>(Theil-Sen slope)"]
@@ -58,6 +58,7 @@ accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt build
+accu-tracker export                         # versioned Parquet and JSON plus manifest.json (last) under reports/export; refuses non-redistributable sources
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
 accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026

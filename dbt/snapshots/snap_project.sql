@@ -4,12 +4,7 @@
     config(
         unique_key='project_id',
         strategy='check',
-        check_cols=[
-            'is_revoked', 'proponent', 'agent', 'method', 'method_type',
-            'contract_id', 'contracted_on', 'crediting_period_end',
-            'permanence_period', 'permanence_start', 'permanence_finish',
-            'project_suppressors'
-        ],
+        check_cols=var('tracked_columns'),
         updated_at='snapshot_at',
     )
 }}
