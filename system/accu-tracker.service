@@ -1,0 +1,15 @@
+[Unit]
+Description=accu-tracker monthly register ingest and rebuild
+After=network-online.target
+Wants=network-online.target
+OnFailure=media-failure@%p.service
+
+[Service]
+Type=oneshot
+Environment=ACCU_TRACKER_DATA=@DATA_ROOT@
+Environment=PATH=@ENV_PREFIX@/bin:/usr/local/bin:/usr/bin:/bin
+LoadCredential=kuma-push-url:%h/.config/credstore/accu-tracker-kuma-push-url
+ExecStart=%h/dataplatform/bin/timer_guard.sh -n accu-tracker -- @ENV_PREFIX@/bin/accu-tracker monthly --yes
+# Runs only after ExecStart succeeds, so a missed month alerts through
+# Uptime Kuma's push monitor. A failing push fails the unit and fires OnFailure.
+ExecStartPost=/bin/sh -c 'curl -fsS -m 10 -o /dev/null "$(cat "$CREDENTIALS_DIRECTORY/kuma-push-url")?status=up&msg=OK"'
