@@ -8,6 +8,7 @@ touches: []
 exclusive: false
 created: 2026-11-01
 updated: 2026-11-01
+parked_complexity: routine
 ---
 ## Description
 
@@ -32,3 +33,7 @@ Human steps (Jarrod, not stories):
 
 - 2026-11-01T03:04:17.524Z: Human step 1 done 2026-11-01 (geospatial-framework session): user-level micromamba 2.9.0 at ~/.local/bin/micromamba on luminosity, root prefix ~/micromamba, env accu-tracker built from environment.yml; clones at ~/projects/accu-tracker (d18e9fd) and ~/projects/geospatial-framework (bbf62e5) with editable installs of accu-tracker and geoframe. ruff, ruff format, mypy and pytest (99 passed) pass in the env on luminosity. Also in place: op 2.41.0 at ~/.local/bin/op and the luminosity service-account token at ~/.config/credstore/op-service-account-token (mode 600) for LoadCredential=. Standards inventory commit 37e3169. Steps 2 to 6 remain.
 - 2026-11-01T03:26:05.184Z: Human steps 2, 3 and 5 done 2026-11-01 (geospatial-framework session). Step 2: /mnt/data/accu-tracker created on luminosity (jarrod:jarrod, 755) through a root docker container, since sudo now needs the password (media-server ADR 0010), then seeded from lux by rsync, 14 files, 234M, SHA-256 matched. Step 3: Uptime Kuma push monitor #20 accu-tracker-monthly (heartbeat 3024000 s, 1 retry at 86400 s, luminosity notification); the push URL, with no query string, is at ~/.config/credstore/accu-tracker-kuma-push-url (mode 600) and in the luminosity 1Password vault. system/README.md must name that path (st-58ec note). Step 5: media-server ops-log entry 9dd0922 (pushed) and standards inventory d3bc038 cover steps 1 to 3; the install itself needs its own entries. Remaining: step 4 (waits on st-9bba, st-dceb, st-58ec) and step 6.
+
+## Questions
+
+- 2026-11-01T04:10:22.437Z: Milestone 1 epic st-82cd is a container whose done condition needs your actions: run system/install.sh on luminosity, start the service once by hand and let the timer fire unattended (human step 4, waits on st-9bba and st-dceb landing), add the install's inventory and ops-log entries, and run 'accu-tracker ingest wayback --yes' (about 7.5 MB, human step 6) unless you approve an agent to run it. Its child stories (st-9bba, st-b09e, st-b12e, st-dceb, st-e821, st-f073; st-58ec is done) are worked separately. Options: (a) keep the epic parked until the timer has run, uptime-kuma reports it and snap_project starts in 2024-04 with dbt tests passing, then close it yourself; (b) have a worker close it with --allow-empty once you confirm those three facts. Which do you want?

@@ -8,6 +8,7 @@ touches: []
 exclusive: false
 created: 2026-11-01
 updated: 2026-11-01
+parked_complexity: routine
 ---
 ## Description
 
@@ -25,3 +26,7 @@ Human steps (Jarrod, not stories):
 1. Approve the one-zip CEA download for the spike, and the 47-zip ingest run.
 2. Run the 20-project pilot on luminosity, check the printed DEA block size against the configured one, and approve the measured-bytes printout.
 3. Approve and start the full run (`accu-tracker s2 run --full --yes`) on luminosity.
+
+## Questions
+
+- 2026-11-01T04:10:10.378Z: Milestone 2 epic st-674b is a container whose done condition needs your actions: approve the 47-zip CEA ingest, run the 20-project pilot on luminosity and approve the measured bytes, then approve and start 'accu-tracker s2 run --full --yes'. Its child stories (st-db11, st-f6c1, st-f477, st-ea98, st-00cd, st-2df2, st-c3ba, st-4b40, st-d81b) are worked separately. Options: (a) keep the epic parked until you have done the pilot and full run, then close it yourself; (b) have a worker close it with --allow-empty once all children are done and you confirm the runs finished. Which do you want?
