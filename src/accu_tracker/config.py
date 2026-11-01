@@ -54,6 +54,10 @@ class Paths:
         return self.curated / "boundaries"
 
     @property
+    def export_dir(self) -> Path:
+        return self.root / "reports" / "export"
+
+    @property
     def duckdb(self) -> Path:
         return self.duckdb_override or self.curated / "accu.duckdb"
 

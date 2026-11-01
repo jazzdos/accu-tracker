@@ -66,6 +66,18 @@ models:
         tests:
           - accepted_values:
               values: ["EPSG:3577"]
+  - name: fct_register_changes
+    description: >-
+      Projects whose snapshot history started or ended at the latest register as_of:
+      new, changed (with the tracked columns that differ) or removed.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+      - name: change_type
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["new", "changed", "removed"]
   - name: fct_vegetation_summary
     columns:
       - name: project_id

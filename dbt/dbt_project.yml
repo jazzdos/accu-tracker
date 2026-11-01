@@ -15,6 +15,21 @@ vars:
   as_of: null
   # Clear observations an annual NDVI median needs to count towards a trend.
   min_observations: 3
+  # Register attributes that open a new history row. Read by snapshots/snap_project.sql
+  # (check_cols) and models/marts/fct_register_changes.sql (changed_columns).
+  tracked_columns:
+    - is_revoked
+    - proponent
+    - agent
+    - method
+    - method_type
+    - contract_id
+    - contracted_on
+    - crediting_period_end
+    - permanence_period
+    - permanence_start
+    - permanence_finish
+    - project_suppressors
 
 models:
   accu_tracker:

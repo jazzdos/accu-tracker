@@ -15,6 +15,7 @@ from pathlib import Path
 from accu_tracker import budget, s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.config import Paths
+from accu_tracker.export import run_export
 from accu_tracker.ingest import http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
@@ -63,6 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     dbt = groups.add_parser("dbt").add_subparsers(dest="command", required=True)
     for command in ("snapshot-all", "build"):
         dbt.add_parser(command).add_argument("--project-dir", type=Path, default=PROJECT_DIR)
+
+    export = groups.add_parser("export", help="write versioned mart files and a manifest")
+    export.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
@@ -134,6 +138,14 @@ def _dbt(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _export(args: argparse.Namespace, paths: Paths) -> int:
+    manifest = run_export(paths, args.sources)
+    for logical, entry in manifest["files"].items():
+        print(f"{logical} -> {paths.export_dir / entry['file']}")
+    print(f"manifest -> {paths.export_dir / 'manifest.json'}")
+    return 0
+
+
 def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Project]:
     projects = s2_trend.load_subset(paths)
     if args.only:
@@ -185,6 +197,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _load(paths)
         if args.group == "dbt":
             return _dbt(args, paths)
+        if args.group == "export":
+            return _export(args, paths)
         return _s2(args, paths)
     except (DbtError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
