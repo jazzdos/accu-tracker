@@ -55,6 +55,9 @@ tmp/
 data/*
 !data/SOURCES.md
 
+# The synthetic CEA fixture zip is committed; real zips and other fixtures stay ignored
+!tests/fixtures/cea/*.zip
+
 # dbt and DuckDB
 dbt/target/
 dbt/dbt_packages/
