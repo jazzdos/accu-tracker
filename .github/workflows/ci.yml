@@ -52,3 +52,29 @@ jobs:
           accu-tracker load
           accu-tracker dbt snapshot-all
           accu-tracker dbt build
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.15"
+          terraform_wrapper: false
+
+      - name: Format check
+        run: terraform fmt -check -recursive infra
+
+      - name: Init without a backend (registry download is fine on GitHub's network)
+        run: |
+          terraform -chdir=infra init -backend=false
+          terraform -chdir=infra/bootstrap init -backend=false
+
+      - name: Validate
+        run: |
+          terraform -chdir=infra validate
+          terraform -chdir=infra/bootstrap validate
+
+      - name: Bootstrap test with the mock provider
+        run: terraform -chdir=infra/bootstrap test
