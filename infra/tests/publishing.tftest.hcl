@@ -49,6 +49,7 @@ mock_provider "aws" {
 
 variables {
   basic_auth_credentials = "mock-user:mock-password"
+  alert_email            = "mock@example.invalid"
 }
 
 run "private" {

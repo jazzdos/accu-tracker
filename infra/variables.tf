@@ -26,3 +26,19 @@ variable "data_bucket_name" {
   default     = "jazzdos-accu-tracker-data"
   description = "Private, versioned bucket holding the exports served at /data/*."
 }
+
+variable "create_oidc_provider" {
+  type        = bool
+  default     = true
+  description = "One GitHub OIDC provider per AWS account. Whichever configuration applies second sets this false and the provider is looked up instead of created; swan-wetland-change also creates one."
+}
+
+variable "alert_email" {
+  type        = string
+  description = "Address that receives alerts. Pass with TF_VAR_alert_email; never commit an address."
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+$", var.alert_email))
+    error_message = "alert_email must look like an email address."
+  }
+}
