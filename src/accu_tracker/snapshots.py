@@ -1,5 +1,10 @@
 """Drive dbt as a subprocess: one history snapshot per register ``as_of``, then build.
 
+``snapshot_all`` rebuilds the type-2 history from empty on every call and replays every
+register ``as_of`` oldest first. The history is a function of the set of register
+snapshots only: adding snapshots in any order gives the same rows as a fresh load, and
+running it again changes nothing.
+
 ``ACCU_TRACKER_DUCKDB`` tells ``dbt/profiles.yml`` which DuckDB file to open.
 The dbt project lives in ``dbt/`` at the repo root, found relative to this
 file (editable install) unless ``project_dir`` is passed.
@@ -20,6 +25,8 @@ import duckdb
 from accu_tracker.config import DUCKDB_ENV, Paths
 
 PROJECT_DIR = Path(__file__).resolve().parents[2] / "dbt"
+# Schema from dbt_project.yml (`+schema: snapshots`) plus the snapshot name.
+SNAPSHOT_RELATION = "snapshots.snap_project"
 
 
 class DbtError(RuntimeError):
@@ -74,10 +81,29 @@ def register_as_ofs(paths: Paths) -> list[str]:
     return [row[0].isoformat() for row in rows]
 
 
+def reset_snapshot_history(paths: Paths) -> None:
+    """Drop the snapshot table so the replay rebuilds history from empty.
+
+    A no-op when the schema or the table is absent. ``dbt snapshot`` recreates the
+    table on its first run.
+    """
+    con = duckdb.connect(str(paths.duckdb))
+    try:
+        con.execute(f"drop table if exists {SNAPSHOT_RELATION}")
+    finally:
+        con.close()
+
+
 def snapshot_all(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
-    """Replay history: build ``stg_register`` then run ``dbt snapshot`` once per ``as_of``."""
+    """Rebuild history: build ``stg_register``, empty the snapshot, replay each ``as_of``.
+
+    The snapshot table is dropped first and every ``as_of`` is replayed oldest first, so
+    any set of register snapshots, added in any order, yields the same history and a
+    second call leaves it unchanged.
+    """
     run_dbt(["run", "--select", "stg_register"], paths=paths, project_dir=project_dir)
     as_ofs = register_as_ofs(paths)
+    reset_snapshot_history(paths)
     for as_of in as_ofs:
         run_dbt(
             ["snapshot", "--vars", json.dumps({"as_of": as_of})],
