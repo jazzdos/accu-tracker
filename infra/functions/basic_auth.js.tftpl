@@ -1,0 +1,16 @@
+// Viewer-request function: rendered by templatefile in cloudfront.tf.
+// The expected header value comes from var.basic_auth_credentials.
+function handler(event) {
+  var request = event.request;
+  var header = request.headers.authorization;
+  if (header && header.value === "Basic ${credentials_base64}") {
+    return request;
+  }
+  return {
+    statusCode: 401,
+    statusDescription: "Unauthorized",
+    headers: {
+      "www-authenticate": { value: 'Basic realm="accu-tracker", charset="UTF-8"' },
+    },
+  };
+}

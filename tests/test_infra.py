@@ -7,6 +7,9 @@ plugin directory is missing; they never download a provider (``init`` is run wit
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import os
 import re
 import shutil
@@ -20,6 +23,8 @@ import yaml
 ROOT: Final = Path(__file__).resolve().parents[1]
 INFRA: Final = ROOT / "infra"
 BOOTSTRAP: Final = INFRA / "bootstrap"
+PUBLISHING_TEST: Final = INFRA / "tests" / "publishing.tftest.hcl"
+BASIC_AUTH_TEMPLATE: Final = INFRA / "functions" / "basic_auth.js.tftpl"
 PLUGIN_DIR_ENV: Final = "ACCU_TRACKER_TF_PLUGIN_DIR"
 
 PUBLIC_ACCESS_SETTINGS: Final = (
@@ -62,6 +67,29 @@ def assert_ok(proc: subprocess.CompletedProcess[str]) -> None:
 
 def strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def variable_attributes(name: str) -> dict[str, str]:
+    """``key = value`` lines inside ``variable "<name>" { ... }`` in infra/variables.tf."""
+    text = (INFRA / "variables.tf").read_text()
+    head = f'variable "{name}" {{'
+    assert head in text, f"variable {name} is not declared in infra/variables.tf"
+    block = text.split(head, 1)[1].split("\n}", 1)[0]
+    pairs = (line.split("=", 1) for line in block.splitlines() if "=" in line)
+    return {key.strip(): value.strip() for key, value in pairs}
+
+
+def literal_basic_credentials(text: str) -> list[str]:
+    """Tokens after "Basic " that decode as base64 to text containing user:password."""
+    found: list[str] = []
+    for token in re.findall(r"(?i)basic +([A-Za-z0-9+/]{4,}={0,2})", text):
+        try:
+            decoded = base64.b64decode(token, validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            continue
+        if ":" in decoded:
+            found.append(token)
+    return found
 
 
 # Static checks
@@ -138,6 +166,96 @@ def test_ci_has_a_terraform_job() -> None:
     assert "terraform fmt -check -recursive infra" in commands
     assert "-backend=false" in commands
     assert "validate" in commands
+    assert "terraform -chdir=infra test" in commands
+
+
+def test_public_variable_defaults_to_private() -> None:
+    attributes = variable_attributes("public")
+    assert attributes["type"] == "bool"
+    assert attributes["default"] == "false"
+
+
+def test_basic_auth_variable_is_sensitive_without_default() -> None:
+    attributes = variable_attributes("basic_auth_credentials")
+    assert attributes["sensitive"] == "true"
+    assert "default" not in attributes
+
+
+def test_literal_credential_check_catches_a_planted_value() -> None:
+    planted = base64.b64encode(b"someone:secret").decode()
+    assert literal_basic_credentials(f'value === "Basic {planted}"') == [planted]
+    assert literal_basic_credentials('Basic realm="accu-tracker"') == []
+    assert literal_basic_credentials('"Basic ${credentials_base64}"') == []
+
+
+def test_no_literal_credential_in_infra() -> None:
+    """The story's ``git grep -n -i -E 'authorization|basic ' infra``, untracked files included."""
+    proc = subprocess.run(
+        ["git", "grep", "--untracked", "-n", "-i", "-E", "authorization|basic ", "--", "infra"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), proc.stderr
+    assert literal_basic_credentials(proc.stdout) == [], proc.stdout
+
+
+def test_basic_auth_template_takes_the_credential_from_templatefile() -> None:
+    template = BASIC_AUTH_TEMPLATE.read_text()
+    assert template.count("${") == 1
+    assert "${credentials_base64}" in template
+    assert "%{" not in template
+    cloudfront_tf = (INFRA / "cloudfront.tf").read_text()
+    assert "templatefile(" in cloudfront_tf
+    assert "base64encode(var.basic_auth_credentials)" in cloudfront_tf
+
+
+def test_publishing_tftest_covers_both_values_of_public() -> None:
+    text = PUBLISHING_TEST.read_text()
+    for snippet in (
+        'mock_provider "aws"',
+        "override_during = plan",
+        'run "private"',
+        "public = false",
+        'run "public"',
+        "public = true",
+    ):
+        assert snippet in text, snippet
+    commands = [
+        line.split("=", 1)[1].strip()
+        for line in text.splitlines()
+        if line.strip().startswith("command")
+    ]
+    assert commands == ["plan", "plan", "plan"]
+
+
+@pytest.fixture(scope="session")
+def node() -> str:
+    path = shutil.which("node")
+    if path is None:
+        pytest.skip("node is not on PATH")
+    return path
+
+
+def test_basic_auth_function_challenges_unless_the_header_matches(node: str) -> None:
+    good = base64.b64encode(b"viewer:correct").decode()
+    wrong = base64.b64encode(b"viewer:wrong").decode()
+    code = BASIC_AUTH_TEMPLATE.read_text().replace("${credentials_base64}", good)
+
+    def event(header: str | None) -> dict[str, object]:
+        headers = {} if header is None else {"authorization": {"value": header}}
+        return {"request": {"uri": "/data/manifest.json", "headers": headers}}
+
+    cases = [event(None), event(f"Basic {wrong}"), event(good), event(f"Basic {good}")]
+    script = code + "\n" + f"console.log(JSON.stringify({json.dumps(cases)}.map(handler)));"
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert_ok(proc)
+    missing, wrong_password, no_scheme, right = json.loads(proc.stdout)
+    for response in (missing, wrong_password, no_scheme):
+        assert response["statusCode"] == 401
+        assert response["headers"]["www-authenticate"]["value"].startswith("Basic realm=")
+    assert right == cases[3]["request"]
 
 
 # Checks that call terraform
@@ -231,3 +349,100 @@ def test_bootstrap_test_fails_when_a_public_access_setting_is_false(
     assert_ok(init)
     proc = run_tf(terraform, [f"-chdir={copy}", "test"], data_dir)
     assert proc.returncode != 0, proc.stdout + proc.stderr
+
+
+# (id, file, text, replacement, which occurrence of text to replace)
+INFRA_MUTATIONS: Final = (
+    (
+        "data-bucket-public-acls",
+        "s3.tf",
+        "block_public_acls       = true",
+        "block_public_acls       = false",
+        1,
+    ),
+    ("data-versioning", "s3.tf", 'status = "Enabled"', 'status = "Suspended"', 0),
+    (
+        "data-origin-without-oac",
+        "cloudfront.tf",
+        "origin_access_control_id = aws_cloudfront_origin_access_control.this.id",
+        "",
+        1,
+    ),
+    (
+        "data-behaviour-to-site",
+        "cloudfront.tf",
+        "target_origin_id       = local.data_origin_id",
+        "target_origin_id       = local.site_origin_id",
+        1,
+    ),
+    (
+        "default-behaviour-without-auth",
+        "cloudfront.tf",
+        "for_each = local.basic_auth_function_arns",
+        "for_each = []",
+        0,
+    ),
+    ("auth-function-when-public", "cloudfront.tf", "count = var.public ? 0 : 1", "count = 1", 0),
+    ("site-policy-without-source-arn", "s3.tf", '"AWS:SourceArn"', '"AWS:SourceAccount"', 0),
+    (
+        "data-policy-extra-action",
+        "s3.tf",
+        'Action    = "s3:GetObject"',
+        'Action    = ["s3:GetObject", "s3:ListBucket"]',
+        1,
+    ),
+)
+
+
+def replace_occurrence(text: str, old: str, new: str, occurrence: int) -> str:
+    starts = [m.start() for m in re.finditer(re.escape(old), text)]
+    assert len(starts) > occurrence, f"{old!r} occurs {len(starts)} times"
+    at = starts[occurrence]
+    return text[:at] + new + text[at + len(old) :]
+
+
+@pytest.fixture(scope="module")
+def infra_data_dir(
+    terraform: str, plugin_dir: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A TF_DATA_DIR initialised for infra/; copies of infra/ reuse it (same lock file)."""
+    data_dir = tmp_path_factory.mktemp("tfdata-infra-test")
+    init = run_tf(
+        terraform,
+        ["-chdir=infra", "init", "-backend=false", f"-plugin-dir={plugin_dir}"],
+        data_dir,
+    )
+    assert_ok(init)
+    return data_dir
+
+
+def test_infra_terraform_test_passes(terraform: str, infra_data_dir: Path) -> None:
+    proc = run_tf(terraform, ["-chdir=infra", "test"], infra_data_dir)
+    assert_ok(proc)
+    assert "3 passed, 0 failed" in strip_ansi(proc.stdout + proc.stderr)
+
+
+@pytest.mark.parametrize(
+    ("filename", "old", "new", "occurrence"),
+    [mutation[1:] for mutation in INFRA_MUTATIONS],
+    ids=[mutation[0] for mutation in INFRA_MUTATIONS],
+)
+def test_infra_test_fails_on_a_broken_config(
+    terraform: str,
+    infra_data_dir: Path,
+    tmp_path: Path,
+    filename: str,
+    old: str,
+    new: str,
+    occurrence: int,
+) -> None:
+    copy = tmp_path / "infra"
+    shutil.copytree(INFRA, copy, ignore=shutil.ignore_patterns(".terraform", "bootstrap"))
+    target = copy / filename
+    target.write_text(replace_occurrence(target.read_text(), old, new, occurrence))
+
+    proc = run_tf(terraform, [f"-chdir={copy}", "test"], infra_data_dir)
+    output = strip_ansi(proc.stdout + proc.stderr)
+    assert proc.returncode == 1, output
+    assert "Test assertion failed" in output, output
+    assert "TERRAFORM CRASH" not in output, output
