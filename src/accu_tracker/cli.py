@@ -8,11 +8,12 @@ prints the download budget first so the decision is informed.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from accu_tracker import budget, s2_trend
+from accu_tracker import budget, s2_trend, upload
 from accu_tracker.boundaries import curate
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
@@ -67,6 +68,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     export = groups.add_parser("export", help="write versioned mart files and a manifest")
     export.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+
+    up = groups.add_parser("upload", help="upload the export and invalidate the CDN cache")
+    up.add_argument(
+        "--bucket", default=None, help="S3 bucket (default env ACCU_TRACKER_UPLOAD_BUCKET)"
+    )
+    up.add_argument(
+        "--prefix",
+        default=None,
+        help="key prefix (default env ACCU_TRACKER_UPLOAD_PREFIX, else data/)",
+    )
+    up.add_argument(
+        "--distribution-id",
+        default=None,
+        help="CloudFront distribution (default env ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION)",
+    )
+    up.add_argument("--region", default="ap-southeast-2")
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
@@ -146,6 +163,39 @@ def _export(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _upload(args: argparse.Namespace, paths: Paths) -> int:
+    bucket = args.bucket or os.environ.get("ACCU_TRACKER_UPLOAD_BUCKET")
+    distribution_id = args.distribution_id or os.environ.get("ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION")
+    prefix = args.prefix or os.environ.get("ACCU_TRACKER_UPLOAD_PREFIX") or "data/"
+    if not bucket:
+        print("error: no bucket; pass --bucket or set ACCU_TRACKER_UPLOAD_BUCKET", file=sys.stderr)
+        return 2
+    if not distribution_id:
+        print(
+            "error: no distribution id; pass --distribution-id or set "
+            "ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION",
+            file=sys.stderr,
+        )
+        return 2
+    s3, cloudfront = upload.make_clients(args.region)
+    result = upload.run_upload(
+        paths,
+        s3=s3,
+        cloudfront=cloudfront,
+        bucket=bucket,
+        distribution_id=distribution_id,
+        prefix=prefix,
+    )
+    for key in result.uploaded:
+        print(f"uploaded {key}")
+    for key in result.skipped:
+        print(f"skipped {key} (already present)")
+    print(f"manifest -> {result.manifest_key}")
+    invalidated = "/" + result.manifest_key.removesuffix("manifest.json") + "*"
+    print(f"invalidation {result.invalidation_id} for {invalidated}")
+    return 0
+
+
 def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Project]:
     projects = s2_trend.load_subset(paths)
     if args.only:
@@ -199,6 +249,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _dbt(args, paths)
         if args.group == "export":
             return _export(args, paths)
+        if args.group == "upload":
+            return _upload(args, paths)
         return _s2(args, paths)
     except (DbtError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)

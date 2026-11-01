@@ -59,6 +59,7 @@ accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt build
 accu-tracker export                         # versioned Parquet and JSON plus manifest.json (last) under reports/export; refuses non-redistributable sources
+accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
 accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026
