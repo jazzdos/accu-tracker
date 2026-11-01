@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from accu_tracker import config
 from accu_tracker.config import DEFAULT_DATA_ROOT, Paths
 
 
@@ -57,3 +58,13 @@ def test_ensure_layout_creates_the_five_subdirs(tmp_path: Path) -> None:
         "raw",
         "reports",
     ]
+
+
+def test_fetch_manifest_lives_under_the_data_root(tmp_path: Path) -> None:
+    paths = Paths(root=tmp_path)
+    assert paths.manifest_dir == tmp_path / "manifest"
+    assert paths.fetch_manifest == tmp_path / "manifest" / "fetches.jsonl"
+
+
+def test_module_docstring_lists_the_manifest() -> None:
+    assert "manifest/fetches.jsonl" in (config.__doc__ or "")

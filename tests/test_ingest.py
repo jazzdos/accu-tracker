@@ -2,6 +2,8 @@ import csv
 import io
 import json
 import zipfile
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from accu_tracker.config import Paths
 from accu_tracker.ingest import (
     BOUNDARIES_RESOURCE_ID,
+    CKAN_PACKAGE_ID,
     CKAN_PACKAGE_URL,
     REGISTER_URL,
     as_of_from_headers,
@@ -16,7 +19,7 @@ from accu_tracker.ingest import (
     ingest_register,
 )
 from accu_tracker.schema import REGISTER_COLUMNS
-from accu_tracker.sources import read_rows
+from accu_tracker.sources import SourceRow, read_rows, upsert
 
 
 def _register_bytes(*rows: str) -> bytes:
@@ -160,7 +163,21 @@ def test_boundaries_download_uses_ckan_last_modified(paths: Paths, tmp_path: Pat
     [row] = read_rows(sources)
     assert row.source == "ACCU Scheme project areas (data.gov.au)"
     assert row.crs == "EPSG:7844"
-    assert row.url == "https://example.test/accu_projectareas.zip"
+    assert row.url == f"https://data.gov.au/data/dataset/{CKAN_PACKAGE_ID}"
+    [line] = paths.fetch_manifest.read_text().splitlines()
+    assert json.loads(line)["url"] == "https://example.test/accu_projectareas.zip"
+
+
+def test_boundaries_modes_leave_sources_md_byte_identical(paths: Paths, tmp_path: Path) -> None:
+    sources = tmp_path / "SOURCES.md"
+    local = tmp_path / "accu_projectareas.zip"
+    local.write_bytes(ZIP_BYTES)
+    ingest_boundaries(
+        paths, sources_md=sources, from_file=local, as_of="2026-09-17", today="2026-10-29"
+    )
+    first = sources.read_bytes()
+    ingest_boundaries(paths, sources_md=sources, fetch=fake_fetch, today="2026-11-30")
+    assert sources.read_bytes() == first
 
 
 def _resource_fetch(resource: dict[str, object]) -> object:
@@ -249,3 +266,123 @@ def test_bad_boundaries_download_is_refused(
         ingest_boundaries(paths, sources_md=sources, from_file=local, as_of="2026-09-17")
     assert paths.boundary_snapshots() == []
     assert not sources.exists()
+
+
+MANIFEST_KEYS = {"dataset", "as_of", "fetched_on", "url", "checksum", "path", "created"}
+
+
+def _manifest_lines(paths: Paths) -> list[dict[str, object]]:
+    text = paths.fetch_manifest.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def _new_register_fetch(url: str) -> tuple[bytes, dict[str, str]]:
+    return _register_bytes("ERF1", "ERF2"), {"last-modified": "Fri, 20 Nov 2026 04:08:10 GMT"}
+
+
+def _new_boundaries_bytes() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("ACCU_ProjectAreas.shp", b"y")
+    return buffer.getvalue()
+
+
+def _new_boundaries_fetch(url: str) -> tuple[bytes, dict[str, str]]:
+    if url == CKAN_PACKAGE_URL:
+        resource = PACKAGE["result"]["resources"][1]
+        package = {"result": {"resources": [{**resource, "last_modified": "2026-10-17T00:00:00"}]}}
+        return json.dumps(package).encode(), {}
+    return _new_boundaries_bytes(), {}
+
+
+INGESTS = {
+    "register": (ingest_register, "CER ACCU Scheme project register"),
+    "boundaries": (ingest_boundaries, "ACCU Scheme project areas (data.gov.au)"),
+}
+NEW_FETCH: dict[str, Callable[[str], tuple[bytes, dict[str, str]]]] = {
+    "register": _new_register_fetch,
+    "boundaries": _new_boundaries_fetch,
+}
+
+
+@pytest.mark.parametrize("dataset", ["register", "boundaries"])
+def test_every_fetch_appends_one_manifest_line(paths: Paths, tmp_path: Path, dataset: str) -> None:
+    ingest, _ = INGESTS[dataset]
+    sources = tmp_path / "SOURCES.md"
+    snapshot = ingest(paths, sources_md=sources, fetch=fake_fetch, today="2026-10-29")
+    [entry] = _manifest_lines(paths)
+    assert set(entry) == MANIFEST_KEYS
+    assert entry["dataset"] == dataset
+    assert entry["as_of"] == snapshot.as_of
+    assert entry["fetched_on"] == "2026-10-29"
+    assert entry["checksum"] == snapshot.checksum
+    assert entry["created"] is True
+    assert entry["path"] == snapshot.path.relative_to(paths.root).as_posix()
+
+    again = ingest(paths, sources_md=sources, fetch=fake_fetch, today="2026-10-30")
+    assert again.created is False
+    lines = _manifest_lines(paths)
+    assert len(lines) == 2
+    assert lines[1]["created"] is False
+    assert lines[1]["fetched_on"] == "2026-10-30"
+    assert all(set(line) == MANIFEST_KEYS for line in lines)
+
+
+@pytest.mark.parametrize("dataset", ["register", "boundaries"])
+def test_unchanged_terms_leave_sources_md_untouched(
+    paths: Paths, tmp_path: Path, dataset: str
+) -> None:
+    ingest, _ = INGESTS[dataset]
+    sources = tmp_path / "SOURCES.md"
+    first = ingest(paths, sources_md=sources, fetch=fake_fetch, today="2026-10-29")
+    before = sources.read_bytes()
+    second = ingest(paths, sources_md=sources, fetch=NEW_FETCH[dataset], today="2026-11-21")
+    assert second.created is True
+    assert second.checksum != first.checksum
+    assert sources.read_bytes() == before
+    assert len(_manifest_lines(paths)) == 2
+
+
+@pytest.mark.parametrize("dataset", ["register", "boundaries"])
+@pytest.mark.parametrize("other_only", [False, True])
+def test_new_dataset_gets_a_sources_row(
+    paths: Paths, tmp_path: Path, dataset: str, other_only: bool
+) -> None:
+    ingest, source = INGESTS[dataset]
+    sources = tmp_path / "SOURCES.md"
+    if other_only:
+        upsert(sources, SourceRow("Other data", "u", "l", "2026-01-01", "c", "n/a", "true", "n"))
+    ingest(paths, sources_md=sources, fetch=fake_fetch, today="2026-10-29")
+    rows = {row.source: row for row in read_rows(sources)}
+    assert source in rows
+    assert rows[source].fetch_date == "2026-10-29"
+    assert ("Other data" in rows) is other_only
+
+
+@pytest.mark.parametrize("dataset", ["register", "boundaries"])
+@pytest.mark.parametrize("field", ["licence", "url"])
+def test_changed_terms_update_the_sources_row(
+    paths: Paths, tmp_path: Path, dataset: str, field: str
+) -> None:
+    ingest, source = INGESTS[dataset]
+    reference = Paths(root=tmp_path / "reference")
+    reference.ensure_layout()
+    ref_sources = tmp_path / "ref.md"
+    ingest(reference, sources_md=ref_sources, fetch=fake_fetch, today="2026-10-29")
+    [current] = read_rows(ref_sources)
+
+    sources = tmp_path / "SOURCES.md"
+    upsert(sources, replace(current, **{field: "stale value"}))
+    ingest(paths, sources_md=sources, fetch=fake_fetch, today="2026-10-29")
+    [row] = read_rows(sources)
+    assert row.source == source
+    assert getattr(row, field) == getattr(current, field)
+
+
+def test_failed_validation_writes_no_manifest(paths: Paths, tmp_path: Path) -> None:
+    def html_fetch(url: str) -> tuple[bytes, dict[str, str]]:
+        return b"<!DOCTYPE html><html><body>Please wait</body></html>", {}
+
+    with pytest.raises(ValueError, match="header drifted"):
+        ingest_register(paths, sources_md=tmp_path / "SOURCES.md", fetch=html_fetch)
+    assert not paths.fetch_manifest.exists()

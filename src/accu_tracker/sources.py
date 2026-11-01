@@ -16,8 +16,9 @@ PREAMBLE = (
     "# Data sources\n\n"
     "One row per dataset, added in the commit that first uses it. Checksum is SHA-256 "
     "(`geoframe.data.sha256sum`). `redistribute_public` records whether derived outputs may "
-    "be published. `accu-tracker ingest` writes and updates the register and project-areas "
-    "rows.\n\n"
+    "be published. `accu-tracker ingest` adds a row for a new dataset and updates it only "
+    "when its URL, licence, CRS or redistribute_public change; every fetch is logged in "
+    "`<data root>/manifest/fetches.jsonl`.\n\n"
 )
 
 

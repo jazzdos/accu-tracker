@@ -3,6 +3,16 @@
 The data root follows the template rule ``~/data/<codename>/{raw,external,
 interim,curated,reports}``. Raw snapshots are ``raw/<dataset>/<as_of>/`` and
 are append-only (AGENTS.md).
+
+Data-root layout:
+
+- ``raw/``: append-only source snapshots.
+- ``external/``: third-party reference data.
+- ``interim/``: intermediate files.
+- ``curated/``: DuckDB file and curated tables.
+- ``reports/``: exports and reports.
+- ``manifest/fetches.jsonl``: append-only JSON Lines, one line per fetch.
+  The directory is created on first write and is not part of ``SUBDIRS``.
 """
 
 from __future__ import annotations
@@ -56,6 +66,14 @@ class Paths:
     @property
     def export_dir(self) -> Path:
         return self.root / "reports" / "export"
+
+    @property
+    def manifest_dir(self) -> Path:
+        return self.root / "manifest"
+
+    @property
+    def fetch_manifest(self) -> Path:
+        return self.manifest_dir / "fetches.jsonl"
 
     @property
     def duckdb(self) -> Path:
