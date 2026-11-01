@@ -28,6 +28,7 @@ src/accu_tracker/     # ingest, boundaries, load, snapshots (dbt driver), budget
 dbt/                  # dbt project: models/{staging,marts}, snapshots, tests, macros, profiles.yml
 notebooks/  tests/  tests/fixtures/  data/SOURCES.md  outputs/
 docs/{plans,decisions,handoffs,research}/
+system/               # systemd user units and install.sh for the monthly run on luminosity
 .github/workflows/ci.yml
 ```
 
