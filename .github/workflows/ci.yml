@@ -76,5 +76,7 @@ jobs:
           terraform -chdir=infra validate
           terraform -chdir=infra/bootstrap validate
 
-      - name: Bootstrap test with the mock provider
-        run: terraform -chdir=infra/bootstrap test
+      - name: Terraform tests with the mock provider
+        run: |
+          terraform -chdir=infra/bootstrap test
+          terraform -chdir=infra test
