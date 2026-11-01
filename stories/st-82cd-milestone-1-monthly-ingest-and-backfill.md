@@ -27,3 +27,7 @@ Human steps (Jarrod, not stories):
 4. Run `system/install.sh`, start the service once by hand, then let the timer fire.
 5. Add the luminosity inventory and ops log entries (standards `profiles/ops.md`).
 6. Run `accu-tracker ingest wayback --yes` (about 7.5 MB) unless an agent is approved to run it in the header-mapping story.
+
+## Implementation Notes
+
+- 2026-11-01T03:04:17.524Z: Human step 1 done 2026-11-01 (geospatial-framework session): user-level micromamba 2.9.0 at ~/.local/bin/micromamba on luminosity, root prefix ~/micromamba, env accu-tracker built from environment.yml; clones at ~/projects/accu-tracker (d18e9fd) and ~/projects/geospatial-framework (bbf62e5) with editable installs of accu-tracker and geoframe. ruff, ruff format, mypy and pytest (99 passed) pass in the env on luminosity. Also in place: op 2.41.0 at ~/.local/bin/op and the luminosity service-account token at ~/.config/credstore/op-service-account-token (mode 600) for LoadCredential=. Standards inventory commit 37e3169. Steps 2 to 6 remain.
