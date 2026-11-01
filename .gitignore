@@ -72,3 +72,9 @@ dbt/.user.yml
 # git worktrees and story-board local state
 .worktrees/
 .agents/shousper-stories/local/
+
+# Terraform: provider caches, local state and variable files stay out of git
+infra/**/.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example

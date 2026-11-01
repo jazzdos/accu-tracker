@@ -1,0 +1,2 @@
+# A copy named terraform.tfvars (gitignored) overrides the default bucket name.
+state_bucket_name = "jazzdos-accu-tracker-tfstate"
