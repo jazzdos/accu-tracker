@@ -24,6 +24,7 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 INFRA: Final = ROOT / "infra"
 BOOTSTRAP: Final = INFRA / "bootstrap"
 PUBLISHING_TEST: Final = INFRA / "tests" / "publishing.tftest.hcl"
+ACCESS_TEST: Final = INFRA / "tests" / "access.tftest.hcl"
 BASIC_AUTH_TEMPLATE: Final = INFRA / "functions" / "basic_auth.js.tftpl"
 PLUGIN_DIR_ENV: Final = "ACCU_TRACKER_TF_PLUGIN_DIR"
 
@@ -230,6 +231,86 @@ def test_publishing_tftest_covers_both_values_of_public() -> None:
     assert commands == ["plan", "plan", "plan"]
 
 
+def test_no_access_key_resource_in_infra() -> None:
+    """Terraform must not create an access key; the uploader's key is made by hand."""
+    proc = subprocess.run(
+        ["git", "grep", "--untracked", "-n", "aws_iam_access_key", "--", "infra"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert proc.stdout == ""
+
+
+def test_create_oidc_provider_defaults_to_true() -> None:
+    attributes = variable_attributes("create_oidc_provider")
+    assert attributes["type"] == "bool"
+    assert attributes["default"] == "true"
+
+
+def test_alert_email_variable_is_a_string_without_default() -> None:
+    attributes = variable_attributes("alert_email")
+    assert attributes["type"] == "string"
+    assert "default" not in attributes
+
+
+def test_outputs_declare_the_deploy_inputs() -> None:
+    text = (INFRA / "outputs.tf").read_text()
+    declared = set(re.findall(r'^output "([^"]+)"', text, flags=re.MULTILINE))
+    assert {"deploy_role_arn", "site_bucket", "distribution_id", "distribution_domain"} <= declared
+
+
+def test_budget_is_five_usd_monthly_and_emails_the_variable() -> None:
+    text = (INFRA / "budget.tf").read_text()
+    assert re.search(r'limit_amount\s*=\s*"5"', text)
+    assert re.search(r'limit_unit\s*=\s*"USD"', text)
+    assert re.search(r'time_unit\s*=\s*"MONTHLY"', text)
+    assert "var.alert_email" in text
+
+
+def test_access_tftest_covers_both_oidc_cases_with_plan_only() -> None:
+    text = ACCESS_TEST.read_text()
+    for snippet in (
+        'mock_provider "aws"',
+        "override_during = plan",
+        'run "access"',
+        'run "reuse_existing_oidc_provider"',
+        "create_oidc_provider = false",
+        "repo:jazzdos/accu-tracker:ref:refs/heads/main",
+    ):
+        assert snippet in text, snippet
+    commands = [
+        line.split("=", 1)[1].strip()
+        for line in text.splitlines()
+        if line.strip().startswith("command")
+    ]
+    assert commands
+    assert set(commands) == {"plan"}
+
+
+def test_no_email_address_in_infra() -> None:
+    """Only the mock address may appear under infra/, tracked or not."""
+    listing = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "infra"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    pattern = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
+    found: list[str] = []
+    for name in listing.stdout.splitlines():
+        path = ROOT / name
+        if ".terraform" in path.parts or not path.is_file():
+            continue
+        for match in pattern.findall(path.read_text(errors="replace")):
+            if match != "mock@example.invalid":
+                found.append(f"{name}: {match}")
+    assert found == []
+
+
 @pytest.fixture(scope="session")
 def node() -> str:
     path = shutil.which("node")
@@ -391,6 +472,31 @@ INFRA_MUTATIONS: Final = (
         'Action    = ["s3:GetObject", "s3:ListBucket"]',
         1,
     ),
+    (
+        "uploader-extra-action",
+        "iam.tf",
+        'Action   = "s3:PutObject"',
+        'Action   = ["s3:PutObject", "s3:DeleteObject"]',
+        0,
+    ),
+    ("uploader-wrong-prefix", "iam.tf", '.arn}/data/*"', '.arn}/*"', 0),
+    (
+        "trust-any-branch",
+        "iam.tf",
+        "repo:jazzdos/accu-tracker:ref:refs/heads/main",
+        "repo:jazzdos/accu-tracker:*",
+        0,
+    ),
+    (
+        "oidc-always-created",
+        "iam.tf",
+        "count = var.create_oidc_provider ? 1 : 0",
+        "count = 1",
+        0,
+    ),
+    ("deploy-wildcard-action", "iam.tf", '"s3:DeleteObject"', '"s3:*"', 0),
+    ("budget-limit", "budget.tf", 'limit_amount = "5"', 'limit_amount = "50"', 0),
+    ("budget-not-monthly", "budget.tf", 'time_unit    = "MONTHLY"', 'time_unit    = "ANNUALLY"', 0),
 )
 
 
@@ -419,7 +525,7 @@ def infra_data_dir(
 def test_infra_terraform_test_passes(terraform: str, infra_data_dir: Path) -> None:
     proc = run_tf(terraform, ["-chdir=infra", "test"], infra_data_dir)
     assert_ok(proc)
-    assert "3 passed, 0 failed" in strip_ansi(proc.stdout + proc.stderr)
+    assert "7 passed, 0 failed" in strip_ansi(proc.stdout + proc.stderr)
 
 
 @pytest.mark.parametrize(
