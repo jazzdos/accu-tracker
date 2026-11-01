@@ -27,3 +27,7 @@ Files: `system/accu-tracker.service`, `system/accu-tracker.timer`, `system/insta
 - [ ] `system/install.sh --dry-run` with `HOME` set to a temp dir prints the target unit paths and systemctl commands and creates no files (pytest).
 - [ ] `system/install.sh` with `HOME` set to a temp dir and `SYSTEMCTL=true` writes both units with the env prefix and data root substituted (pytest).
 - [ ] `system/README.md` lists the human steps: env install, data-root seed, credential file path and mode 0600, uptime-kuma push monitor, install, first manual start, inventory and ops log entries.
+
+## Implementation Notes
+
+- 2026-11-01T03:18:56.900Z: Credential already in place on luminosity (2026-11-01, Jarrod-approved): the Uptime Kuma push monitor is #20 accu-tracker-monthly (Push, 35-day interval, 1 retry after 1 day, luminosity notification). Its push URL, without query string, is in ~/.config/credstore/accu-tracker-kuma-push-url (dir 700, file 600), e.g. LoadCredential=kuma-push-url:%h/.config/credstore/accu-tracker-kuma-push-url and ExecStartPost=/bin/sh -c 'curl -fsS -m 10 -o /dev/null "$(cat "$CREDENTIALS_DIRECTORY/kuma-push-url")?status=up&msg=OK"'. Copy in 1Password: luminosity vault item 'accu-tracker Kuma push URL (luminosity)'. system/README.md should name this path. Other facts: micromamba env prefix is ~/micromamba/envs/accu-tracker (binary ~/.local/bin/micromamba), data root /mnt/data/accu-tracker is seeded, ~/dataplatform/bin/timer_guard.sh and media-failure@.service exist, linger is on.
