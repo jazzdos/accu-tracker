@@ -54,6 +54,10 @@ With no key, a refused key or the monthly allowance used up, the basemap notice 
 
 The default attribution widget is kept (Powered by Esri and the data providers). The project layer's copyright adds the Clean Energy Regulator. The footer credits the CER and DEA (with licences) and Esri. Keep these in step with `data/SOURCES.md`; the DEA row is pending story st-236f. The preflip check (st-2960) looks for these strings.
 
+## Pre-flip check
+
+Before `var.public = true`, run `accu-tracker preflip --site site/ --export <export dir> [--sources data/SOURCES.md] [--deny TERM]`. It runs three checks: every source behind a table in the export manifest has `redistribute_public` true in `data/SOURCES.md`; `index.html` carries the CER, DEA and Esri attribution strings; and no site file or export JSON/GeoJSON holds a home path, an email address or a `--deny` term (owner user name or local hostname; repeatable, also read from the comma-separated env var `ACCU_TRACKER_PREFLIP_DENY`). Exit code 0 means every check passed, 1 means at least one failed (each failure is printed to stderr with its file) or an input directory or the manifest is missing. On real data check 1 fails for the trend table until the DEA row exists in `data/SOURCES.md` (story st-236f).
+
 ## Browser check before the first deploy
 
 Cloud sessions cannot reach `js.arcgis.com`, so confirm in a browser:
