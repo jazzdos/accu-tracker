@@ -8,7 +8,7 @@ depends_on: []
 touches: [AGENTS.md, README.md, dbt/dbt_project.yml, dbt/models/marts/fct_register_changes.sql, dbt/models/marts/schema.yml, dbt/snapshots/snap_project.sql, docs/research/framework-findings.md, src/accu_tracker/cli.py, src/accu_tracker/config.py, src/accu_tracker/export.py, tests/test_export.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
 ---
 ## Description
 
