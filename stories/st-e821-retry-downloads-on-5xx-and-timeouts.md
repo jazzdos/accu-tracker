@@ -8,7 +8,8 @@ depends_on: []
 touches: [src/accu_tracker/ingest.py, tests/test_ingest.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
+parked_complexity: routine
 ---
 ## Description
 
@@ -23,3 +24,11 @@ Change `http_fetch` to retry up to 3 attempts with exponential backoff on HTTP 5
 - [ ] HTTP 404 raises after exactly 1 call (pytest).
 - [ ] A body shorter than its `Content-Length` header raises `OSError` naming the URL (pytest).
 - [ ] The tests patch sleep, and `pytest -q tests/test_ingest.py --durations=5` shows no test above 1 s.
+
+## Questions
+
+- 2026-11-02T15:44:27.435Z: st-e821 changes http_fetch in src/accu_tracker/ingest.py (touches: src/accu_tracker/ingest.py, tests/test_ingest.py). The cloud run treats cli.py, ingest.py, cea.py and load_units.py as off-limits while your local session works on st-ea98 (ingest cea), which likely edits ingest.py too. Options: (a) allow this story to edit ingest.py now (the change stays inside http_fetch plus new tests; it conflicts only if st-ea98 also changes http_fetch); (b) keep it for the local session or until st-ea98 merges. Which?
+
+## Implementation Notes
+
+- 2026-11-02T15:45:42.041Z: Jarrod (2026-11-02), answering the park question: 'Just run what you can in this session.' The cloud run may edit http_fetch in src/accu_tracker/ingest.py for this story only (option a); conflicts with the local st-ea98 changes are resolved at merge.
