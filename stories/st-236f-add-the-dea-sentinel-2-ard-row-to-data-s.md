@@ -8,7 +8,8 @@ discovered_from: st-9b9f
 touches: [data/SOURCES.md, tests/test_sources.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
+parked_complexity: routine
 ---
 
 ## Description
@@ -33,3 +34,5 @@ data/SOURCES.md has no row for DEA Sentinel-2 ARD (the geoframe.dea SENTINEL2_CO
 ## Implementation Notes
 
 ## Questions
+
+- 2026-11-02T13:25:28.622Z: May the implementer make one small read of DEA's published terms for Sentinel-2 ARD (the product page on docs.dea.ga.gov.au and the DEA licence/attribution page, plain HTML only, no data files), or will you paste the exact licence and attribution wording to quote? The acceptance criteria require the licence and attribution to be quoted from DEA's published terms and cited in Notes. Nothing in this worktree or in /home/user/geospatial-framework holds that wording. The framework's data/SOURCES.md only says 'CC BY 4.0, Geoscience Australia' with no quoted attribution line or terms URL, and I cannot write a quote from memory without inferring it. The metered-connection rule in CLAUDE.md forbids any fetch without your say-so. Everything else is ready to implement. Add a row to data/SOURCES.md with Source exactly 'DEA Sentinel-2 ARD (Geoscience Australia)', URL https://explorer.dea.ga.gov.au/stac, collections ga_s2am_ard_3, ga_s2bm_ard_3 and ga_s2cm_ard_3, fetch date, checksum 'n/a' with the streamed-COG reason, CRS 'EPSG:3577 grid at 10 m (items in UTM zones, loaded onto EPSG:3577)' and redistribute_public true. Add two tests to tests/test_sources.py: one asserting read_rows(repo data/SOURCES.md) has a row whose source equals export.DEA_S2_SOURCE, and one asserting export.check_redistributable(repo data/SOURCES.md, {'trend': TABLE_SOURCES['trend']}) raises nothing.
