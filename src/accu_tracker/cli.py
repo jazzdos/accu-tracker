@@ -1,8 +1,9 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
-applies to ``ingest`` without ``--from-file`` and to ``s2 run``; ``s2 estimate``
-prints the download budget first so the decision is informed.
+applies to ``ingest`` without ``--from-file`` (``ingest cea`` always downloads) and
+to ``s2 run``; ``s2 estimate`` prints the download budget first so the decision is
+informed.
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ from pathlib import Path
 
 from accu_tracker import budget, s2_trend, upload
 from accu_tracker.boundaries import curate
+from accu_tracker.cea import ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
-from accu_tracker.ingest import http_fetch, ingest_boundaries, ingest_register
+from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 
@@ -40,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     groups = parser.add_subparsers(dest="group", required=True)
 
-    ingest = groups.add_parser("ingest", help="store a register or boundaries snapshot")
+    ingest = groups.add_parser("ingest", help="store a register, boundaries or CEA snapshot")
     datasets = ingest.add_subparsers(dest="dataset", required=True)
     for dataset in ("register", "boundaries"):
         sub = datasets.add_parser(dataset)
@@ -55,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--yes", action="store_true", help="allow the download")
         sub.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    cea = datasets.add_parser("cea", help="download CEA zips for the WA plantings subset")
+    cea.add_argument("--yes", action="store_true", help="allow the download")
+    cea.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
 
     curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
     curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
@@ -100,7 +105,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ingest_cea(args: argparse.Namespace, paths: Paths) -> int:
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+
+    def report(snapshot: Snapshot) -> None:
+        state = "stored" if snapshot.created else "unchanged"
+        print(f"cea {snapshot.as_of} {state} {snapshot.path.stem}: {snapshot.path}", flush=True)
+
+    result = ingest_cea(
+        paths,
+        sources_md=args.sources,
+        fetch=http_fetch,
+        project_ids=subset_project_ids(paths),
+        progress=report,
+    )
+    print(
+        f"cea: {result.created} stored, {result.unchanged} unchanged, "
+        f"subset projects without a CEA URL {result.without_url}"
+    )
+    return 0
+
+
 def _ingest(args: argparse.Namespace, paths: Paths) -> int:
+    if args.dataset == "cea":
+        return _ingest_cea(args, paths)
     if args.from_file is None and not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
