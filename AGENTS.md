@@ -24,7 +24,7 @@ dbt by hand: `ACCU_TRACKER_DUCKDB=~/data/accu-tracker/curated/accu.duckdb dbt bu
 ```text
 CLAUDE.md  AGENTS.md  README.md  geospatial-practices.md
 environment.yml  pyproject.toml
-src/accu_tracker/     # ingest, boundaries, load, snapshots (dbt driver), budget, s2_trend, export, upload, cli
+src/accu_tracker/     # ingest, boundaries, load, snapshots (dbt driver), budget, s2_trend, export, upload, preflip, cli
 dbt/                  # dbt project: models/{staging,marts}, snapshots, tests, macros, profiles.yml
 notebooks/  tests/  tests/fixtures/  data/SOURCES.md  outputs/
 docs/{plans,decisions,handoffs,research}/

@@ -69,3 +69,44 @@ def test_curate_writes_geoparquet_with_as_of_and_area_crs(zip_path: Path, tmp_pa
     assert gdf["as_of"].unique().tolist() == ["2026-09-17"]
     assert gdf["area_crs"].unique().tolist() == ["EPSG:3577"]
     assert {"area_ha_3577", "geometry_repaired", "source_file"} <= set(gdf.columns)
+
+
+SOURCE_FIELDS = {
+    "PROJ_ID",
+    "PROPONENT",
+    "PROJ_NAME",
+    "METHODOLOG",
+    "METHODOL_1",
+    "Project_De",
+    "Date_Proje",
+    "Project_lo",
+    "postcode",
+    "Permanence",
+    "STATUS",
+    "AREA_HA",
+    "GlobalID",
+    "Shape_Leng",
+    "Shape_Area",
+}
+
+
+def test_source_fields_carry_no_parcel_identifier() -> None:
+    from accu_tracker.boundaries import PARCEL_ID_FINDING
+
+    assert set(FIELDS) == SOURCE_FIELDS
+    for name in FIELDS:
+        assert not any(word in name.lower() for word in ("parcel", "lot", "cadastr"))
+    assert isinstance(PARCEL_ID_FINDING, str)
+    for name in SOURCE_FIELDS:
+        assert name in PARCEL_ID_FINDING
+
+
+def test_curate_keeps_one_row_per_project_without_a_parcel_column(
+    zip_path: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "curated" / "boundaries" / "2026-09-17.parquet"
+    curate(zip_path, "2026-09-17", out)
+    gdf = gpd.read_parquet(out)
+    assert len(gdf) == 5
+    assert gdf["project_id"].is_unique
+    assert not any("parcel" in column.lower() for column in gdf.columns)
