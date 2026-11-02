@@ -58,7 +58,7 @@ accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt build
-accu-tracker export                         # versioned Parquet and JSON plus manifest.json (last) under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing

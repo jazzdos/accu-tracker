@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import duckdb
+import geopandas
 import pytest
+import shapely
+from shapely.affinity import translate
+from shapely.geometry import GeometryCollection, LineString, Polygon, shape
 
 from accu_tracker import sources
 from accu_tracker.cli import main
@@ -17,7 +22,9 @@ from accu_tracker.config import Paths
 from accu_tracker.export import (
     AREAS_SOURCE,
     DEA_S2_SOURCE,
+    NO_TRANSFORMATION,
     REGISTER_SOURCE,
+    _project_area_collection,
     run_export,
 )
 
@@ -30,7 +37,11 @@ LOGICAL_NAMES = {
     "trend-by-project.json",
     "changes.json",
     "issuance.json",
+    "project-areas.geojson",
 }
+
+WA_PROJECTS = {"EOP100754", "ERF101309", "ERF101339", "ERF101365", "ERF101373"}
+TRANSFORM_PLACEHOLDER = "unavailable until proj_trans is called"
 
 
 def write_sources(
@@ -57,6 +68,7 @@ def write_sources(
 @pytest.fixture
 def paths(tmp_path: Path, warehouse: Paths) -> Paths:
     """A private data root per test; the session warehouse DuckDB is only read."""
+    shutil.copytree(warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
     return Paths(root=tmp_path, duckdb_override=warehouse.duckdb)
 
 
@@ -94,6 +106,7 @@ def test_export_writes_every_output(paths: Paths, tmp_path: Path) -> None:
     assert "manifest.json" in files
     assert len([f for f in files if f.endswith(".parquet")]) == 4
     assert len([f for f in files if f.endswith(".json")]) == 5
+    assert len([f for f in files if f.endswith(".geojson")]) == 1
     manifest = manifest_of(paths)
     assert set(manifest["files"]) == LOGICAL_NAMES
     con = duckdb.connect(str(paths.duckdb), read_only=True)
@@ -136,6 +149,7 @@ def test_refuses_areas_not_redistributable(
     assert cli(paths, write_sources(tmp_path / "SOURCES.md", areas="false")) != 0
     err = capsys.readouterr().err
     assert "trend" in err
+    assert "table 'project-areas'" in err
     assert AREAS_SOURCE in err
     assert not (tmp_path / "reports").exists()
 
@@ -145,7 +159,7 @@ def test_refuses_register_not_redistributable(
 ) -> None:
     assert cli(paths, write_sources(tmp_path / "SOURCES.md", register="false")) != 0
     err = capsys.readouterr().err
-    for table in ("projects", "issuance", "changes", "summary"):
+    for table in ("projects", "issuance", "changes", "summary", "project-areas"):
         assert f"table '{table}'" in err
     assert REGISTER_SOURCE in err
     assert not (tmp_path / "reports").exists()
@@ -254,3 +268,212 @@ def test_summary_and_trend_by_project(paths: Paths, tmp_path: Path) -> None:
         assert files[logical]["resolution_unit"] == "metre"
     assert files["summary.json"]["rows"] == 1
     assert files["trend-by-project.json"]["rows"] == len(by_project)
+
+
+def load_areas(paths: Paths) -> dict[str, Any]:
+    entry = manifest_of(paths)["files"]["project-areas.geojson"]
+    loaded: dict[str, Any] = json.loads((paths.export_dir / entry["file"]).read_text("utf-8"))
+    return loaded
+
+
+def area_ids(collection: dict[str, Any]) -> list[str]:
+    return [f["properties"]["project_id"] for f in collection["features"]]
+
+
+def coordinates(node: Any) -> list[tuple[float, float]]:
+    if node and isinstance(node[0], int | float):
+        return [(node[0], node[1])]
+    return [pair for child in node for pair in coordinates(child)]
+
+
+def vertex_count(geometries: list[Any]) -> int:
+    return int(sum(shapely.get_num_coordinates(g) for g in geometries))
+
+
+def copy_warehouse(paths: Paths, tmp_path: Path) -> Path:
+    copy = tmp_path / "copy.duckdb"
+    shutil.copyfile(paths.duckdb, copy)
+    return copy
+
+
+def test_project_areas_one_feature_per_wa_project(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    collection = load_areas(paths)
+    assert collection["type"] == "FeatureCollection"
+    ids = area_ids(collection)
+    assert len(ids) == len(set(ids))
+    assert set(ids) == WA_PROJECTS
+    assert manifest_of(paths)["files"]["project-areas.geojson"]["rows"] == len(ids)
+
+
+def test_project_areas_exclude_non_wa(paths: Paths, tmp_path: Path) -> None:
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        con.execute(
+            "update staging.stg_project_state set state = 'Victoria' where project_id = 'ERF101309'"
+        )
+    finally:
+        con.close()
+    moved = Paths(root=tmp_path, duckdb_override=copy)
+    assert cli(moved, write_sources(tmp_path / "SOURCES.md")) == 0
+    assert set(area_ids(load_areas(moved))) == WA_PROJECTS - {"ERF101309"}
+
+
+def test_project_areas_dissolve_to_one_multipolygon_per_project(
+    paths: Paths, tmp_path: Path
+) -> None:
+    source = paths.boundaries_parquet("2026-09-17")
+    gdf = geopandas.read_parquet(source)
+    row = gdf[gdf["project_id"] == "ERF101373"].iloc[0].copy()
+    row["geometry"] = translate(row["geometry"], xoff=0.5)
+    extra = geopandas.GeoDataFrame([row], geometry="geometry", crs=gdf.crs)
+    both = geopandas.GeoDataFrame(
+        geopandas.pd.concat([gdf, extra], ignore_index=True), geometry="geometry", crs=gdf.crs
+    )
+    both.to_parquet(source)
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    features = [
+        f for f in load_areas(paths)["features"] if f["properties"]["project_id"] == "ERF101373"
+    ]
+    assert len(features) == 1
+    assert features[0]["geometry"]["type"] == "MultiPolygon"
+
+
+def test_project_areas_coordinates_are_in_western_australia(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    points = [
+        pair
+        for feature in load_areas(paths)["features"]
+        for pair in coordinates(feature["geometry"]["coordinates"])
+    ]
+    assert points
+    for lon, lat in points:
+        assert 112 <= lon <= 130
+        assert -36 <= lat <= -13
+
+
+def test_project_areas_manifest_records_crs_and_simplification(
+    paths: Paths, tmp_path: Path
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    entry = manifest_of(paths)["files"]["project-areas.geojson"]
+    assert entry["source_crs"] == "EPSG:7844"
+    assert entry["target_crs"] == "EPSG:4326"
+    assert isinstance(entry["transformation"], str)
+    assert entry["transformation"].strip()
+    assert entry["transformation"] != TRANSFORM_PLACEHOLDER
+    assert entry["simplify_tolerance"] > 0
+    assert entry["simplify_unit"] == "degree"
+    assert entry["simplify_crs"] == "EPSG:7844"
+    assert entry["boundaries_as_of"] == "2026-09-17"
+
+
+def test_project_areas_properties(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    files = manifest_of(paths)["files"]
+    changed_ids = {
+        r["project_id"] for r in parquet_rows(paths.export_dir / files["changes.parquet"]["file"])
+    }
+    for feature in load_areas(paths)["features"]:
+        props = feature["properties"]
+        assert set(props) == {"project_id", "name", "method_family", "changed"}
+        assert isinstance(props["name"], str) and props["name"]
+        assert isinstance(props["method_family"], str) and props["method_family"]
+        assert isinstance(props["changed"], bool)
+        assert props["changed"] is (props["project_id"] == "ERF101339")
+        assert props["changed"] is (props["project_id"] in changed_ids)
+
+
+def test_project_areas_is_plain_geojson(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    collection = load_areas(paths)
+    assert "crs" not in collection
+    for feature in collection["features"]:
+        assert "crs" not in feature
+        assert feature["geometry"]["type"] in {"Polygon", "MultiPolygon"}
+
+
+def test_project_areas_are_simplified_and_valid(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    features = load_areas(paths)["features"]
+    source = geopandas.read_parquet(paths.boundaries_parquet("2026-09-17"))
+    source = source[source["project_id"].isin(WA_PROJECTS)]
+    output = [shape(f["geometry"]) for f in features]
+    assert vertex_count(output) <= vertex_count(list(source.geometry))
+    assert all(g.is_valid for g in output)
+
+
+def test_project_areas_missing_curated_boundaries(paths: Paths, tmp_path: Path) -> None:
+    shutil.rmtree(paths.boundaries_curated)
+    sources_md = write_sources(tmp_path / "SOURCES.md")
+    with pytest.raises(FileNotFoundError, match="curate boundaries"):
+        run_export(paths, sources_md)
+    assert not paths.export_dir.exists()
+
+
+def test_project_areas_empty_when_no_wa_projects(paths: Paths, tmp_path: Path) -> None:
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        con.execute("update staging.stg_project_state set state = 'Victoria'")
+    finally:
+        con.close()
+    moved = Paths(root=tmp_path, duckdb_override=copy)
+    assert cli(moved, write_sources(tmp_path / "SOURCES.md")) == 0
+    collection = load_areas(moved)
+    assert collection == {"type": "FeatureCollection", "features": []}
+    entry = manifest_of(moved)["files"]["project-areas.geojson"]
+    assert entry["rows"] == 0
+    assert entry["transformation"] == NO_TRANSFORMATION
+
+
+def write_boundaries(path: Path, geometries: dict[str, Any]) -> None:
+    gdf = geopandas.GeoDataFrame(
+        {"project_id": list(geometries)}, geometry=list(geometries.values()), crs="EPSG:7844"
+    )
+    gdf.to_parquet(path)
+
+
+def area_attrs(*project_ids: str) -> list[dict[str, Any]]:
+    return [
+        {"project_id": i, "name": i, "method_family": "x", "changed": False} for i in project_ids
+    ]
+
+
+def test_project_area_collection_keeps_only_polygonal_parts(tmp_path: Path) -> None:
+    square = Polygon([(120, -30), (120.1, -30), (120.1, -29.9), (120, -29.9)])
+    mixed = GeometryCollection([square, LineString([(121, -30), (121.1, -30.1)])])
+    parquet = tmp_path / "b.parquet"
+    write_boundaries(parquet, {"A": mixed})
+    collection, transformation = _project_area_collection(parquet, area_attrs("A"))
+    assert [f["geometry"]["type"] for f in collection["features"]] == ["MultiPolygon"]
+    assert shape(collection["features"][0]["geometry"]).is_valid
+    assert transformation != NO_TRANSFORMATION
+    assert transformation != TRANSFORM_PLACEHOLDER
+
+
+def test_project_area_collection_drops_geometry_without_polygons(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    square = Polygon([(120, -30), (120.1, -30), (120.1, -29.9), (120, -29.9)])
+    line_only = GeometryCollection([LineString([(121, -30), (121.1, -30.1)])])
+    parquet = tmp_path / "b.parquet"
+    write_boundaries(parquet, {"A": square, "B": line_only})
+    with caplog.at_level("WARNING"):
+        collection, _ = _project_area_collection(parquet, area_attrs("A", "B"))
+    assert area_ids(collection) == ["A"]
+    assert "B dropped" in caplog.text
+
+
+def test_project_area_collection_drops_sliver_emptied_by_rounding(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    sliver = Polygon([(120, -30), (120.0000001, -30), (120.0000001, -29.9999999)])
+    parquet = tmp_path / "b.parquet"
+    write_boundaries(parquet, {"S": sliver})
+    with caplog.at_level("WARNING"):
+        collection, transformation = _project_area_collection(parquet, area_attrs("S"))
+    assert collection["features"] == []
+    assert "S dropped" in caplog.text
+    assert transformation != TRANSFORM_PLACEHOLDER
