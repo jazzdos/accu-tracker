@@ -8,12 +8,19 @@ logical name to its file, full hash, row count and dates.
 A table is exported only when every dataset it derives from has ``redistribute_public`` true
 in ``data/SOURCES.md`` (AGENTS.md). A missing row is not true. The check runs before the export
 directory is created.
+
+``project-areas-<sha8>.geojson`` holds one feature per current WA project, dissolved from the
+curated boundaries (EPSG:7844). Geometries are simplified in EPSG:7844 degrees, then transformed
+once to EPSG:4326 for web maps (RFC 7946 has no ``crs`` member); the manifest entry records both
+CRS codes, the transformation actually used, the simplification tolerance with its unit and CRS,
+and the boundary snapshot date.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 from datetime import UTC, date, datetime
@@ -22,9 +29,17 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import geopandas
+import numpy as np
+import pyproj
+import shapely
+from geoframe.crs import expect_epsg
+from shapely.geometry import mapping
 
 from accu_tracker import sources
 from accu_tracker.config import Paths
+
+log = logging.getLogger(__name__)
 
 REGISTER_SOURCE = "CER ACCU Scheme project register"
 AREAS_SOURCE = "ACCU Scheme project areas (data.gov.au)"
@@ -36,6 +51,7 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "changes": (REGISTER_SOURCE,),
     "summary": (REGISTER_SOURCE,),
     "trend": (AREAS_SOURCE, DEA_S2_SOURCE),
+    "project-areas": (AREAS_SOURCE, REGISTER_SOURCE),
 }
 
 FORMAT_VERSION = 1
@@ -57,6 +73,23 @@ CHANGES_QUERY = "select * from marts.fct_register_changes order by project_id"
 TREND_GRID_QUERY = (
     "select distinct crs, resolution_m from marts.fct_vegetation_trend order by crs, resolution_m"
 )
+PROJECT_AREAS_QUERY = (
+    "select a.project_id, p.project_name as name, a.method_family, "
+    "(c.project_id is not null) as changed "
+    "from marts.fct_project_area a "
+    "join marts.dim_project p on p.project_id = a.project_id and p.is_current "
+    "left join marts.fct_register_changes c on c.project_id = a.project_id "
+    "where a.project_id in "
+    "(select project_id from staging.stg_project_state where state = 'Western Australia') "
+    "order by a.project_id"
+)
+BOUNDARIES_AS_OF_QUERY = "select max(boundary_as_of) from marts.fct_project_area"
+SIMPLIFY_TOLERANCE = 0.0001
+SIMPLIFY_UNIT = "degree"
+SOURCE_EPSG = 7844
+TARGET_EPSG = 4326
+COORDINATE_PRECISION = 1e-6
+NO_TRANSFORMATION = "none: no features transformed"
 
 
 class ExportRefused(ValueError):
@@ -160,6 +193,95 @@ def _trend_grid(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     }
 
 
+def _polygonal(geometry: Any) -> Any | None:
+    """Keep only the polygon parts of ``geometry``; None when no non-empty polygon remains.
+
+    ``make_valid`` can return a GeometryCollection holding polygons and lines, and
+    ``set_precision`` can collapse a sliver to an empty polygon; neither belongs in a
+    Polygon/MultiPolygon-only feature collection.
+    """
+    if geometry is None or geometry.is_empty:
+        return None
+    polygons = [
+        part
+        for part in shapely.get_parts(geometry)
+        if isinstance(part, shapely.Polygon) and not part.is_empty
+    ]
+    if not polygons:
+        return None
+    if len(polygons) == 1 and geometry.geom_type == "Polygon":
+        return polygons[0]
+    return shapely.MultiPolygon(polygons)
+
+
+def _project_area_collection(
+    parquet_path: Path, attributes: list[dict[str, Any]]
+) -> tuple[dict[str, Any], str]:
+    """GeoJSON FeatureCollection of dissolved, simplified project areas in EPSG:4326.
+
+    Returns the collection and the description of the transformation pyproj actually used,
+    or ``NO_TRANSFORMATION`` when no feature was transformed. Only polygonal parts are kept;
+    a project whose geometry has none is dropped with a logged reason.
+    """
+    if not parquet_path.is_file():
+        raise FileNotFoundError(
+            f"no curated boundaries at {parquet_path}; run `accu-tracker curate boundaries`"
+        )
+    gdf = geopandas.read_parquet(parquet_path, columns=["project_id", "geometry"])
+    expect_epsg(gdf.crs, SOURCE_EPSG)
+    wanted = [attrs["project_id"] for attrs in attributes]
+    dissolved = gdf[gdf["project_id"].isin(wanted)].dissolve(by="project_id")
+    # Simplify while still in the source CRS, where the tolerance is in degrees.
+    simplified = dissolved.geometry.simplify(SIMPLIFY_TOLERANCE, preserve_topology=True)
+
+    expect_epsg(pyproj.CRS.from_epsg(TARGET_EPSG), TARGET_EPSG)
+    transformer = pyproj.Transformer.from_crs(SOURCE_EPSG, TARGET_EPSG, always_xy=True)
+
+    def reproject(coords: Any) -> Any:
+        x, y = transformer.transform(coords[:, 0], coords[:, 1])
+        return np.column_stack([x, y])
+
+    features: list[dict[str, Any]] = []
+    transformed = False
+    for attrs in attributes:
+        project_id = attrs["project_id"]
+        if project_id not in simplified.index:
+            log.warning("project %s dropped from project areas: no curated boundary", project_id)
+            continue
+        geometry = _polygonal(simplified.loc[project_id])
+        if geometry is None:
+            log.warning("project %s dropped from project areas: no polygonal geometry", project_id)
+            continue
+        geometry = shapely.transform(geometry, reproject)
+        transformed = True
+        geometry = _polygonal(shapely.set_precision(geometry, COORDINATE_PRECISION))
+        if geometry is None:
+            log.warning(
+                "project %s dropped from project areas: geometry empty after rounding to %s degree",
+                project_id,
+                COORDINATE_PRECISION,
+            )
+            continue
+        geometry = shapely.orient_polygons(geometry, exterior_cw=False)
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": mapping(geometry),
+                "properties": {
+                    "project_id": attrs["project_id"],
+                    "name": attrs["name"],
+                    "method_family": attrs["method_family"],
+                    "changed": bool(attrs["changed"]),
+                },
+            }
+        )
+    if not transformed:
+        return {"type": "FeatureCollection", "features": features}, NO_TRANSFORMATION
+    # Only valid after a transform ran; it raises ProjError before that.
+    description = transformer.get_last_used_operation().description
+    return {"type": "FeatureCollection", "features": features}, description
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -185,11 +307,11 @@ def _write_parquet(
         tmp.unlink(missing_ok=True)
 
 
-def _write_json(payload: Any, export_dir: Path, stem: str) -> tuple[str, str]:
-    tmp = export_dir / f".{stem}.tmp.json"
+def _write_json(payload: Any, export_dir: Path, stem: str, ext: str = "json") -> tuple[str, str]:
+    tmp = export_dir / f".{stem}.tmp.{ext}"
     try:
         tmp.write_bytes(_json_bytes(payload))
-        return _install(tmp, export_dir, stem, "json")
+        return _install(tmp, export_dir, stem, ext)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -220,9 +342,17 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             trend = _trend_by_project(con)
             trend_grid = _trend_grid(con)
             summary = _summary(con, as_of)
+            area_attributes = _records(con, PROJECT_AREAS_QUERY)
+            boundary_row = con.execute(BOUNDARIES_AS_OF_QUERY).fetchone()
+            if boundary_row is None or boundary_row[0] is None:
+                raise ValueError("marts.fct_project_area has no boundary snapshot")
+            boundaries_as_of = str(_jsonable(boundary_row[0]))
         except duckdb.CatalogException as exc:
             raise ValueError(f"warehouse is missing a table ({exc}); {DBT_HINT}") from exc
 
+        areas, transformation = _project_area_collection(
+            paths.boundaries_parquet(boundaries_as_of), area_attributes
+        )
         json_payloads: dict[str, tuple[Any, int]] = {
             "summary": (summary, 1),
             "trend-by-project": (trend, len(trend)),
@@ -250,6 +380,19 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
         for stem, (payload, rows) in json_payloads.items():
             written = _write_json(payload, paths.export_dir, stem)
             record(f"{stem}.json", written, rows)
+        written = _write_json(areas, paths.export_dir, "project-areas", ext="geojson")
+        record("project-areas.geojson", written, len(areas["features"]))
+        files["project-areas.geojson"].update(
+            {
+                "source_crs": f"EPSG:{SOURCE_EPSG}",
+                "target_crs": f"EPSG:{TARGET_EPSG}",
+                "transformation": transformation,
+                "simplify_tolerance": SIMPLIFY_TOLERANCE,
+                "simplify_unit": SIMPLIFY_UNIT,
+                "simplify_crs": f"EPSG:{SOURCE_EPSG}",
+                "boundaries_as_of": boundaries_as_of,
+            }
+        )
     finally:
         con.close()
 
