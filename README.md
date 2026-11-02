@@ -85,6 +85,29 @@ See `AGENTS.md`. Design: `docs/plans/2026-10-29-design.md`. Stage 1 plan:
 `docs/plans/2026-10-29-stage-1.md`. Stage 2 (schedule, hosting, dashboard, Terraform if
 warranted): `docs/plans/2026-10-29-stage-2-epic.md`.
 
+## Deploying the site
+
+The workflow `.github/workflows/site.yml` deploys `site/` to the private S3 site bucket behind
+CloudFront. It assumes an AWS role through GitHub OIDC, so no AWS access keys are stored in GitHub.
+Set these in the GitHub repository settings (Settings, Secrets and variables, Actions):
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Variable | `AWS_DEPLOY_ROLE_ARN` | terraform output `deploy_role_arn` |
+| Variable | `SITE_BUCKET` | terraform output `site_bucket` |
+| Variable | `DISTRIBUTION_ID` | terraform output `distribution_id` |
+| Secret | `ARCGIS_API_KEY` | ArcGIS Location Platform API key limited to the Basemap Styles service and the CloudFront referrer |
+
+The workflow writes the key into `site/config.js` at deploy time; it is never committed. The values
+come from `terraform -chdir=infra output` after the operator applies `infra/`. Agents never run plan
+or apply (see `infra/README.md`).
+
+The workflow runs on push to `main` that touches `site/**` and on manual dispatch. Run manual
+dispatch on `main`, because the role's trust policy is pinned to `refs/heads/main`. It syncs `site/`
+to the bucket with `--delete`, excluding `data/*`, `config.local.js` and `README.md`. It invalidates
+the site paths (`/`, `/index.html` and the page's own files) and never `/data/*`, which
+`accu-tracker upload` owns. `tests/test_site_workflow.py` checks the workflow offline.
+
 ## Licences
 
 Code: MIT. Register and project-area data: Clean Energy Regulator, CC BY 4.0. "Based on Clean
