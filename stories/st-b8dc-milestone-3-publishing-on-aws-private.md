@@ -8,6 +8,7 @@ touches: []
 exclusive: false
 created: 2026-11-01
 updated: 2026-11-01
+parked_complexity: routine
 ---
 ## Description
 
@@ -28,3 +29,7 @@ Human steps (Jarrod, not stories):
 3. Set GitHub repo variables (deploy role ARN, site bucket, distribution id) and the `ARCGIS_API_KEY` secret.
 4. Restrict the ArcGIS API key to Basemap Styles and the CloudFront domain as referrer; check usage on the Esri dashboard after the first month.
 5. Confirm the AWS Budgets alert email subscription.
+
+## Questions
+
+- 2026-11-01T05:26:58.747Z: Milestone 3 epic st-b8dc is a container whose done condition needs your actions: apply infra/bootstrap, review terraform plan and apply infra/ from lux (human step 1; agents never run plan or apply), create the uploader access key and its credential file on luminosity (step 2), set the GitHub variables and the ARCGIS_API_KEY secret (step 3), restrict the ArcGIS key (step 4) and confirm the budget alert email (step 5). Its child stories still to do (st-2968, st-5fd4, st-5fe4, st-f195, st-f5e8; st-5084, st-39f8, st-5464, st-9b9f and st-260a are done) are worked separately. Options: (a) keep the epic parked until a monthly run refreshes the dashboard with no manual step and an anonymous request gets an auth challenge, then close it yourself; (b) have a worker close it with --allow-empty once you confirm those facts and that terraform apply succeeded. Which do you want?
