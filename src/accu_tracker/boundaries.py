@@ -5,6 +5,11 @@ Areas are measured in EPSG:3577 (GDA94 / Australian Albers), the equal-area
 CRS DEA's grids use, so vector areas and the raster stage share one CRS
 (P-091, P-240). Both are asserted with ``geoframe.crs.expect_epsg``, the
 project-fixed CRS pair the practices file asks for.
+
+Parcel identifier finding: the layer carries no per-part parcel or lot identifier.
+PROJ_ID is unique (one feature per project) and GlobalID is one GUID per feature, so
+neither identifies a polygon part. Downstream code therefore synthesises a part id; see
+``PARCEL_ID_FINDING``.
 """
 
 from __future__ import annotations
@@ -36,6 +41,19 @@ FIELDS = {
     "Shape_Leng": "shape_length_deg",
     "Shape_Area": "shape_area_deg2",
 }
+PARCEL_ID_FINDING = (
+    "Layer ACCU_ProjectAreas has 15 fields: PROJ_ID, PROPONENT, PROJ_NAME, METHODOLOG, "
+    "METHODOL_1, Project_De, Date_Proje, Project_lo, postcode, Permanence, STATUS, "
+    "AREA_HA, GlobalID, Shape_Leng and Shape_Area (shapefile names, as in FIELDS). "
+    "None is a per-part parcel or lot identifier. PROJ_ID is unique (one feature per "
+    "project) and GlobalID is one GUID per feature, so neither identifies a part. "
+    "Established 2026-11-02 from FIELDS, the read_boundaries schema check and the "
+    "fixtures, without downloading the source. Downstream code therefore synthesises "
+    "'<project_id>:<part_index:04d>', where part_index is the zero-based position of the "
+    "polygon part within the project's geometry in source part order. That id is stable "
+    "only within one boundaries snapshot, so it cannot key per-parcel history or caching "
+    "across months."
+)
 
 
 def read_boundaries(zip_path: Path) -> gpd.GeoDataFrame:
