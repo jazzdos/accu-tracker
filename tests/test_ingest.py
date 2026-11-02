@@ -1,6 +1,8 @@
 import csv
+import http.client
 import io
 import json
+import urllib.error
 import zipfile
 from collections.abc import Callable
 from dataclasses import replace
@@ -15,6 +17,7 @@ from accu_tracker.ingest import (
     CKAN_PACKAGE_URL,
     REGISTER_URL,
     as_of_from_headers,
+    http_fetch,
     ingest_boundaries,
     ingest_register,
 )
@@ -386,3 +389,127 @@ def test_failed_validation_writes_no_manifest(paths: Paths, tmp_path: Path) -> N
     with pytest.raises(ValueError, match="header drifted"):
         ingest_register(paths, sources_md=tmp_path / "SOURCES.md", fetch=html_fetch)
     assert not paths.fetch_manifest.exists()
+
+
+class FakeResponse:
+    """Minimal stand-in for the object ``urlopen`` returns."""
+
+    def __init__(
+        self,
+        body: bytes,
+        headers: dict[str, str] | None = None,
+        read_error: Exception | None = None,
+    ) -> None:
+        self._body = body
+        self.headers = headers or {}
+        self._read_error = read_error
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        if self._read_error is not None:
+            raise self._read_error
+        return self._body
+
+
+def _scripted_opener(
+    outcomes: list[Exception | FakeResponse],
+) -> tuple[Callable[..., FakeResponse], list[tuple[str, float]]]:
+    calls: list[tuple[str, float]] = []
+
+    def opener(url: str, timeout: float) -> FakeResponse:
+        calls.append((url, timeout))
+        if len(calls) > len(outcomes):
+            pytest.fail(f"opener called {len(calls)} times but only {len(outcomes)} were scripted")
+        outcome = outcomes[len(calls) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return opener, calls
+
+
+def _http_error(url: str, code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, "scripted", None, None)  # type: ignore[arg-type]
+
+
+FETCH_URL = "https://example.invalid/register.csv"
+
+
+def test_http_fetch_retries_5xx_then_succeeds() -> None:
+    opener, calls = _scripted_opener(
+        [_http_error(FETCH_URL, 503), _http_error(FETCH_URL, 503), FakeResponse(b"ok")]
+    )
+    sleeps: list[float] = []
+    body, _ = http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert body == b"ok"
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_http_fetch_timeout_every_call_raises_after_three_calls() -> None:
+    opener, calls = _scripted_opener([TimeoutError(), TimeoutError(), TimeoutError()])
+    sleeps: list[float] = []
+    with pytest.raises(OSError, match=FETCH_URL):
+        http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+
+
+def test_http_fetch_url_error_wrapping_timeout_is_retried() -> None:
+    opener, calls = _scripted_opener([urllib.error.URLError(TimeoutError()) for _ in range(3)])
+    sleeps: list[float] = []
+    with pytest.raises(OSError, match=FETCH_URL):
+        http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+
+
+def test_http_fetch_404_fails_at_once() -> None:
+    opener, calls = _scripted_opener([_http_error(FETCH_URL, 404)])
+    sleeps: list[float] = []
+    with pytest.raises(urllib.error.HTTPError):
+        http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_http_fetch_short_body_raises_oserror_naming_url() -> None:
+    opener, calls = _scripted_opener([FakeResponse(b"abc", {"Content-Length": "10"})])
+    sleeps: list[float] = []
+    with pytest.raises(OSError, match=FETCH_URL):
+        http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_http_fetch_incomplete_read_raises_oserror_naming_url() -> None:
+    error = http.client.IncompleteRead(b"abc", 7)
+    opener, calls = _scripted_opener([FakeResponse(b"", {"Content-Length": "10"}, error)])
+    sleeps: list[float] = []
+    with pytest.raises(OSError, match=FETCH_URL) as excinfo:
+        http_fetch(FETCH_URL, opener=opener, sleep=sleeps.append)
+    assert excinfo.value.__cause__ is error
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("headers", [{}, {"Content-Length": "x"}])
+def test_http_fetch_without_or_with_bad_content_length_returns_body(
+    headers: dict[str, str],
+) -> None:
+    opener, _ = _scripted_opener([FakeResponse(b"abc", headers)])
+    body, _ = http_fetch(FETCH_URL, opener=opener, sleep=[].append)
+    assert body == b"abc"
+
+
+def test_http_fetch_lowercases_header_names() -> None:
+    opener, _ = _scripted_opener(
+        [FakeResponse(b"abc", {"Content-Length": "3", "Last-Modified": "x"})]
+    )
+    _, headers = http_fetch(FETCH_URL, opener=opener, sleep=[].append)
+    assert headers == {"content-length": "3", "last-modified": "x"}
