@@ -127,6 +127,8 @@ def test_load_all_loads_curated_cea_without_geometry(cea_paths: Paths) -> None:
             ).fetchall()
         )
         assert types["as_of"] == "DATE"
+        assert types["area_outside_project_ha_3577"] == "DOUBLE"
+        assert types["project_area_as_of"] == "VARCHAR"
         assert "geometry" not in types
         assert con.sql("select distinct as_of::varchar from raw.cea").fetchall() == [
             ("2026-11-01",)
@@ -139,6 +141,36 @@ def test_load_all_loads_curated_cea_without_geometry(cea_paths: Paths) -> None:
     areas = [row[0] for row in rows]
     assert all(area > 0 for area in areas)
     assert areas == pytest.approx(list(expected["area_ha_3577"]), abs=1e-9)
+
+
+def test_load_all_loads_a_cea_parquet_without_the_outside_columns(cea_paths: Paths) -> None:
+    old = gpd.read_parquet(cea_paths.cea_parquet).drop(
+        columns=["area_outside_project_ha_3577", "project_area_as_of"]
+    )
+    old.to_parquet(cea_paths.cea_parquet, index=False)
+    assert load_all(cea_paths)["cea"] == 2
+    con = duckdb.connect(str(cea_paths.duckdb), read_only=True)
+    try:
+        assert con.sql(
+            "select count(*), count(area_outside_project_ha_3577), count(project_area_as_of) "
+            "from raw.cea"
+        ).fetchone() == (2, 0, 0)
+    finally:
+        con.close()
+
+
+def test_load_all_keeps_the_outside_area_from_curate(cea_paths: Paths) -> None:
+    load_all(cea_paths)
+    con = duckdb.connect(str(cea_paths.duckdb), read_only=True)
+    try:
+        rows = con.sql(
+            "select area_outside_project_ha_3577 < 0.001, "
+            "area_outside_project_ha_3577 > 3.5, project_area_as_of "
+            "from raw.cea order by feature_index"
+        ).fetchall()
+    finally:
+        con.close()
+    assert rows == [(True, False, "2026-09-17"), (False, True, "2026-09-17")]
 
 
 def test_load_cli_prints_the_cea_count(

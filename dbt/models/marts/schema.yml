@@ -56,6 +56,20 @@ models:
     columns:
       - name: project_id
         tests: [unique, not_null]
+  - name: cea_outside_project
+    description: >-
+      Projects with at least one CEA polygon outside the project-area polygon by more than
+      the tolerance of 0.1 ha (1,000 square metres), measured in EPSG:3577 in units of
+      hectares; override with the var cea_outside_tolerance_ha. One row per project with at
+      least one CEA over the tolerance. The overlap is computed at `accu-tracker curate cea`
+      time against the latest curated boundaries (project_area_as_of shows which snapshot),
+      so re-run curate cea after curating new boundaries. CEA-derived, redistribute_public
+      false, so it stays local.
+    columns:
+      - name: project_id
+        tests: [unique, not_null]
+      - name: area_outside_ha_3577
+        tests: [not_null]
   - name: fct_vegetation_trend
     description: >-
       One row per project and year: NDVI statistics over the valid pixels of all the

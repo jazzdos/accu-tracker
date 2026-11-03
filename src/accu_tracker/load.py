@@ -51,6 +51,8 @@ create or replace table raw.cea (
     project_id varchar,
     feature_index integer,
     area_ha_3577 double,
+    area_outside_project_ha_3577 double,
+    project_area_as_of varchar,
     as_of date,
     geometry_repaired boolean,
     source_crs varchar,
