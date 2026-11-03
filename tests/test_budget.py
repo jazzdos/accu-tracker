@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 
 import pytest
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, box
+from shapely.geometry.base import BaseGeometry
 
-from accu_tracker import budget
+from accu_tracker import budget, s2_trend
 from accu_tracker.load_units import LoadUnit
 
 
@@ -111,3 +112,45 @@ def test_summary_states_block_size_cap_and_approximation() -> None:
     assert "approximate" in note
     assert "UTM" in text
     assert "EPSG:3577" in text
+
+
+def _extent_project(extent: str, geometry: BaseGeometry) -> s2_trend.Project:
+    return s2_trend.Project(
+        project_id="P1",
+        method_family=None,
+        registration_year=2018,
+        area_ha=100.0,
+        geometry=geometry,
+        geometry_crs=7844,
+        extent=extent,
+    )
+
+
+def test_blocks_and_units_follow_the_extent_geometry() -> None:
+    # Three parcels about 10 km apart (far beyond the 100 m load unit buffer) in WA, in
+    # EPSG:7844 degrees; the CEA extent is a small sub-polygon of the first.
+    parcels = MultiPolygon(
+        [
+            box(116.00, -32.00, 116.01, -31.99),
+            box(116.10, -32.00, 116.11, -31.99),
+            box(116.20, -32.00, 116.21, -31.99),
+        ]
+    )
+    cea = box(116.002, -31.998, 116.004, -31.996)
+    parcel_project = _extent_project(s2_trend.EXTENT_PROJECT_AREA, parcels)
+    cea_project = _extent_project(s2_trend.EXTENT_CEA, cea)
+
+    parcel_units = s2_trend.project_load_units(parcel_project)
+    cea_units = s2_trend.project_load_units(cea_project)
+    assert len(parcel_units) == 3
+    assert len(cea_units) == 1
+
+    parcel_blocks = budget.project_blocks(parcel_units)["P1"]
+    cea_blocks = budget.project_blocks(cea_units)["P1"]
+    assert cea_blocks < parcel_blocks
+
+    parcel_estimate = budget.estimate(parcel_units, project_count=1)
+    cea_estimate = budget.estimate(cea_units, project_count=1)
+    assert (parcel_estimate.unit_count, parcel_estimate.blocks) == (3, parcel_blocks)
+    assert (cea_estimate.unit_count, cea_estimate.blocks) == (1, cea_blocks)
+    assert cea_estimate.total_bytes < parcel_estimate.total_bytes

@@ -14,16 +14,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-import geopandas as gpd
-
 from accu_tracker import budget, preflip, s2_trend, upload
-from accu_tracker.boundaries import STORAGE_EPSG, curate
+from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
-from accu_tracker.load_units import explode_parcels, group_load_units
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
@@ -345,20 +342,7 @@ def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Pr
 
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     projects = _select_projects(args, paths)
-    boundaries = gpd.GeoDataFrame(
-        {
-            "project_id": [p.project_id for p in projects],
-            "geometry": [
-                gpd.GeoSeries([p.geometry], crs=p.geometry_crs).to_crs(epsg=STORAGE_EPSG).iloc[0]
-                for p in projects
-            ],
-        },
-        geometry="geometry",
-        crs=STORAGE_EPSG,
-    )
-    units = (
-        group_load_units(explode_parcels(boundaries), budget.LOAD_UNIT_BUFFER_M) if projects else []
-    )
+    units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
     options = {
         "block_px": args.block_size,
         "years": args.years,
@@ -366,10 +350,13 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         "cap_gb": args.cap_gb,
         "project_count": len(projects),
     }
-    # s2_trend.run loads one load unit at a time (the same units, built from the same
-    # geometry and buffer), so the per-unit estimate is the footprint the cap guards.
+    # s2_trend.run loads one load unit at a time and builds them with the same function
+    # (project_load_units, so the same extent geometry and default buffer): the per-unit
+    # estimate is the footprint the cap guards.
     estimate = budget.estimate(units, **options)
     print(estimate.summary())
+    n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
+    print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
     if args.command == "estimate":
         return 0
     if not args.yes:
