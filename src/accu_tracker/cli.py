@@ -1,8 +1,8 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
-applies to ``ingest`` without ``--from-file`` and to ``s2 run``; ``s2 estimate``
-prints the download budget first so the decision is informed.
+applies to ``ingest`` without ``--from-file``, to ``monthly`` and to ``s2 run``;
+``s2 estimate`` prints the download budget first so the decision is informed.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
+from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 
 METERED_MESSAGE = "refusing to download on a metered connection without --yes"
@@ -65,6 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
     dbt = groups.add_parser("dbt").add_subparsers(dest="command", required=True)
     for command in ("snapshot-all", "build"):
         dbt.add_parser(command).add_argument("--project-dir", type=Path, default=PROJECT_DIR)
+
+    monthly = groups.add_parser(
+        "monthly",
+        help="refresh everything: ingest, curate, load, dbt snapshot-all, dbt build",
+    )
+    monthly.add_argument("--yes", action="store_true", help="allow the downloads")
+    monthly.add_argument("--sources", type=Path, default=SOURCES_MD)
+    monthly.add_argument("--project-dir", type=Path, default=PROJECT_DIR)
 
     export = groups.add_parser("export", help="write versioned mart files and a manifest")
     export.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
@@ -168,6 +177,14 @@ def _dbt(args: argparse.Namespace, paths: Paths) -> int:
         build(paths, project_dir=args.project_dir)
         print("dbt build passed")
     return 0
+
+
+def _monthly(args: argparse.Namespace, paths: Paths) -> int:
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    steps = default_steps(paths, sources_md=args.sources, project_dir=args.project_dir)
+    return run_monthly(paths, fetch=http_fetch, steps=steps)
 
 
 def _export(args: argparse.Namespace, paths: Paths) -> int:
@@ -274,6 +291,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _load(paths)
         if args.group == "dbt":
             return _dbt(args, paths)
+        if args.group == "monthly":
+            return _monthly(args, paths)
         if args.group == "export":
             return _export(args, paths)
         if args.group == "upload":
@@ -281,7 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.group == "preflip":
             return _preflip(args, paths)
         return _s2(args, paths)
-    except (DbtError, ValueError, FileNotFoundError, FileExistsError) as exc:
+    except (DbtError, MonthlyError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

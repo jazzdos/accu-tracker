@@ -58,6 +58,7 @@ accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt build
+accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
 accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
@@ -67,6 +68,32 @@ accu-tracker s2 run --yes                   # stratified sample of 20 WA project
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads
 without `--yes`: the owner works on a metered connection and every fetch is a decision.
+
+`accu-tracker monthly --yes` runs the whole refresh in this order: ingest the register; read the
+CKAN package metadata and ingest boundaries only when the resource date differs from the `as_of`
+of the latest boundaries snapshot; curate boundaries; load; dbt snapshot-all; dbt build. The
+resource date is `last_modified`, falling back to `metadata_modified` when that is empty. If CKAN
+gives neither date, the boundaries ingest is forced; an unchanged download is discarded by
+checksum, so this costs bandwidth but writes no snapshot.
+
+The downstream steps (curate, load, dbt snapshot-all, dbt build) do not depend only on whether
+this run wrote a new snapshot. After a successful build the run writes a build marker,
+`<data root>/manifest/monthly-build.json`, holding the latest register and boundaries `as_of`
+values. The downstream steps run when any of these holds: the register or boundaries ingest wrote
+a new snapshot; the marker is missing or does not match the latest snapshots; or the curated
+boundaries Parquet for the latest boundaries snapshot is missing. Curate runs only when a new
+boundaries snapshot was written or that Parquet is missing. Only when none of these holds does the
+run print a no-change line and exit 0.
+
+Retry: if a run fails after ingest, the snapshots stay on disk and the next ingest reports them as
+unchanged, but the marker was not written, so rerunning `accu-tracker monthly --yes` redoes the
+downstream steps. The first run on a new machine, such as luminosity's first manual start after the data
+root is seeded by rsync (`system/README.md`, steps 2 and 6), has no marker and so curates if needed, loads and builds
+once even though no new snapshot is written.
+
+Any failing step stops the run with a non-zero exit, which fires the Discord OnFailure alert on
+luminosity. Without `--yes` it refuses with the metered-connection message and fetches nothing.
+`--sources` defaults to the repo's `data/SOURCES.md`.
 
 ## Verification
 
