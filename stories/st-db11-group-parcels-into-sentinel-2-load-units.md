@@ -5,10 +5,10 @@ type: feature
 epic: st-674b
 priority: P1
 depends_on: []
-touches: [src/accu_tracker/load_units.py, tests/test_load_units.py]
+touches: [docs/research/framework-findings.md, src/accu_tracker/load_units.py, tests/test_load_units.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 ---
 ## Description
 
