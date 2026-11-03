@@ -37,3 +37,4 @@ Human steps (Jarrod, not stories):
 ## Implementation Notes
 
 - 2026-11-03T02:58:10.283Z: 2026-11-03: Jarrod removed the rule that agents never run terraform plan or apply, so that line and the earlier question no longer apply. An agent ran the infra/bootstrap and infra/ applies and set the three GitHub variables; Jarrod set the ARCGIS_API_KEY secret. Human steps 1 and 3 are done. Steps 2, 4 and 5 remain.
+- 2026-11-03T03:51:14.985Z: 2026-11-03: Step 5 checked: both budget notifications (actual and forecast over 100 percent) have a direct EMAIL subscriber and state OK; no SNS topic. Step 2 part done: an agent created the uploader key at Jarrod's request and wrote it to luminosity at ~/.config/credstore/accu-tracker-aws-uploader (mode 600, shared credentials format); sts confirms the user accu-tracker-uploader. The 1Password Infra copy is still open because the agent service account cannot see Infra. Step 4 waits on Jarrod's ArcGIS sign-in.
