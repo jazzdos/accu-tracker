@@ -278,7 +278,7 @@ def test_access_tftest_covers_both_oidc_cases_with_plan_only() -> None:
         'run "access"',
         'run "reuse_existing_oidc_provider"',
         "create_oidc_provider = false",
-        "repo:jazzdos/accu-tracker:ref:refs/heads/main",
+        "repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main",
     ):
         assert snippet in text, snippet
     commands = [
@@ -483,8 +483,8 @@ INFRA_MUTATIONS: Final = (
     (
         "trust-any-branch",
         "iam.tf",
-        "repo:jazzdos/accu-tracker:ref:refs/heads/main",
-        "repo:jazzdos/accu-tracker:*",
+        "repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main",
+        "repo:jazzdos@33918812/accu-tracker@1438708517:*",
         0,
     ),
     (
