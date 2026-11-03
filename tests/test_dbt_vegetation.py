@@ -1,12 +1,21 @@
 import csv
+import datetime as datetime_module
 import shutil
 from pathlib import Path
 
 import duckdb
+import geopandas as gpd
+import numpy as np
 import pandas as pd
+import pystac
 import pytest
+import xarray as xr
+from odc.geo.geobox import GeoBox
+from odc.geo.xr import xr_zeros
 from scipy.stats import theilslopes
+from shapely.geometry import box
 
+from accu_tracker import s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.budget import YEARS
 from accu_tracker.config import Paths
@@ -170,3 +179,116 @@ def test_baseline_available_starts_at_the_first_sentinel2_year(reregistered: Pat
         ("ERF101373", 2019, True),
     ]
     assert all(available == (year >= YEARS[0]) for _, year, available in rows)
+
+
+CEA_PROJECT = "EOP100754"
+OTHER_PROJECTS = ["ERF101309", "ERF101339", "ERF101365", "ERF101373"]
+LOAD_PAD_M = 1000.0
+
+
+def _fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+    """Four items on distinct days, whatever the box."""
+    return pystac.ItemCollection(
+        [
+            pystac.Item(
+                id=f"item-{day}",
+                geometry=None,
+                bbox=None,
+                datetime=datetime_module.datetime(2021, 8, day, 2, 0, tzinfo=datetime_module.UTC),
+                properties={},
+            )
+            for day in range(1, 5)
+        ]
+    )
+
+
+def _fake_load(items, bands, *, crs, resolution, bbox):  # type: ignore[no-untyped-def]
+    """A constant-NDVI scaled dataset on the 10 m grid of ``bbox`` plus a 1 km margin."""
+    west, south, east, north = gpd.GeoSeries([box(*bbox)], crs=4326).to_crs(epsg=3577).total_bounds
+    grid = GeoBox.from_bbox(
+        (west - LOAD_PAD_M, south - LOAD_PAD_M, east + LOAD_PAD_M, north + LOAD_PAD_M),
+        crs="EPSG:3577",
+        resolution=resolution,
+    )
+    times = pd.to_datetime([f"2021-08-{day:02d}" for day in range(1, 5)])
+    template = xr_zeros(grid, dtype="float32").expand_dims(time=times)
+    ds = xr.Dataset(
+        {
+            "nbart_red": template.copy(data=np.full(template.shape, 0.1, dtype="float32")),
+            "nbart_nir_1": template.copy(data=np.full(template.shape, 0.4, dtype="float32")),
+        }
+    )
+    ds.attrs.update(
+        {
+            "geoframe:scaled": "true",
+            "geoframe:item_ids": ",".join(item.id for item in items),
+            "geoframe:crs": "EPSG:3577",
+        }
+    )
+    return ds
+
+
+@pytest.fixture(scope="module")
+def extent_warehouse(cea_paths: Paths, tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """A warehouse whose trend table was produced by ``s2_trend.run`` on fakes.
+
+    EOP100754 has curated CEA polygons, so its rows are at extent ``cea``; the other four
+    fixture projects stay at ``project_area``. The committed vegetation_trend fixture is
+    replaced, so both extents reach ``marts.fct_vegetation_trend``.
+    """
+    root = tmp_path_factory.mktemp("extent-warehouse") / "root"
+    shutil.copytree(cea_paths.root, root)
+    paths = Paths(root=root)
+    paths.vegetation_trend.unlink()
+    projects = s2_trend.load_subset(paths)
+    s2_trend.run(paths, projects, range(2017, 2027), search=_fake_search, load=_fake_load)
+    load_all(paths)
+    snapshot_all(paths)
+    build(paths)
+    return paths
+
+
+def _extent_rows(paths: Paths, sql: str) -> list[tuple]:  # type: ignore[type-arg]
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.sql(sql).fetchall()
+    finally:
+        con.close()
+
+
+def test_the_trend_mart_holds_both_extents(extent_warehouse: Paths) -> None:
+    rows = _extent_rows(extent_warehouse, "select distinct extent from marts.fct_vegetation_trend")
+    assert {extent for (extent,) in rows} == {"cea", "project_area"}
+
+
+def test_extent_follows_the_projects_cea_and_rows_are_valid(extent_warehouse: Paths) -> None:
+    rows = _extent_rows(
+        extent_warehouse,
+        "select project_id, list_sort(list(distinct extent)), count(*), "
+        "count(*) filter (where ndvi_median is not null and valid_pixels > 0) "
+        "from marts.fct_vegetation_trend group by 1 order by 1",
+    )
+    assert [(r[0], r[1]) for r in rows] == [
+        (CEA_PROJECT, ["cea"]),
+        *((project_id, ["project_area"]) for project_id in OTHER_PROJECTS),
+    ]
+    assert all(count == 10 == valid for _, _, count, valid in rows)
+
+
+def test_extent_accepted_values_test_passes_with_both_extents(
+    extent_warehouse: Paths, tmp_path: Path
+) -> None:
+    copy = Paths(root=tmp_path, duckdb_override=tmp_path / "accu.duckdb")
+    shutil.copyfile(extent_warehouse.duckdb, copy.duckdb)
+    run_dbt(["test", "--select", "fct_vegetation_trend"], paths=copy)
+
+
+def test_cea_project_load_units_match_its_cea_units(extent_warehouse: Paths) -> None:
+    rows = _extent_rows(
+        extent_warehouse,
+        f"select distinct load_units from marts.fct_vegetation_trend "
+        f"where project_id = '{CEA_PROJECT}'",
+    )
+    project = next(p for p in s2_trend.load_subset(extent_warehouse) if p.project_id == CEA_PROJECT)
+    assert project.extent == "cea"
+    assert rows == [(2,)] == [(len(s2_trend.project_load_units(project)),)]

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pystac
 import pytest
+import shapely
 import xarray as xr
 from odc.geo.geobox import GeoBox
 from odc.geo.xr import xr_zeros
@@ -395,3 +396,113 @@ def test_run_resumes_on_a_results_file_without_the_pooling_columns(
     expected = (old["valid_fraction"] * old["pixel_count"]).round().astype("int64")
     assert upgraded["valid_pixels"].tolist() == expected.tolist()
     assert table["valid_pixels"].dtype == "int64"
+
+
+CEA_PROJECT = "EOP100754"
+OTHER_PROJECTS = ["ERF101309", "ERF101339", "ERF101365", "ERF101373"]
+
+
+def _boundary_geometries(paths: Paths) -> dict[str, BaseGeometry]:
+    latest = sorted((paths.raw / "boundaries").iterdir())[-1].name
+    frame = gpd.read_parquet(paths.boundaries_parquet(latest))
+    return dict(zip(frame["project_id"], frame.geometry, strict=True))
+
+
+def test_load_subset_uses_cea_geometry_where_one_exists(cea_paths: Paths) -> None:
+    by_id = {p.project_id: p for p in s2_trend.load_subset(cea_paths)}
+    assert sorted(by_id) == [CEA_PROJECT, *OTHER_PROJECTS]
+    cea = gpd.read_parquet(cea_paths.cea_parquet).sort_values("feature_index")
+    assert len(cea) == 2
+    assert by_id[CEA_PROJECT].extent == "cea"
+    assert by_id[CEA_PROJECT].geometry_crs == 7844
+    assert by_id[CEA_PROJECT].geometry.equals(shapely.union_all(list(cea.geometry)))
+    boundaries = _boundary_geometries(cea_paths)
+    assert not by_id[CEA_PROJECT].geometry.equals(boundaries[CEA_PROJECT])
+    for project_id in OTHER_PROJECTS:
+        assert by_id[project_id].extent == "project_area"
+        assert by_id[project_id].geometry.equals(boundaries[project_id])
+
+
+def test_load_subset_without_a_cea_file_is_all_project_area(warehouse: Paths) -> None:
+    assert not warehouse.cea_parquet.exists()
+    projects = s2_trend.load_subset(warehouse)
+    assert [p.extent for p in projects] == ["project_area"] * 5
+    boundaries = _boundary_geometries(warehouse)
+    assert all(p.geometry.equals(boundaries[p.project_id]) for p in projects)
+
+
+def test_project_load_units_follow_the_extent_geometry(cea_paths: Paths, warehouse: Paths) -> None:
+    cea_project = next(p for p in s2_trend.load_subset(cea_paths) if p.project_id == CEA_PROJECT)
+    units = s2_trend.project_load_units(cea_project)
+    assert len(units) == 2
+    extent = gpd.GeoSeries([cea_project.geometry], crs=7844).to_crs(epsg=3577).iloc[0]
+    for unit in units:
+        geometry = gpd.GeoSeries([unit.geometry], crs=unit.crs_epsg).to_crs(epsg=3577).iloc[0]
+        assert extent.buffer(1).contains(geometry)
+    parcel_project = next(p for p in s2_trend.load_subset(warehouse) if p.project_id == CEA_PROJECT)
+    assert len(s2_trend.project_load_units(parcel_project)) == 6
+
+
+def _fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+    return pystac.ItemCollection([_item(1)])
+
+
+def _fake_two_unit_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+    return _two_unit_dataset()
+
+
+def test_rows_carry_the_projects_extent() -> None:
+    geometry = MultiPolygon([UNIT_A, UNIT_B])
+    default = _project_3577("TEST000004", geometry)
+    assert default.extent == "project_area"
+    cea = replace(default, extent=s2_trend.EXTENT_CEA)
+    for project in (default, cea):
+        for fn in (s2_trend.pooled_project_year, s2_trend.project_year):
+            row = fn(project, 2021, search=_fake_search, load=_fake_two_unit_load)
+            assert row.extent == project.extent
+    empty = pystac.ItemCollection([])
+    row = s2_trend.project_year(cea, 2021, search=lambda *a, **k: empty, load=_fake_two_unit_load)
+    assert row.extent == "cea"
+
+
+def test_the_extent_geometry_is_what_is_masked() -> None:
+    parcels = _project_3577("TEST000004", MultiPolygon([UNIT_A, UNIT_B]))
+    cea = replace(_project_3577("TEST000004", UNIT_A), extent=s2_trend.EXTENT_CEA)
+    cea_row = s2_trend.pooled_project_year(cea, 2021, search=_fake_search, load=_fake_two_unit_load)
+    parcel_row = s2_trend.pooled_project_year(
+        parcels, 2021, search=_fake_search, load=_fake_two_unit_load
+    )
+    assert cea_row.pixel_count == 400
+    assert parcel_row.pixel_count == 500
+
+
+def test_run_recomputes_a_project_whose_extent_changed(tmp_path: Path) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    geometry = MultiPolygon([UNIT_A, UNIT_B])
+    other = _project_3577("TEST000005", geometry)
+    project = _project_3577("TEST000004", geometry)
+    years = [2020, 2021]
+    s2_trend.run(paths, [other, project], years, search=_fake_search, load=_fake_two_unit_load)
+    before = pd.read_parquet(paths.vegetation_trend)
+    assert set(before["extent"]) == {"project_area"} and len(before) == 4
+
+    unchanged = s2_trend.run(paths, [project], years, search=_fake_search, load=_fake_two_unit_load)
+    assert unchanged == 0
+
+    cea = replace(_project_3577("TEST000004", UNIT_A), extent=s2_trend.EXTENT_CEA)
+    assert s2_trend.run(paths, [cea], years, search=_fake_search, load=_fake_two_unit_load) == 2
+    table = pd.read_parquet(paths.vegetation_trend)
+    mine = table[table["project_id"] == "TEST000004"]
+    assert sorted(mine["year"]) == years
+    assert set(mine["extent"]) == {"cea"} and set(mine["pixel_count"]) == {400}
+    theirs = table[table["project_id"] == "TEST000005"]
+    assert set(theirs["extent"]) == {"project_area"} and len(theirs) == 2
+    pd.testing.assert_frame_equal(
+        theirs.reset_index(drop=True),
+        before[before["project_id"] == "TEST000005"].reset_index(drop=True),
+    )
+    assert not table.duplicated(["project_id", "year"]).any()
+
+    # A rerun at the same extent resumes: nothing to write.
+    assert s2_trend.run(paths, [cea], years, search=_fake_search, load=_fake_two_unit_load) == 0

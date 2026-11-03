@@ -11,6 +11,10 @@ per load unit (``load_units.group_load_units``) on the unit's bounding box, each
 annual median is masked to its parcels, and the valid pixel values of all units are pooled
 before one median and mean, so a project-year is still one row. ``project_year`` loads the
 whole project bounding box once and stays as the stage-1 reference.
+
+Extent: a project's vegetation geometry is the union of its CEA polygons (``curated/cea.parquet``)
+where one exists, and its project-area polygon otherwise; ``Project.extent`` and the ``extent``
+column of every row record which (``cea`` or ``project_area``).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pystac
+import shapely
 import xarray as xr
 from geoframe import dea, expect_epsg
 from odc.geo.geobox import GeoBox
@@ -45,6 +50,7 @@ MAX_CLOUD_COVER = 60
 STATES = ("Western Australia",)
 FAMILIES = ("environmental plantings", "plantation forestry", "other vegetation")
 EXTENT_PROJECT_AREA = "project_area"
+EXTENT_CEA = "cea"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
@@ -52,12 +58,20 @@ LoadFn = Callable[..., xr.Dataset]
 
 @dataclass(frozen=True)
 class Project:
+    """A project and the geometry its pixels are masked to.
+
+    ``geometry`` is the extent geometry (the CEA union or the project-area polygon, named by
+    ``extent``) in ``geometry_crs``. ``area_ha`` stays the project-area hectares whichever
+    extent is used.
+    """
+
     project_id: str
     method_family: str | None
     registration_year: int | None
     area_ha: float
     geometry: BaseGeometry
     geometry_crs: int = STORAGE_EPSG
+    extent: str = EXTENT_PROJECT_AREA
 
 
 @dataclass(frozen=True)
@@ -73,10 +87,11 @@ class ZonalStats:
 class TrendRow:
     """One row of ``curated/vegetation_trend.parquet`` (matches ``load.VEGETATION_TREND_DDL``).
 
-    ``extent`` names the geometry the pixels were masked to (``project_area`` until CEAs
-    are used). ``load_units`` counts the raster loads behind the row, ``pixel_count`` the
-    pixels inside the extent and ``valid_pixels`` those with an annual median, pooled over
-    every load unit. ``observation_count`` counts distinct acquisition times over the loads.
+    ``extent`` names the geometry the pixels were masked to (``cea`` where the project has
+    CEA polygons, else ``project_area``). ``load_units`` counts the raster loads behind the
+    row, ``pixel_count`` the pixels inside the extent and ``valid_pixels`` those with an
+    annual median, pooled over every load unit. ``observation_count`` counts distinct
+    acquisition times over the loads.
     """
 
     project_id: str
@@ -169,10 +184,30 @@ def zonal_stats(da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | st
     return summarise(valid, pixel_count)
 
 
+def _cea_geometries(paths: Paths) -> dict[str, BaseGeometry]:
+    """Union of each project's CEA polygons in feature order, empty without ``cea.parquet``.
+
+    Read directly rather than through ``accu_tracker.cea``, which imports this module.
+    """
+    if not paths.cea_parquet.is_file():
+        return {}
+    frame = gpd.read_parquet(paths.cea_parquet, columns=["project_id", "feature_index", "geometry"])
+    expect_epsg(frame.crs, STORAGE_EPSG)
+    frame = frame.sort_values(["project_id", "feature_index"])
+    return {
+        str(project_id): shapely.union_all(list(group.geometry))
+        for project_id, group in frame.groupby("project_id", sort=True)
+    }
+
+
 def load_subset(
     paths: Paths, *, states: Sequence[str] = STATES, families: Sequence[str] = FAMILIES
 ) -> list[Project]:
-    """Projects in ``marts.fct_project_area`` for ``states`` and ``families``, with polygons."""
+    """Projects in ``marts.fct_project_area`` for ``states`` and ``families``, with polygons.
+
+    A project with CEA polygons gets their union as its geometry and extent ``cea``; the
+    others get the project-area polygon from the boundaries GeoParquet and ``project_area``.
+    """
     con = duckdb.connect(str(paths.duckdb), read_only=True)
     try:
         rows = con.execute(
@@ -191,13 +226,15 @@ def load_subset(
     frame = gpd.read_parquet(paths.boundaries_parquet(as_of.isoformat()))
     expect_epsg(frame.crs, STORAGE_EPSG)
     geometries = frame.set_index("project_id").geometry
+    cea = _cea_geometries(paths)
     return [
         Project(
             project_id=project_id,
             method_family=family,
             registration_year=None if year is None else int(year),
             area_ha=float(area),
-            geometry=geometries.loc[project_id],
+            geometry=cea[project_id] if project_id in cea else geometries.loc[project_id],
+            extent=EXTENT_CEA if project_id in cea else EXTENT_PROJECT_AREA,
         )
         for project_id, family, year, area, _ in rows
     ]
@@ -288,6 +325,7 @@ def project_year(
             item_ids="",
             crs=f"EPSG:{GRID_EPSG}",
             run_at=stamp,
+            extent=project.extent,
         )
     ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
     stats = zonal_stats(annual_median(ndvi(ds)), project.geometry, project.geometry_crs)
@@ -300,6 +338,7 @@ def project_year(
         item_ids=str(ds.attrs.get("geoframe:item_ids", "")),
         crs=str(ds.attrs.get("geoframe:crs", f"EPSG:{GRID_EPSG}")),
         run_at=stamp,
+        extent=project.extent,
     )
 
 
@@ -325,10 +364,11 @@ def pooled_project_year(
 
     Each unit is searched and loaded on its own bounding box (lon/lat for STAC, the
     EPSG:3577 10 m grid for the load), and its annual median is masked to the unit's
-    parcels. The masked values of every unit are concatenated before the median and mean,
-    so the median is over pixels, not over unit medians. A unit whose search returns no
-    items adds its in-extent pixels (counted on its own 10 m grid, no load) to
-    ``pixel_count`` and no valid values, so ``valid_fraction`` falls accordingly.
+    polygons (parts of the project's extent geometry, CEA or project area). The masked
+    values of every unit are concatenated before the median and mean, so the median is
+    over pixels, not over unit medians. A unit whose search returns no items adds its
+    in-extent pixels (counted on its own 10 m grid, no load) to ``pixel_count`` and no
+    valid values, so ``valid_fraction`` falls accordingly.
     ``units`` defaults to ``project_load_units(project)``.
     """
     stamp = run_at or datetime.now(UTC)
@@ -370,6 +410,7 @@ def pooled_project_year(
         item_ids=",".join(item_ids),
         crs=crs,
         run_at=stamp,
+        extent=project.extent,
     )
 
 
@@ -422,22 +463,27 @@ def run(
     """Append one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
     Each project is split into load units (``project_load_units``) and every pending year
-    goes through ``pooled_project_year``. Re-running skips pairs already present, so an
-    interrupted run resumes; a file written before pooling is read with
-    ``with_trend_defaults``. The file is rewritten after each project so progress survives
-    a dropped connection.
+    goes through ``pooled_project_year``. Re-running skips pairs already present at the
+    project's ``extent``, so an interrupted run resumes; a file written before pooling is
+    read with ``with_trend_defaults`` (no ``extent`` column reads as ``project_area``).
+    A project's rows at any other extent are dropped before it is processed, so all its
+    years are recomputed at the new extent (for example once its CEA polygons are
+    curated); other projects' rows are kept. The file is rewritten after each project so
+    progress survives a dropped connection.
     """
     out = paths.vegetation_trend
-    frames: list[pd.DataFrame] = []
-    done: set[tuple[str, int]] = set()
-    if out.exists():
-        existing = with_trend_defaults(pd.read_parquet(out))
-        frames.append(existing)
-        done = set(zip(existing["project_id"], existing["year"].astype(int), strict=True))
+    table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
     written = 0
     for project in projects:
-        pending = [y for y in year_list if (project.project_id, y) not in done]
+        if table is not None:
+            mine = table["project_id"] == project.project_id
+            table = table[~(mine & (table["extent"] != project.extent))]
+            mine = table["project_id"] == project.project_id
+            done = set(table.loc[mine, "year"].astype(int))
+        else:
+            done = set()
+        pending = [y for y in year_list if y not in done]
         if not pending:
             continue
         units = project_load_units(project, buffer_m=buffer_m)
@@ -445,8 +491,9 @@ def run(
             asdict(pooled_project_year(project, y, units=units, search=search, load=load))
             for y in pending
         ]
-        frames.append(with_trend_defaults(pd.DataFrame(rows)))
+        new = with_trend_defaults(pd.DataFrame(rows))
+        table = new if table is None else pd.concat([table, new], ignore_index=True)
         out.parent.mkdir(parents=True, exist_ok=True)
-        pd.concat(frames, ignore_index=True).to_parquet(out, index=False)
+        table.to_parquet(out, index=False)
         written += len(rows)
     return written

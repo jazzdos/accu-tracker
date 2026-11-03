@@ -41,10 +41,13 @@ separate mapping files. Stage 1 uses the project areas. The join is one file, on
 downloads and a second join. The cost is that vegetation statistics are diluted by the
 uncredited land inside a project area (roads, remnant vegetation, land excluded from the
 method), so a flat NDVI trend over a project area does not mean the credited plantings failed.
-`missing_boundaries` lists the mapped projects that have no polygon at all. CEA ingestion is a
-stage-2 candidate. `accu-tracker ingest cea --yes` already fetches the CEA zips of the WA
-plantings subset as raw snapshots, and `cea_outside_project` lists projects whose CEAs fall
-outside their project area (tolerance 0.1 ha, EPSG:3577). Their licence is unconfirmed, so `redistribute_public` is false.
+`missing_boundaries` lists the mapped projects that have no polygon at all.
+`accu-tracker ingest cea --yes` fetches the CEA zips of the WA plantings subset as raw
+snapshots, and `cea_outside_project` lists projects whose CEAs fall outside their project area
+(tolerance 0.1 ha, EPSG:3577). `accu-tracker s2 run` masks a project to the union of its CEA
+polygons when `curated/cea.parquet` holds them (`extent` is `cea` in `fct_vegetation_trend`) and
+to its project area otherwise (`project_area`), so the table can hold both extents. Their licence
+is unconfirmed, so `redistribute_public` is false.
 
 ## Quick start
 
