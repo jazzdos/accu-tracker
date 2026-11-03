@@ -70,7 +70,7 @@ accu-tracker export                         # versioned Parquet and JSON, plus G
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
-accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026
+accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026; also prints estimated and measured bytes per project with their ratio, a total, the first item's COG block size beside --block-size, and writes reports/s2_bytes_<UTC>.csv
 accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded as failed
 ```
 

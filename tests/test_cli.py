@@ -88,7 +88,9 @@ def test_s2_run_with_yes_calls_the_trend_runner(
 ) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int]) -> int:
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
         seen["ids"] = [p.project_id for p in projects]
         seen["years"] = list(years)
         return 7
@@ -123,7 +125,9 @@ def test_s2_run_checks_the_cap_against_the_load_units(
 ) -> None:
     seen: list[str] = []
 
-    def fake_run(paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int]) -> int:
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
         seen.extend(p.project_id for p in projects)
         return 0
 
@@ -176,7 +180,9 @@ def test_s2_run_hands_cea_extent_projects_to_run(
 ) -> None:
     seen: list[tuple[str, str]] = []
 
-    def fake_run(paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int]) -> int:
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
         seen.extend((p.project_id, p.extent) for p in projects)
         return 0
 

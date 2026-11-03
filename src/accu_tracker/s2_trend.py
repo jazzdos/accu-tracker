@@ -21,29 +21,47 @@ failed ones and replaces their rows. ``run`` ends by printing the failure counts
 Extent: a project's vegetation geometry is the union of its CEA polygons (``curated/cea.parquet``)
 where one exists, and its project-area polygon otherwise; ``Project.extent`` and the ``extent``
 column of every row record which (``cea`` or ``project_area``).
+
+``gdal_network_counter`` and ``read_cog_block_size`` are what ``s2 run`` uses to print measured
+bytes beside the estimate and the first item's block size; the GDAL statistics are read through
+the C API because the osgeo bindings are not in environment.yml.
 """
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
+import json
 import random
+import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
 
 import duckdb
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pystac
+import rasterio
 import shapely
 import xarray as xr
 from geoframe import dea, expect_epsg
 from rasterio.features import geometry_mask
 from shapely.geometry.base import BaseGeometry
 
+from accu_tracker import budget
 from accu_tracker.boundaries import AREA_EPSG, STORAGE_EPSG
-from accu_tracker.budget import LOAD_UNIT_BUFFER_M, YEARS, window
+from accu_tracker.budget import (
+    ASSUMED_OBS_PER_WINDOW,
+    DEFAULT_BLOCK_PX,
+    LOAD_UNIT_BUFFER_M,
+    YEARS,
+    window,
+)
 from accu_tracker.config import Paths
 from accu_tracker.load_units import LoadUnit, explode_parcels, group_load_units
 
@@ -64,6 +82,95 @@ LEGACY_FAILURE = f"legacy={ERROR_NO_VALID_PIXELS}"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
+# Bytes downloaded over the network so far in this process: cumulative and non-decreasing.
+ByteCounter = Callable[[], int]
+# Block shape (rows, columns) of an item's COG.
+BlockSizeReader = Callable[[pystac.Item], tuple[int, int]]
+
+NETWORK_STATS_OPTION = "CPL_VSIL_NETWORK_STATS_ENABLED"
+
+
+def network_bytes(stats_json: str) -> int:
+    """Bytes downloaded in GDAL network statistics JSON, summed over the top-level methods.
+
+    The per-handler tables repeat the same requests, so only ``methods`` is summed.
+    """
+    if not stats_json.strip():
+        return 0
+    data = json.loads(stats_json)
+    return sum(int(m.get("downloaded_bytes", 0)) for m in data.get("methods", {}).values())
+
+
+def _loaded_libgdal() -> str:
+    """Path of the libgdal that rasterio has loaded into this process."""
+    maps = Path("/proc/self/maps")
+    if maps.is_file():
+        for line in maps.read_text().splitlines():
+            parts = line.split(maxsplit=5)
+            if len(parts) == 6 and Path(parts[5]).name.startswith("libgdal."):
+                return parts[5]
+    for name in ("libgdal.so", "libgdal.dylib"):
+        candidate = Path(sys.prefix) / "lib" / name
+        if candidate.is_file():
+            return str(candidate)
+    found = ctypes.util.find_library("gdal")
+    if found:
+        return found
+    raise FileNotFoundError(
+        "libgdal not found; the byte counter reads GDAL network statistics "
+        "from the libgdal rasterio loads"
+    )
+
+
+def gdal_network_counter() -> ByteCounter:
+    """A counter of bytes downloaded over the network by GDAL, read through the C API.
+
+    The statistics come from the libgdal rasterio (and so odc-stac and
+    ``geoframe.dea.load_ard``) reads through; only GDAL virtual-file network reads count
+    (raster bytes), not the STAC search. Every read folds the statistics into the running
+    total and resets GDAL's, so GDAL's per-file table never grows past one read interval;
+    read the counter between loads, not while one is in flight.
+    """
+    lib = ctypes.CDLL(_loaded_libgdal())
+    lib.CPLSetConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.CPLSetConfigOption.restype = None
+    lib.VSINetworkStatsReset.argtypes = []
+    lib.VSINetworkStatsReset.restype = None
+    lib.VSINetworkStatsGetAsSerializedJSON.argtypes = [ctypes.c_void_p]
+    lib.VSINetworkStatsGetAsSerializedJSON.restype = ctypes.c_void_p
+    lib.VSIFree.argtypes = [ctypes.c_void_p]
+    lib.VSIFree.restype = None
+    lib.CPLSetConfigOption(NETWORK_STATS_OPTION.encode(), b"YES")
+    lib.VSINetworkStatsReset()
+    total = 0
+
+    def downloaded() -> int:
+        nonlocal total
+        pointer = lib.VSINetworkStatsGetAsSerializedJSON(None)
+        if pointer:
+            try:
+                text = ctypes.string_at(pointer).decode()
+            finally:
+                lib.VSIFree(pointer)
+            total += network_bytes(text)
+            lib.VSINetworkStatsReset()
+        return total
+
+    return downloaded
+
+
+def read_cog_block_size(item: pystac.Item, band: str = BANDS[0]) -> tuple[int, int]:
+    """Block shape (rows, columns) of an item's band COG.
+
+    Reads the header only, unsigned like ``geoframe.dea.load_ard``. A band the item does not
+    have raises ``KeyError``.
+    """
+    with (
+        rasterio.Env(AWS_NO_SIGN_REQUEST="YES", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"),
+        rasterio.open(item.assets[band].href) as src,
+    ):
+        rows, cols = src.block_shapes[0]
+    return (int(rows), int(cols))
 
 
 @dataclass(frozen=True)
@@ -541,6 +648,72 @@ def with_trend_defaults(frame: pd.DataFrame) -> pd.DataFrame:
     return out[list(TREND_COLUMNS)].astype(_DTYPES)
 
 
+@dataclass(frozen=True)
+class Metering:
+    """What ``run`` needs to print measured bytes beside the estimate.
+
+    ``counter`` reads cumulative downloaded bytes and ``block_size`` reads an item's COG
+    block shape. ``block_px`` and ``observations`` are the values the estimate used
+    (``--block-size`` and ``--observations``), so estimated and measured compare like with
+    like. ``report`` is the CSV written under ``<data root>/reports/``.
+    """
+
+    counter: ByteCounter
+    block_size: BlockSizeReader
+    report: Path
+    block_px: int = DEFAULT_BLOCK_PX
+    observations: int = ASSUMED_OBS_PER_WINDOW
+
+
+class _ByteReport:
+    """Per-project measured bytes, the one-off block-size probe and the CSV for one ``run``."""
+
+    def __init__(self, metering: Metering, search: SearchFn) -> None:
+        self.metering = metering
+        self._search = search
+        self._block_size_reported = False
+        self.rows: list[budget.MeasuredBytes] = []
+
+    def search(self, *args: Any, **kwargs: Any) -> pystac.ItemCollection:
+        """The wrapped search; the first non-empty result also gets its block size probed."""
+        items = self._search(*args, **kwargs)
+        if not self._block_size_reported and items.items:
+            self._block_size_reported = True
+            try:
+                shape = self.metering.block_size(items.items[0])
+                line = budget.block_size_line(self.metering.block_px, shape)
+            except Exception as exc:  # the probe never fails a unit-year
+                reason = f"{type(exc).__name__}: {exc}"
+                line = budget.block_size_line(self.metering.block_px, None, reason)
+            print(line, flush=True)
+        return items
+
+    def start(self) -> int:
+        return self.metering.counter()
+
+    def finish(self, project: Project, units: Sequence[LoadUnit], years: int, start: int) -> None:
+        estimated = budget.project_bytes(
+            units,
+            block_px=self.metering.block_px,
+            years=years,
+            observations=self.metering.observations,
+        ).get(project.project_id, 0)
+        row = budget.MeasuredBytes(
+            project.project_id, years, estimated, self.metering.counter() - start
+        )
+        self.rows.append(row)
+        print(row.line(), flush=True)
+        budget.write_measured_csv(self.rows, self.metering.report)
+
+    def close(self) -> None:
+        if not self._block_size_reported:
+            line = budget.block_size_line(self.metering.block_px, None, "no search returned items")
+            print(line, flush=True)
+        print(budget.measured_total_line(self.rows), flush=True)
+        budget.write_measured_csv(self.rows, self.metering.report)
+        print(f"measured bytes report: {self.metering.report}", flush=True)
+
+
 def _failure_summary(rows: Sequence[TrendRow]) -> str:
     """``failed project-years: N (cls=count, ...)`` over ``rows``, classes sorted by name."""
     counts: dict[str, int] = defaultdict(int)
@@ -566,6 +739,7 @@ def run(
     load: LoadFn = dea.load_ard,
     buffer_m: float = LOAD_UNIT_BUFFER_M,
     retry_failed: bool = False,
+    metering: Metering | None = None,
 ) -> int:
     """Write one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
@@ -590,11 +764,23 @@ def run(
     Returns the number of rows written, failed ones included, and prints one line,
     ``failed project-years: N (cls=count, ...)``, counting the rows written in this call by
     error class (``failed project-years: 0`` when none failed).
+
+    With ``metering``, each project that had pending years also gets one line, ``<id>: N
+    years, estimated X, measured Y, ratio R``, then a ``total`` line, the block size of the
+    first item found compared with ``metering.block_px`` (a failed read is reported, never
+    raised), and the CSV path; the CSV is rewritten after each project, and a run with
+    nothing pending leaves a header-only one. The estimate covers only the project's
+    pending years, so a resumed or retried project compares like with like; projects with
+    nothing pending get no row. The block-size probe's header read counts toward the first
+    project on purpose: the load that follows reuses GDAL's cached header, so those are
+    bytes the load would read anyway. Without ``metering`` nothing extra is printed.
     """
     out = paths.vegetation_trend
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
     written: list[TrendRow] = []
+    report = _ByteReport(metering, search) if metering is not None else None
+    pooled_search = report.search if report is not None else search
     for project in projects:
         if table is not None:
             mine = table["project_id"] == project.project_id
@@ -616,8 +802,10 @@ def run(
         if not pending:
             continue
         units = project_load_units(project, buffer_m=buffer_m)
+        start = report.start() if report is not None else 0
         rows = [
-            pooled_project_year(project, y, units=units, search=search, load=load) for y in pending
+            pooled_project_year(project, y, units=units, search=pooled_search, load=load)
+            for y in pending
         ]
         new = with_trend_defaults(pd.DataFrame([asdict(row) for row in rows]))
         if table is not None:
@@ -627,5 +815,9 @@ def run(
         out.parent.mkdir(parents=True, exist_ok=True)
         table.to_parquet(out, index=False)
         written.extend(rows)
+        if report is not None:
+            report.finish(project, units, len(pending), start)
     print(_failure_summary(written))
+    if report is not None:
+        report.close()
     return len(written)

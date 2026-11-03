@@ -52,6 +52,10 @@ class Paths:
         return self.root / "curated"
 
     @property
+    def reports(self) -> Path:
+        return self.root / "reports"
+
+    @property
     def register_dir(self) -> Path:
         return self.raw / "register"
 

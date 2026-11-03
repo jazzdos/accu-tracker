@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from accu_tracker import budget, preflip, s2_trend, upload
@@ -375,10 +376,17 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
             file=sys.stderr,
         )
         return 2
+    metering = s2_trend.Metering(
+        counter=s2_trend.gdal_network_counter(),
+        block_size=s2_trend.read_cog_block_size,
+        report=paths.reports / f"s2_bytes_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv",
+        block_px=args.block_size,
+        observations=args.observations,
+    )
     if args.retry_failed:
-        written = s2_trend.run(paths, projects, args.years, retry_failed=True)
+        written = s2_trend.run(paths, projects, args.years, retry_failed=True, metering=metering)
     else:
-        written = s2_trend.run(paths, projects, args.years)
+        written = s2_trend.run(paths, projects, args.years, metering=metering)
     print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
     return 0
 
