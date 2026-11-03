@@ -117,20 +117,21 @@ def test_s2_run_refuses_over_the_cap(
     assert "exceeds the cap" in capsys.readouterr().err
 
 
-def test_s2_run_checks_the_cap_against_the_whole_project_bbox(
+def test_s2_run_checks_the_cap_against_the_load_units(
     warehouse: Paths, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fail_run(*args: object, **kwargs: object) -> int:
-        raise AssertionError("the runner must not start over the cap")
+    seen: list[str] = []
 
-    monkeypatch.setattr(s2_trend, "run", fail_run)
-    base = ["--data-root", str(warehouse.root), "s2"]
-    only = ["--only", "EOP100754"]
-    # The per-load-unit estimate alone is under 100 GB, so only the loaded bbox refuses.
-    assert main([*base, "estimate", *only, "--cap-gb", "100"]) == 0
+    def fake_run(paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int]) -> int:
+        seen.extend(p.project_id for p in projects)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(warehouse.root), "s2", "run", "--yes", "--only", "EOP100754"]
+    # Under 100 GB per load unit; the whole project bounding box (no longer loaded) is over.
+    assert main([*args, "--cap-gb", "100"]) == 0
+    assert seen == ["EOP100754"]
     assert "within cap" in capsys.readouterr().out
-    assert main([*base, "run", "--yes", *only, "--cap-gb", "100"]) == 2
-    assert "whole project bounding boxes" in capsys.readouterr().err
 
 
 def test_s2_estimate_with_an_empty_selection(

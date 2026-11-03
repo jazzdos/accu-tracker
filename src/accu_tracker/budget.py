@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from math import ceil, floor
 
-from shapely.ops import unary_union
-
 from accu_tracker.load_units import LoadUnit
 
 ASSUMED_OBS_PER_WINDOW = 25
@@ -73,35 +71,6 @@ def project_blocks(
     for unit in units:
         totals[unit.project_id] += unit_blocks(unit.bbox, block_px, resolution_m)
     return dict(totals)
-
-
-def whole_project_units(units: Iterable[LoadUnit]) -> list[LoadUnit]:
-    """One unit per project spanning the bounding box of all its units.
-
-    ``s2_trend.project_year`` currently loads the whole project bounding box, not one
-    load unit at a time, so this is the footprint a run really fetches until it loads
-    per unit.
-    """
-    grouped: dict[str, list[LoadUnit]] = defaultdict(list)
-    for unit in units:
-        grouped[unit.project_id].append(unit)
-    merged = []
-    for project_id in sorted(grouped):
-        members = grouped[project_id]
-        merged.append(
-            LoadUnit(
-                project_id=project_id,
-                parcel_ids=tuple(sorted(p for m in members for p in m.parcel_ids)),
-                geometry=unary_union([m.geometry for m in members]),
-                bbox=(
-                    min(m.bbox[0] for m in members),
-                    min(m.bbox[1] for m in members),
-                    max(m.bbox[2] for m in members),
-                    max(m.bbox[3] for m in members),
-                ),
-            )
-        )
-    return merged
 
 
 def window(year: int) -> str:

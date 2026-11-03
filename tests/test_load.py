@@ -1,4 +1,5 @@
 import shutil
+from dataclasses import fields
 from pathlib import Path
 
 import duckdb
@@ -6,11 +7,12 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
+from accu_tracker import s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
-from accu_tracker.load import load_all
+from accu_tracker.load import VEGETATION_TREND_DDL, load_all
 from accu_tracker.schema import REGISTER_COLUMNS, check_header
 from tests.fixture_root import build_fixture_root
 
@@ -88,6 +90,9 @@ def test_load_all_builds_the_raw_schema(paths: Paths) -> None:
         )
         assert trend_types["window_start"] == "DATE"
         assert trend_types["run_at"] == "TIMESTAMP"
+        assert trend_types["extent"] == "VARCHAR"
+        assert trend_types["load_units"] == "INTEGER"
+        assert trend_types["valid_pixels"] == "BIGINT"
     finally:
         con.close()
 
@@ -163,3 +168,53 @@ def test_failed_load_keeps_the_previous_raw_tables(paths: Paths) -> None:
     finally:
         con.close()
     assert {name: row[0] for name, row in counts.items() if row} == good
+
+
+def test_vegetation_trend_ddl_matches_trend_row() -> None:
+    con = duckdb.connect()
+    try:
+        con.execute("create schema raw")
+        con.execute(VEGETATION_TREND_DDL)
+        columns = [
+            row[0]
+            for row in con.sql(
+                "select column_name from information_schema.columns "
+                "where table_schema = 'raw' and table_name = 'vegetation_trend' "
+                "order by ordinal_position"
+            ).fetchall()
+        ]
+    finally:
+        con.close()
+    assert columns == [field.name for field in fields(s2_trend.TrendRow)]
+
+
+def _trend_rows(paths: Paths) -> list[tuple[object, ...]]:
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.sql(
+            "select project_id, year, extent, load_units, valid_pixels "
+            "from raw.vegetation_trend order by project_id, year"
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def test_load_fills_the_pooling_columns_of_a_file_written_before_pooling(paths: Paths) -> None:
+    legacy = pd.read_parquet(paths.vegetation_trend)
+    assert "extent" not in legacy.columns  # the committed fixture predates pooling
+    load_all(paths)
+    filled = s2_trend.with_trend_defaults(legacy).sort_values(["project_id", "year"])
+    expected = [
+        (r.project_id, r.year, r.extent, r.load_units, r.valid_pixels) for r in filled.itertuples()
+    ]
+    assert _trend_rows(paths) == expected
+    assert {row[2:] for row in expected} == {("project_area", 1, 10_800)}
+
+
+def test_load_keeps_the_pooling_columns_of_a_pooled_file(paths: Paths) -> None:
+    table = s2_trend.with_trend_defaults(pd.read_parquet(paths.vegetation_trend))
+    table["load_units"] = 3
+    table["valid_pixels"] = 7
+    table.to_parquet(paths.vegetation_trend, index=False)
+    load_all(paths)
+    assert {row[2:] for row in _trend_rows(paths)} == {("project_area", 3, 7)}

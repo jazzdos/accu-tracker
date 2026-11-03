@@ -22,10 +22,13 @@ VEGETATION_TREND_DDL = """
 create or replace table raw.vegetation_trend (
     project_id varchar,
     year integer,
+    extent varchar,
+    load_units integer,
     ndvi_median double,
     ndvi_mean double,
     valid_fraction double,
     pixel_count bigint,
+    valid_pixels bigint,
     observation_count integer,
     item_ids varchar,
     crs varchar,
@@ -34,6 +37,14 @@ create or replace table raw.vegetation_trend (
     window_end date,
     run_at timestamp
 )
+"""
+# Results written before pooling lack extent, load_units and valid_pixels; their rows came
+# from one whole-project load. The defaults match s2_trend.with_trend_defaults.
+VEGETATION_TREND_DEFAULTS = """
+update raw.vegetation_trend set
+    extent = coalesce(extent, 'project_area'),
+    load_units = coalesce(load_units, 1),
+    valid_pixels = coalesce(valid_pixels, cast(round(valid_fraction * pixel_count) as bigint))
 """
 CEA_DDL = """
 create or replace table raw.cea (
@@ -127,6 +138,7 @@ def load_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
             "insert into raw.vegetation_trend by name "
             f"select * from read_parquet({_literal(paths.vegetation_trend)})"
         )
+        con.execute(VEGETATION_TREND_DEFAULTS)
     return _count(con, "raw.vegetation_trend")
 
 
