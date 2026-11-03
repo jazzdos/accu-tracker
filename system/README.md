@@ -13,7 +13,7 @@ The units are templates. `@ENV_PREFIX@`, `@DATA_ROOT@`, `@UPLOAD_BUCKET@` and `@
 
 ## Human steps
 
-Steps 1 to 4 were done on luminosity on 2026-11-01. They are recorded here so the setup can be rebuilt; do not repeat them on that host.
+Steps 1 to 4 were done on luminosity on 2026-11-01 and steps 5 to 7 on 2026-11-03. They are recorded here so the setup can be rebuilt; do not repeat them on that host.
 
 ### 1. Install the environment on luminosity
 
@@ -32,6 +32,8 @@ Done 2026-11-01. The file `~/.config/credstore/accu-tracker-kuma-push-url` holds
 Done 2026-11-01. Monitor #20 `accu-tracker-monthly` is a push monitor with a 35-day interval and 1 retry after 1 day, using the luminosity notification. A month with no successful push alerts.
 
 ### 5. Install the units
+
+Done 2026-11-03 with `--upload-bucket` and `--distribution-id`, so publishing is on. Recorded in `docs/ops-log.md`.
 
 Run from a checkout of this repository on luminosity. Preview first, then install:
 
@@ -52,7 +54,7 @@ luminosity runs systemd 255 (checked 2026-10-30).
 
 ### 6. First manual start
 
-The `accu-tracker monthly` command comes from a separate story. Run this step only after that story is merged and installed on luminosity.
+Done 2026-11-03: the unit finished with `Result=success`, which includes the Uptime Kuma push, and the timer lists its next firing on 2026-12-02 at 04:30 UTC. On a new host, run this after installing the units:
 
 ```
 systemctl --user start accu-tracker.service
@@ -63,6 +65,8 @@ systemctl --user list-timers accu-tracker.timer
 Check the journal for a clean run, check that monitor #20 goes green, and check that the timer lists the next firing on the 2nd at 04:30 UTC.
 
 ### 7. Record the host changes
+
+Done 2026-11-03 in `docs/ops-log.md` and the luminosity inventory in the standards repo.
 
 Add a luminosity inventory entry and an ops log entry, following `profiles/ops.md` in the standards repo. Name the unit names (`accu-tracker.service`, `accu-tracker.timer`), the schedule (2nd of each month, 04:30 UTC), the data root `/mnt/data/accu-tracker`, and the credential path `~/.config/credstore/accu-tracker-kuma-push-url`. Do not record the credential content.
 
