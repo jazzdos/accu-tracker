@@ -49,7 +49,32 @@ def test_s2_estimate_prints_the_budget(
     assert main(["--data-root", str(warehouse.root), "s2", "estimate", "--full"]) == 0
     out = capsys.readouterr().out
     assert "projects: 5" in out
-    assert "cap 10.0 GB" in out
+    assert "cap 1000.0 GB" in out
+    assert "block size: 512" in out
+    assert "approximate" in out
+
+
+def test_s2_estimate_takes_a_block_size(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "estimate", "--full", "--block-size", "256"]
+    assert main(args) == 0
+    assert "block size: 256" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_s2_help_lists_the_block_size(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", command, "--help"])
+    assert exc.value.code == 0
+    assert "--block-size" in capsys.readouterr().out
+
+
+def test_s2_rejects_a_zero_block_size(warehouse: Paths, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "estimate", "--block-size", "0"]
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
 
 
 def test_s2_run_refuses_without_yes(warehouse: Paths, capsys: pytest.CaptureFixture[str]) -> None:
@@ -88,8 +113,32 @@ def test_s2_run_refuses_over_the_cap(
 
     monkeypatch.setattr(s2_trend, "run", fail_run)
     args = ["--data-root", str(warehouse.root), "s2", "run", "--yes", "--only", "EOP100754"]
-    assert main(args) == 2
+    assert main([*args, "--cap-gb", "1"]) == 2
     assert "exceeds the cap" in capsys.readouterr().err
+
+
+def test_s2_run_checks_the_cap_against_the_whole_project_bbox(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail_run(*args: object, **kwargs: object) -> int:
+        raise AssertionError("the runner must not start over the cap")
+
+    monkeypatch.setattr(s2_trend, "run", fail_run)
+    base = ["--data-root", str(warehouse.root), "s2"]
+    only = ["--only", "EOP100754"]
+    # The per-load-unit estimate alone is under 100 GB, so only the loaded bbox refuses.
+    assert main([*base, "estimate", *only, "--cap-gb", "100"]) == 0
+    assert "within cap" in capsys.readouterr().out
+    assert main([*base, "run", "--yes", *only, "--cap-gb", "100"]) == 2
+    assert "whole project bounding boxes" in capsys.readouterr().err
+
+
+def test_s2_estimate_with_an_empty_selection(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "estimate", "--sample", "0"]
+    assert main(args) == 0
+    assert "projects: 0" in capsys.readouterr().out
 
 
 def test_s2_run_rejects_unknown_ids(warehouse: Paths, capsys: pytest.CaptureFixture[str]) -> None:
