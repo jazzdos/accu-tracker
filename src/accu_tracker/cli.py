@@ -16,7 +16,7 @@ from pathlib import Path
 
 from accu_tracker import budget, preflip, s2_trend, upload
 from accu_tracker.boundaries import curate
-from accu_tracker.cea import ingest_cea, subset_project_ids
+from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
@@ -71,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
     curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
     curate_sub.add_argument("--as-of", default=None, help="raw snapshot to curate (default latest)")
+    curate_group.add_parser("cea", help="CEA zips to one GeoParquet with EPSG:3577 areas")
 
     groups.add_parser("load", help="load every raw snapshot into DuckDB schema raw")
 
@@ -199,6 +200,17 @@ def _ingest(args: argparse.Namespace, paths: Paths) -> int:
 
 
 def _curate(args: argparse.Namespace, paths: Paths) -> int:
+    if args.dataset == "cea":
+        return _curate_cea(paths)
+    return _curate_boundaries(args, paths)
+
+
+def _curate_cea(paths: Paths) -> int:
+    print(curate_cea(paths).summary())
+    return 0
+
+
+def _curate_boundaries(args: argparse.Namespace, paths: Paths) -> int:
     snapshots = paths.boundary_snapshots()
     if not snapshots:
         print(

@@ -1,10 +1,14 @@
+import shutil
 from pathlib import Path
 
 import duckdb
+import geopandas as gpd
 import pandas as pd
 import pytest
 
 from accu_tracker.boundaries import curate
+from accu_tracker.cea import curate_cea
+from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import load_all
 from accu_tracker.schema import REGISTER_COLUMNS, check_header
@@ -48,7 +52,12 @@ def test_check_header_names_the_drift() -> None:
 
 def test_load_all_builds_the_raw_schema(paths: Paths) -> None:
     counts = load_all(paths)
-    assert counts == {"register_snapshots": 41, "boundaries": 5, "vegetation_trend": 54}
+    assert counts == {
+        "register_snapshots": 41,
+        "boundaries": 5,
+        "cea": 0,
+        "vegetation_trend": 54,
+    }
     con = duckdb.connect(str(paths.duckdb), read_only=True)
     try:
         types = dict(
@@ -87,6 +96,57 @@ def test_load_all_is_idempotent(paths: Paths) -> None:
     assert load_all(paths) == load_all(paths)
 
 
+@pytest.fixture
+def cea_paths(paths: Paths) -> Paths:
+    target = paths.raw / "cea" / "2026-11-01" / "EOP100754.zip"
+    target.parent.mkdir(parents=True)
+    shutil.copy(Path(__file__).parent / "fixtures" / "cea" / "EOP100754_CEA.zip", target)
+    curate_cea(paths)
+    return paths
+
+
+def test_load_all_loads_curated_cea_without_geometry(cea_paths: Paths) -> None:
+    counts = load_all(cea_paths)
+    assert counts["cea"] == 2
+    expected = gpd.read_parquet(cea_paths.cea_parquet).sort_values(["project_id", "feature_index"])
+    con = duckdb.connect(str(cea_paths.duckdb), read_only=True)
+    try:
+        assert con.sql("select count(*) from raw.cea").fetchone() == (2,)
+        assert con.sql(
+            "select count(distinct (project_id, feature_index)) from raw.cea"
+        ).fetchone() == (2,)
+        types = dict(
+            con.sql(
+                "select column_name, data_type from information_schema.columns "
+                "where table_schema = 'raw' and table_name = 'cea'"
+            ).fetchall()
+        )
+        assert types["as_of"] == "DATE"
+        assert "geometry" not in types
+        assert con.sql("select distinct as_of::varchar from raw.cea").fetchall() == [
+            ("2026-11-01",)
+        ]
+        rows = con.sql(
+            "select area_ha_3577 from raw.cea order by project_id, feature_index"
+        ).fetchall()
+    finally:
+        con.close()
+    areas = [row[0] for row in rows]
+    assert all(area > 0 for area in areas)
+    assert areas == pytest.approx(list(expected["area_ha_3577"]), abs=1e-9)
+
+
+def test_load_cli_prints_the_cea_count(
+    cea_paths: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--data-root", str(cea_paths.root), "load"]) == 0
+    assert "cea: 2" in capsys.readouterr().out
+
+
+def test_load_all_is_idempotent_with_cea(cea_paths: Paths) -> None:
+    assert load_all(cea_paths) == load_all(cea_paths)
+
+
 def test_failed_load_keeps_the_previous_raw_tables(paths: Paths) -> None:
     good = load_all(paths)
     table = pd.read_parquet(paths.vegetation_trend)
@@ -98,7 +158,7 @@ def test_failed_load_keeps_the_previous_raw_tables(paths: Paths) -> None:
     try:
         counts = {
             name: con.sql(f"select count(*) from raw.{name}").fetchone()
-            for name in ("register_snapshots", "boundaries", "vegetation_trend")
+            for name in ("register_snapshots", "boundaries", "cea", "vegetation_trend")
         }
     finally:
         con.close()

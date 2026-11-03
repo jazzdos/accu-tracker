@@ -9,5 +9,10 @@ sources:
         description: Every register CSV snapshot, all varchar, with as_of and source_file.
       - name: boundaries
         description: Curated project areas without geometry (area_ha_3577 measured in EPSG:3577).
+      - name: cea
+        description: >-
+          Curated CEA polygons without geometry, one row per CEA feature (area_ha_3577 measured
+          in EPSG:3577, stored CRS EPSG:7844). No model reads it yet. CEA-derived outputs stay
+          local until CER confirms the licence (redistribute_public false).
       - name: vegetation_trend
         description: Annual NDVI zonal statistics per project from `accu-tracker s2 run`.
