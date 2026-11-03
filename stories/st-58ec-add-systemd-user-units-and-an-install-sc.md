@@ -8,7 +8,7 @@ depends_on: []
 touches: [AGENTS.md, docs/research/framework-findings.md, system/README.md, system/accu-tracker.service, system/accu-tracker.timer, system/install.sh, tests/test_system_install.py, tests/test_system_readme.py, tests/test_system_units.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-03
 ---
 ## Description
 

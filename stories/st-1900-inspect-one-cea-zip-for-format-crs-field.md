@@ -8,7 +8,7 @@ depends_on: []
 touches: [.gitignore, data/SOURCES.md, docs/plans/2026-10-30-stage-2-design.md, docs/research/2026-10-30-cea-zip-format.md, docs/research/framework-findings.md, tests/fixtures/README.md, tests/fixtures/cea/EOP100754_CEA.zip, tests/fixtures/cea/build_cea_fixture.py, tests/test_cea_fixture.py, tests/test_cea_note.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-03
 ---
 ## Description
 
