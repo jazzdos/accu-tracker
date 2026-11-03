@@ -14,6 +14,7 @@ def test_staging_models_land_in_the_staging_schema(query: duckdb.DuckDBPyConnect
         "stg_project_state",
         "stg_issuance",
         "stg_boundaries",
+        "stg_cea",
     } <= tables
 
 
@@ -91,3 +92,10 @@ def test_stg_boundaries_has_typed_dates_and_the_latest_as_of(
     assert types["as_of"] == "DATE"
     assert types["area_ha_3577"] == "DOUBLE"
     assert query.sql("select count(*) from staging.stg_boundaries").fetchone() == (5,)
+
+
+def test_cea_models_exist_and_are_empty_without_cea_snapshots(
+    query: duckdb.DuckDBPyConnection,
+) -> None:
+    assert query.sql("select count(*) from staging.stg_cea").fetchone() == (0,)
+    assert query.sql("select count(*) from marts.cea_outside_project").fetchone() == (0,)

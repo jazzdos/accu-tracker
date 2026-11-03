@@ -18,7 +18,7 @@ flowchart LR
   DUCK -->|dbt staging| STG["typed staging models"]
   STG -->|"dbt snapshot, once per as_of"| SNAP["snap_project (SCD2)"]
   SNAP --> DIM["dim_project<br/>dim_method"]
-  STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries"]
+  STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries<br/>cea_outside_project"]
   DEA["DEA Sentinel-2 ARD<br/>(STAC + S3)"] -->|"geoframe.dea via<br/>accu-tracker s2 run"| VEG["vegetation_trend.parquet"]
   VEG --> DUCK
   DUCK --> SUM["fct_vegetation_summary<br/>(Theil-Sen slope)"]
@@ -43,8 +43,8 @@ uncredited land inside a project area (roads, remnant vegetation, land excluded 
 method), so a flat NDVI trend over a project area does not mean the credited plantings failed.
 `missing_boundaries` lists the mapped projects that have no polygon at all. CEA ingestion is a
 stage-2 candidate. `accu-tracker ingest cea --yes` already fetches the CEA zips of the WA
-plantings subset as raw snapshots only (`raw/cea/<as_of>/<project_id>.zip`); nothing reads
-them yet. Their licence is unconfirmed, so `redistribute_public` is false.
+plantings subset as raw snapshots, and `cea_outside_project` lists projects whose CEAs fall
+outside their project area (tolerance 0.1 ha, EPSG:3577). Their licence is unconfirmed, so `redistribute_public` is false.
 
 ## Quick start
 

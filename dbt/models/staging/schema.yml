@@ -34,3 +34,30 @@ models:
         tests: [unique, not_null]
       - name: area_ha_3577
         tests: [not_null]
+  - name: stg_cea
+    description: >-
+      One row per CEA polygon, no geometry (stored in EPSG:7844; areas in hectares measured
+      in EPSG:3577), with the project name and location from the current register.
+    tests:
+      - unique:
+          column_name: "project_id || ':' || cast(feature_index as varchar)"
+    columns:
+      - name: project_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_register_current')
+              field: project_id
+      - name: area_ha_3577
+        tests: [not_null]
+      - name: project_area_as_of
+        description: >-
+          as_of of the boundaries snapshot the outside area was measured against; null when the
+          project has no polygon. A warning means boundaries were curated again after
+          `accu-tracker curate cea`, so area_outside_project_ha_3577 is stale: re-run `curate cea`.
+        tests:
+          - relationships:
+              to: ref('stg_boundaries')
+              field: as_of
+              config:
+                severity: warn

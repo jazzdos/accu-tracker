@@ -12,7 +12,8 @@ sources:
       - name: cea
         description: >-
           Curated CEA polygons without geometry, one row per CEA feature (area_ha_3577 measured
-          in EPSG:3577, stored CRS EPSG:7844). No model reads it yet. CEA-derived outputs stay
+          in EPSG:3577, stored CRS EPSG:7844). `stg_cea` reads it; area_outside_project_ha_3577 is precomputed at curate time
+          against the latest curated boundaries. CEA-derived outputs stay
           local until CER confirms the licence (redistribute_public false).
       - name: vegetation_trend
         description: Annual NDVI zonal statistics per project from `accu-tracker s2 run`.
