@@ -99,8 +99,7 @@ Set these in the GitHub repository settings (Settings, Secrets and variables, Ac
 | Secret | `ARCGIS_API_KEY` | ArcGIS Location Platform API key limited to the Basemap Styles service and the CloudFront referrer |
 
 The workflow writes the key into `site/config.js` at deploy time; it is never committed. The values
-come from `terraform -chdir=infra output` after the operator applies `infra/`. Agents never run plan
-or apply (see `infra/README.md`).
+come from `terraform -chdir=infra output` after `infra/` is applied (see `infra/README.md`).
 
 The workflow runs on push to `main` that touches `site/**` and on manual dispatch. Run manual
 dispatch on `main`, because the role's trust policy is pinned to `refs/heads/main`. It syncs `site/`

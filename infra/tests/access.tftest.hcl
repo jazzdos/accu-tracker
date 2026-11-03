@@ -1,5 +1,5 @@
 # Offline checks of the uploader user and the GitHub Actions deploy role with a mock aws provider.
-# Every run uses command = plan; agents never run a real plan or apply.
+# Every run uses command = plan, so these tests make no AWS call.
 # override_during = plan makes the overridden ids and ARNs known at plan time, so
 # assertions can compare references. Assertions name single attributes, never whole
 # resource objects, and the policies are built with jsonencode (an

@@ -1,5 +1,5 @@
 # Offline checks of the buckets, distribution and basic auth with a mock aws provider.
-# Every run uses command = plan; agents never run a real plan or apply.
+# Every run uses command = plan, so these tests make no AWS call.
 # override_during = plan makes the overridden ids and ARNs known at plan time, so
 # assertions can compare references. Assertions name attributes, never whole resource
 # objects: a failing assertion that renders an aws_s3_bucket object crashes

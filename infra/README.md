@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Terraform for all AWS resources of accu-tracker lives here, in region ap-southeast-2. It holds the provider and backend pins, a state bucket bootstrap, the private site and data buckets, and one CloudFront distribution that asks for HTTP basic auth while the site is private. It also defines the uploader IAM user, the GitHub OIDC provider and deploy role, a monthly cost budget and the outputs the deploy needs. Agents never run `terraform plan` or `terraform apply`; the operator does.
+Terraform for all AWS resources of accu-tracker lives here, in region ap-southeast-2. It holds the provider and backend pins, a state bucket bootstrap, the private site and data buckets, and one CloudFront distribution that asks for HTTP basic auth while the site is private. It also defines the uploader IAM user, the GitHub OIDC provider and deploy role, a monthly cost budget and the outputs the deploy needs.
 
 ## Layout
 
@@ -51,7 +51,7 @@ The budget `accu-tracker-monthly-cost` is a cost budget of US$5 per month. It no
 
 The outputs are `deploy_role_arn`, `site_bucket`, `distribution_id` and `distribution_domain`.
 
-## Bootstrap (operator only)
+## Bootstrap
 
 Run once with the `accu-tracker-tf` profile:
 
