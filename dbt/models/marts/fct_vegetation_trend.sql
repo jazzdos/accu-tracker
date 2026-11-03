@@ -3,7 +3,8 @@
 -- pixels of all of a project's load units are pooled before the median and mean; `extent`
 -- names the geometry they were masked to. baseline_available is false when the project was
 -- registered before the first Sentinel-2 year (accu_tracker.budget.YEARS[0]), so no window
--- before registration exists, and false when the registration year is unknown.
+-- before registration exists, and false when the registration year is unknown. Failed
+-- project-years (status 'failed' from `s2 run`) are excluded; they stay in raw.vegetation_trend.
 {% set first_year = var('first_sentinel2_year', 2017) %}
 
 select
@@ -30,3 +31,4 @@ left join (
     from {{ ref('dim_project') }}
     where is_current
 ) d using (project_id)
+where t.status = 'ok'

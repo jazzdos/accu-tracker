@@ -160,6 +160,12 @@ def build_parser() -> argparse.ArgumentParser:
         )
         if command == "run":
             sub.add_argument("--yes", action="store_true", help="allow the download")
+            sub.add_argument(
+                "--retry-failed",
+                action="store_true",
+                help="rerun only the project-years recorded as failed, replacing their rows, "
+                "and skip everything else; still needs --yes",
+            )
     return parser
 
 
@@ -369,7 +375,10 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
             file=sys.stderr,
         )
         return 2
-    written = s2_trend.run(paths, projects, args.years)
+    if args.retry_failed:
+        written = s2_trend.run(paths, projects, args.years, retry_failed=True)
+    else:
+        written = s2_trend.run(paths, projects, args.years)
     print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
     return 0
 

@@ -35,16 +35,26 @@ create or replace table raw.vegetation_trend (
     resolution_m double,
     window_start date,
     window_end date,
-    run_at timestamp
+    run_at timestamp,
+    status varchar,
+    failure varchar
 )
 """
 # Results written before pooling lack extent, load_units and valid_pixels; their rows came
-# from one whole-project load. The defaults match s2_trend.with_trend_defaults.
+# from one whole-project load. Results written before failures were recorded lack status;
+# an old row with a null median (a pooled year with no items or no valid pixels) was a
+# failure, so its status defaults to failed and the rest to ok. The defaults match
+# s2_trend.with_trend_defaults.
 VEGETATION_TREND_DEFAULTS = """
 update raw.vegetation_trend set
     extent = coalesce(extent, 'project_area'),
     load_units = coalesce(load_units, 1),
-    valid_pixels = coalesce(valid_pixels, cast(round(valid_fraction * pixel_count) as bigint))
+    valid_pixels = coalesce(valid_pixels, cast(round(valid_fraction * pixel_count) as bigint)),
+    failure = coalesce(
+        failure,
+        case when status is null and ndvi_median is null then 'legacy=no_valid_pixels' end
+    ),
+    status = coalesce(status, case when ndvi_median is null then 'failed' else 'ok' end)
 """
 CEA_DDL = """
 create or replace table raw.cea (
