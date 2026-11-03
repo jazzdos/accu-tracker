@@ -1,4 +1,6 @@
+import csv
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from shapely.geometry import MultiPolygon, box
@@ -154,3 +156,75 @@ def test_blocks_and_units_follow_the_extent_geometry() -> None:
     assert (parcel_estimate.unit_count, parcel_estimate.blocks) == (3, parcel_blocks)
     assert (cea_estimate.unit_count, cea_estimate.blocks) == (1, cea_blocks)
     assert cea_estimate.total_bytes < parcel_estimate.total_bytes
+
+
+def test_project_bytes_follows_the_block_formula() -> None:
+    units = [
+        _unit("A", (100, 100, 900, 900)),  # 1 block
+        _unit("A", (5000, 100, 5200, 900)),  # 2 blocks
+        _unit("B", (5000, 5000, 5200, 5200)),  # 4 blocks
+    ]
+    per_block = 512**2 * 3 * 25 * 5
+    assert budget.project_bytes(units, years=3, observations=25) == {
+        "A": 3 * per_block,
+        "B": 4 * per_block,
+    }
+    blocks_256 = budget.project_blocks(units, 256)
+    per_block_256 = 256**2 * 3 * 25 * 5
+    assert budget.project_bytes(units, block_px=256, years=3, observations=25) == {
+        project: count * per_block_256 for project, count in blocks_256.items()
+    }
+    total = sum(budget.project_bytes(units, years=3, observations=25).values())
+    assert total == budget.estimate(units, years=range(3), observations=25).total_bytes
+
+
+def test_measured_bytes_ratio_and_line() -> None:
+    row = budget.MeasuredBytes("A", 2, 1000, 500)
+    assert row.ratio == 0.5
+    assert row.line() == "A: 2 years, estimated 1000.0 B, measured 500.0 B, ratio 0.500"
+    empty = budget.MeasuredBytes("B", 1, 0, 10)
+    assert empty.ratio is None
+    assert empty.line().endswith("ratio n/a")
+
+
+def test_measured_total_line_sums_the_projects() -> None:
+    rows = [budget.MeasuredBytes("A", 2, 1000, 500), budget.MeasuredBytes("B", 1, 3000, 1500)]
+    assert budget.measured_total_line(rows) == (
+        f"total: 2 projects, estimated {budget.format_bytes(4000)}, "
+        f"measured {budget.format_bytes(2000)}, ratio 0.500"
+    )
+    assert budget.measured_total_line([]) == (
+        "total: 0 projects, estimated 0.0 B, measured 0.0 B, ratio n/a"
+    )
+
+
+def test_block_size_line_flags_a_mismatch_on_one_line() -> None:
+    mismatch = budget.block_size_line(512, (1024, 1024))
+    assert "\n" not in mismatch
+    for part in ("configured 512 px", "1024x1024", "MISMATCH", "--block-size 1024"):
+        assert part in mismatch
+    match = budget.block_size_line(512, (512, 512))
+    assert match.endswith("match")
+    assert "MISMATCH" not in match
+    assert "not read (no search returned items)" in budget.block_size_line(
+        512, None, "no search returned items"
+    )
+
+
+def test_write_measured_csv_writes_one_row_per_project(tmp_path: Path) -> None:
+    path = tmp_path / "reports" / "nested" / "b.csv"
+    rows = [budget.MeasuredBytes("A", 2, 1000, 500), budget.MeasuredBytes("B", 1, 0, 10)]
+    budget.write_measured_csv(rows, path)
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == list(budget.MEASURED_COLUMNS)
+        written = list(reader)
+    assert [r["project_id"] for r in written] == ["A", "B"]
+    assert [int(r["years"]) for r in written] == [2, 1]
+    assert [int(r["estimated_bytes"]) for r in written] == [1000, 0]
+    assert [int(r["measured_bytes"]) for r in written] == [500, 10]
+    assert float(written[0]["ratio"]) == pytest.approx(0.5)
+    assert written[1]["ratio"] == ""
+    budget.write_measured_csv(rows[:1], path)
+    with path.open(newline="") as handle:
+        assert len(list(csv.DictReader(handle))) == 1

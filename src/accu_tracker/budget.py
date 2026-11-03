@@ -7,15 +7,22 @@ whole COG blocks on a block grid aligned to the EPSG:3577 origin, because a COG 
 fetches whole blocks. A fixed observation count keeps it coarse. DEA files are
 UTM-tiled, not on the EPSG:3577 grid, so the figure is approximate. ``accu-tracker
 s2 estimate`` prints it; ``s2 run`` refuses to start over the cap.
+
+During ``s2 run`` the estimate is compared per project with the bytes actually
+downloaded (``MeasuredBytes``, printed and written as CSV under ``<data root>/reports/``),
+and the block size read from the first item's COG header is printed beside the
+configured one (``block_size_line``).
 """
 
 from __future__ import annotations
 
+import csv
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil, floor
+from pathlib import Path
 
 from accu_tracker.load_units import LoadUnit
 
@@ -159,4 +166,98 @@ def estimate(
             blocks * block_px**2, years=year_count, observations=observations
         ),
         cap_bytes=int(cap_gb * 1024**3),
+    )
+
+
+def project_bytes(
+    units: Iterable[LoadUnit],
+    *,
+    block_px: int = DEFAULT_BLOCK_PX,
+    years: int,
+    observations: int = ASSUMED_OBS_PER_WINDOW,
+    resolution_m: float = 10.0,
+) -> dict[str, int]:
+    """Estimated download bytes per project for ``years`` annual windows.
+
+    Same formula as ``estimate``, so the per-project figures sum to
+    ``estimate(...).total_bytes`` for the same units, block size, years and observations.
+    """
+    return {
+        project_id: estimate_bytes(blocks * block_px**2, years=years, observations=observations)
+        for project_id, blocks in project_blocks(units, block_px, resolution_m).items()
+    }
+
+
+MEASURED_COLUMNS = ("project_id", "years", "estimated_bytes", "measured_bytes", "ratio")
+
+
+def _ratio_text(ratio: float | None) -> str:
+    return "n/a" if ratio is None else f"{ratio:.3f}"
+
+
+@dataclass(frozen=True)
+class MeasuredBytes:
+    """Estimated against measured download bytes for one project's pending years in ``s2 run``."""
+
+    project_id: str
+    years: int
+    estimated_bytes: int
+    measured_bytes: int
+
+    @property
+    def ratio(self) -> float | None:
+        if self.estimated_bytes == 0:
+            return None
+        return self.measured_bytes / self.estimated_bytes
+
+    def line(self) -> str:
+        return (
+            f"{self.project_id}: {self.years} years, "
+            f"estimated {format_bytes(self.estimated_bytes)}, "
+            f"measured {format_bytes(self.measured_bytes)}, ratio {_ratio_text(self.ratio)}"
+        )
+
+
+def measured_total_line(rows: Sequence[MeasuredBytes]) -> str:
+    estimated = sum(row.estimated_bytes for row in rows)
+    measured = sum(row.measured_bytes for row in rows)
+    ratio = measured / estimated if estimated else None
+    return (
+        f"total: {len(rows)} projects, estimated {format_bytes(estimated)}, "
+        f"measured {format_bytes(measured)}, ratio {_ratio_text(ratio)}"
+    )
+
+
+def write_measured_csv(rows: Sequence[MeasuredBytes], path: Path) -> None:
+    """Write one row per project to ``path``, replacing any existing file; no total row."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(MEASURED_COLUMNS)
+        for row in rows:
+            ratio = row.ratio
+            writer.writerow(
+                [
+                    row.project_id,
+                    row.years,
+                    row.estimated_bytes,
+                    row.measured_bytes,
+                    "" if ratio is None else f"{ratio:.6f}",
+                ]
+            )
+
+
+def block_size_line(
+    configured_px: int, read: tuple[int, int] | None, reason: str | None = None
+) -> str:
+    """One line comparing ``--block-size`` with the block shape read from the first item's COG."""
+    prefix = f"block size: configured {configured_px} px"
+    if read is None:
+        return f"{prefix}, first item COG not read ({reason or 'no item found'})"
+    rows, cols = read
+    if rows == configured_px and cols == configured_px:
+        return f"{prefix}, first item COG {rows}x{cols} px, match"
+    return (
+        f"{prefix}, first item COG {rows}x{cols} px, MISMATCH: "
+        f"rerun s2 estimate with --block-size {max(rows, cols)}"
     )

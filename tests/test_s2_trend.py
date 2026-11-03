@@ -1,8 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import fields, replace
+import csv
+import functools
+import re
+import threading
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import duckdb
@@ -11,14 +17,17 @@ import numpy as np
 import pandas as pd
 import pystac
 import pytest
+import rasterio
 import shapely
 import xarray as xr
 from odc.geo.geobox import GeoBox
 from odc.geo.xr import xr_zeros
-from shapely.geometry import MultiPolygon, Polygon, box
+from pystac.extensions.projection import ProjectionExtension
+from rasterio.transform import from_origin
+from shapely.geometry import MultiPolygon, Polygon, box, mapping
 from shapely.geometry.base import BaseGeometry
 
-from accu_tracker import load, s2_trend
+from accu_tracker import budget, load, s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
@@ -879,10 +888,11 @@ def test_cli_retry_failed_passes_the_flag_to_the_runner(
 
     monkeypatch.setattr(s2_trend, "run", fake_run)
     assert main(_s2_run_args(warehouse, "--yes", "--retry-failed")) == 0
-    assert seen == {"retry_failed": True}
+    assert seen["retry_failed"] is True
+    assert isinstance(seen["metering"], s2_trend.Metering)
 
 
-def test_cli_without_retry_failed_passes_no_keyword(
+def test_cli_without_retry_failed_passes_no_retry_keyword(
     warehouse: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: dict[str, object] = {"called": False}
@@ -896,7 +906,9 @@ def test_cli_without_retry_failed_passes_no_keyword(
 
     monkeypatch.setattr(s2_trend, "run", fake_run)
     assert main(_s2_run_args(warehouse, "--yes")) == 0
-    assert seen == {"called": True, "kwargs": {}}
+    assert seen["called"] is True
+    assert isinstance(seen["kwargs"], dict)
+    assert set(seen["kwargs"]) == {"metering"}
 
 
 def test_cli_retry_failed_still_needs_yes(
@@ -971,3 +983,531 @@ def test_retry_failed_reruns_a_legacy_null_median_row(tmp_path: Path) -> None:
     assert table["year"].tolist() == [2020, 2021]
     assert table["status"].tolist() == ["ok", "ok"]
     assert table["ndvi_median"].notna().all() and table["failure"].isna().all()
+
+
+# --- network bytes and COG block size ---
+
+LOOP_X0 = -1_500_000.0
+LOOP_TOP = -3_494_880.0
+LOOP_PX = 512  # 10 m pixels: the grid spans 5120 m and its bottom is -3_500_000
+PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "GDAL_HTTP_PROXY",
+)
+
+
+def test_network_bytes_sums_downloaded_bytes_over_methods() -> None:
+    stats = (
+        '{"methods": {"GET": {"count": 1, "downloaded_bytes": 540672},'
+        ' "HEAD": {"count": 1, "downloaded_bytes": 0}},'
+        ' "handlers": {"vsicurl": {"methods": {"GET": {"count": 1,'
+        ' "downloaded_bytes": 540672}}}}}'
+    )
+    assert s2_trend.network_bytes(stats) == 540672
+    assert s2_trend.network_bytes("") == 0
+    assert s2_trend.network_bytes("{}") == 0
+
+
+def _write_cog(path: Path, data: np.ndarray, *, size: tuple[int, int], origin: tuple[float, float]):
+    height, width = size
+    with rasterio.open(
+        path,
+        "w",
+        driver="COG",
+        width=width,
+        height=height,
+        count=1,
+        dtype=data.dtype,
+        crs="EPSG:3577",
+        transform=from_origin(origin[0], origin[1], 10, 10),
+        BLOCKSIZE=256,
+        COMPRESS="NONE",
+    ) as dst:
+        dst.write(data, 1)
+
+
+def _dea_item(base: str, item_id: str, when: datetime, geometry: dict, bbox: list[float]):
+    item = pystac.Item(
+        id=item_id,
+        geometry=geometry,
+        bbox=bbox,
+        datetime=when,
+        properties={},
+        collection="ga_s2am_ard_3",
+    )
+    for key, name, dtype, nodata in (
+        ("nbart_red", "red.tif", "int16", -999),
+        ("nbart_nir_1", "nir.tif", "int16", -999),
+        ("oa_fmask", "fmask.tif", "uint8", 0),
+    ):
+        item.add_asset(
+            key,
+            pystac.Asset(
+                href=f"{base}/{name}",
+                media_type="image/tiff; application=geotiff; profile=cloud-optimized",
+                roles=["data"],
+                extra_fields={"raster:bands": [{"data_type": dtype, "nodata": nodata}]},
+            ),
+        )
+    projection = ProjectionExtension.ext(item, add_if_missing=True)
+    projection.epsg = 3577
+    projection.shape = [LOOP_PX, LOOP_PX]
+    projection.transform = [10, 0, LOOP_X0, 0, -10, LOOP_TOP, 0, 0, 1]
+    return item
+
+
+class _RangeHandler(SimpleHTTPRequestHandler):
+    sent: list[int] = []
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def do_HEAD(self) -> None:
+        target = Path(self.translate_path(self.path))
+        if not target.is_file():
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(target.stat().st_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        target = Path(self.translate_path(self.path))
+        if not target.is_file():
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = target.read_bytes()
+        requested = self.headers.get("Range")
+        if requested and requested.startswith("bytes="):
+            first_text, _, last_text = requested[len("bytes=") :].partition("-")
+            first = int(first_text)
+            last = min(int(last_text), len(data) - 1) if last_text else len(data) - 1
+            body = data[first : last + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
+        else:
+            body = data
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        self.sent.append(len(body))  # before the body, so the count is complete on return
+        self.wfile.write(body)
+
+
+@dataclass
+class Loopback:
+    items: pystac.ItemCollection
+    sent: list[int]
+    project: s2_trend.Project
+
+
+@pytest.fixture
+def loopback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Loopback]:
+    """Three DEA-shaped COG items served over 127.0.0.1 only, proxies cleared for the test."""
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    cogs = tmp_path / "cogs"
+    cogs.mkdir()
+    shape = (LOOP_PX, LOOP_PX)
+    origin = (LOOP_X0, LOOP_TOP)
+    _write_cog(cogs / "red.tif", np.full(shape, 1000, dtype="int16"), size=shape, origin=origin)
+    _write_cog(cogs / "nir.tif", np.full(shape, 4000, dtype="int16"), size=shape, origin=origin)
+    _write_cog(cogs / "fmask.tif", np.full(shape, 1, dtype="uint8"), size=shape, origin=origin)
+    sent: list[int] = []
+    handler = type("_Handler", (_RangeHandler,), {"sent": sent})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(handler, directory=str(cogs)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        extent = gpd.GeoSeries(
+            [box(LOOP_X0, LOOP_TOP - 5120, LOOP_X0 + 5120, LOOP_TOP)], crs=3577
+        ).to_crs(4326)
+        geometry = mapping(extent.iloc[0])
+        bbox = [float(v) for v in extent.total_bounds]
+        items = pystac.ItemCollection(
+            [
+                _dea_item(
+                    base,
+                    f"loop-{day}",
+                    datetime(2021, 8, day, 2, 0, tzinfo=UTC),
+                    geometry,
+                    bbox,
+                )
+                for day in (1, 6, 11)
+            ]
+        )
+        parcel = gpd.GeoSeries(
+            [box(LOOP_X0 + 100, LOOP_TOP - 1100, LOOP_X0 + 1100, LOOP_TOP - 100)], crs=3577
+        ).to_crs(7844)
+        project = s2_trend.Project(
+            "LOOP000001", "environmental plantings", 2018, 100.0, parcel.iloc[0]
+        )
+        yield Loopback(items, sent, project)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_read_cog_block_size_reads_the_band_header(tmp_path: Path) -> None:
+    path = tmp_path / "red.tif"
+    _write_cog(path, np.zeros((300, 600), dtype="int16"), size=(300, 600), origin=(0.0, 0.0))
+    item = pystac.Item(
+        id="x",
+        geometry=None,
+        bbox=None,
+        datetime=datetime(2021, 8, 1, tzinfo=UTC),
+        properties={},
+    )
+    item.add_asset("nbart_red", pystac.Asset(href=str(path)))
+    assert s2_trend.read_cog_block_size(item) == (256, 256)
+    with pytest.raises(KeyError):
+        s2_trend.read_cog_block_size(item, band="nbart_nir_1")
+
+
+def test_gdal_network_counter_sees_load_ard_reads_over_loopback(loopback: Loopback) -> None:
+    """The counter sees the reads odc-stac makes through rasterio, equal to what the server sent.
+
+    The planner measured 16,384 B for the header probe and 409,600 B for the load (425,984 B
+    in all); the exact numbers depend on GDAL, so only equality with the server is asserted.
+    """
+    counter = s2_trend.gdal_network_counter()
+    assert counter() == 0
+    assert s2_trend.read_cog_block_size(loopback.items.items[0]) == (256, 256)
+    row = s2_trend.pooled_project_year(
+        loopback.project, 2021, search=lambda *args, **kwargs: loopback.items
+    )
+    assert row.status == "ok"
+    assert row.ndvi_median == pytest.approx(0.6, abs=1e-6)
+    assert row.valid_pixels == 10_000
+    measured = counter()
+    assert measured == sum(loopback.sent)
+    assert measured > 0
+    assert counter() == measured
+
+
+# --- measured bytes beside the estimate ---
+
+LOAD_BYTES = 3_000_000
+
+
+class _ByteFakes:
+    """Search, load and byte counter fakes: each load adds ``LOAD_BYTES`` to the counter."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def counter(self) -> int:
+        return self.total
+
+    def search(self, *args: object, **kwargs: object) -> pystac.ItemCollection:
+        return pystac.ItemCollection([_item(1)])
+
+    def load(self, *args: object, **kwargs: object) -> xr.Dataset:
+        self.total += LOAD_BYTES
+        return _two_unit_dataset()
+
+
+def _estimated(project: s2_trend.Project, years: int) -> int:
+    units = s2_trend.project_load_units(project)
+    return budget.project_bytes(units, block_px=512, years=years, observations=25)[
+        project.project_id
+    ]
+
+
+def _byte_projects() -> tuple[s2_trend.Project, s2_trend.Project]:
+    two = _project_3577("TEST000021", MultiPolygon([UNIT_A, UNIT_B]))
+    one = _project_3577("TEST000022", UNIT_A)
+    return two, one
+
+
+def _read_report(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_run_prints_estimated_measured_and_ratio_per_project(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, one = _byte_projects()
+    fakes = _ByteFakes()
+    report = tmp_path / "reports" / "bytes.csv"
+    s2_trend.run(
+        paths,
+        [two, one],
+        [2021, 2022],
+        search=fakes.search,
+        load=fakes.load,
+        metering=s2_trend.Metering(fakes.counter, lambda item: (512, 512), report),
+    )
+    rows = [
+        budget.MeasuredBytes("TEST000021", 2, _estimated(two, 2), 4 * LOAD_BYTES),
+        budget.MeasuredBytes("TEST000022", 2, _estimated(one, 2), 2 * LOAD_BYTES),
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    assert rows[0].line() in lines
+    assert rows[1].line() in lines
+    assert budget.measured_total_line(rows) in lines
+    written = _read_report(report)
+    assert [(r["project_id"], int(r["measured_bytes"])) for r in written] == [
+        ("TEST000021", 4 * LOAD_BYTES),
+        ("TEST000022", 2 * LOAD_BYTES),
+    ]
+
+
+def test_run_reads_the_block_size_of_the_first_item_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, one = _byte_projects()
+    fakes = _ByteFakes()
+    seen: list[str] = []
+
+    def reader(item: pystac.Item) -> tuple[int, int]:
+        seen.append(item.id)
+        return (512, 512)
+
+    s2_trend.run(
+        paths,
+        [two, one],
+        [2021, 2022],
+        search=fakes.search,
+        load=fakes.load,
+        metering=s2_trend.Metering(fakes.counter, reader, tmp_path / "reports" / "bytes.csv"),
+    )
+    assert seen == ["item-1"]
+    block_lines = [
+        line for line in capsys.readouterr().out.splitlines()
+        if line.startswith("block size: configured 512 px")
+    ]  # fmt: skip
+    assert len(block_lines) == 1
+    assert block_lines[0].endswith("match")
+
+
+def test_a_block_size_reader_error_does_not_fail_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, _ = _byte_projects()
+    fakes = _ByteFakes()
+
+    def reader(item: pystac.Item) -> tuple[int, int]:
+        raise RuntimeError("no header")
+
+    s2_trend.run(
+        paths,
+        [two],
+        [2021, 2022],
+        search=fakes.search,
+        load=fakes.load,
+        metering=s2_trend.Metering(fakes.counter, reader, tmp_path / "reports" / "bytes.csv"),
+    )
+    table = pd.read_parquet(paths.vegetation_trend)
+    assert set(table["status"]) == {"ok"}
+    assert "not read (RuntimeError: no header)" in capsys.readouterr().out
+
+
+def test_run_reports_an_unread_block_size_when_no_search_finds_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, _ = _byte_projects()
+    fakes = _ByteFakes()
+    report = tmp_path / "reports" / "bytes.csv"
+    s2_trend.run(
+        paths,
+        [two],
+        [2021],
+        search=lambda *args, **kwargs: pystac.ItemCollection([]),
+        load=fakes.load,
+        metering=s2_trend.Metering(fakes.counter, lambda item: (512, 512), report),
+    )
+    assert "not read (no search returned items)" in capsys.readouterr().out
+    written = _read_report(report)
+    assert [int(r["measured_bytes"]) for r in written] == [0]
+
+
+def test_a_resumed_project_is_estimated_for_its_pending_years_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, one = _byte_projects()
+    fakes = _ByteFakes()
+
+    def metering(name: str) -> s2_trend.Metering:
+        return s2_trend.Metering(
+            fakes.counter, lambda item: (512, 512), tmp_path / "reports" / name
+        )
+
+    run = functools.partial(s2_trend.run, paths, search=fakes.search, load=fakes.load)
+    run([two], [2021], metering=metering("first.csv"))
+    run([two, one], [2021, 2022], metering=metering("second.csv"))
+    second = _read_report(tmp_path / "reports" / "second.csv")
+    assert [(r["project_id"], int(r["years"])) for r in second] == [
+        ("TEST000021", 1),
+        ("TEST000022", 2),
+    ]
+    assert int(second[0]["estimated_bytes"]) == _estimated(two, 1)
+    capsys.readouterr()
+    run([two, one], [2021, 2022], metering=metering("third.csv"))
+    assert "total: 0 projects" in capsys.readouterr().out
+    third = (tmp_path / "reports" / "third.csv").read_text().splitlines()
+    assert third == [",".join(budget.MEASURED_COLUMNS)]
+
+
+def test_run_without_metering_prints_no_byte_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    two, _ = _byte_projects()
+    fakes = _ByteFakes()
+    s2_trend.run(paths, [two], [2021], search=fakes.search, load=fakes.load)
+    out = capsys.readouterr().out
+    assert "measured" not in out
+    assert "block size" not in out
+    assert not list(paths.reports.glob("*.csv"))
+
+
+def test_run_measures_the_bytes_the_server_sent(
+    loopback: Loopback, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end: the counter sees the reads odc-stac makes through rasterio."""
+    paths = Paths(root=tmp_path / "root")
+    report = paths.reports / "bytes.csv"
+    s2_trend.run(
+        paths,
+        [loopback.project],
+        [2021],
+        search=lambda *args, **kwargs: loopback.items,
+        metering=s2_trend.Metering(
+            s2_trend.gdal_network_counter(),
+            s2_trend.read_cog_block_size,
+            report,
+            block_px=256,
+        ),
+    )
+    written = _read_report(report)
+    assert len(written) == 1
+    assert int(written[0]["measured_bytes"]) == sum(loopback.sent) > 0
+    assert set(pd.read_parquet(paths.vegetation_trend)["status"]) == {"ok"}
+    assert "first item COG 256x256 px, match" in capsys.readouterr().out
+
+
+def _cli_byte_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str
+) -> tuple[list[s2_trend.Project], _ByteFakes]:
+    two, one = _byte_projects()
+    projects = [two, one, _project_3577("TEST000023", UNIT_B)]
+    fakes = _ByteFakes()
+    real_run = s2_trend.run
+    monkeypatch.setattr(s2_trend, "load_subset", lambda paths: projects)
+    monkeypatch.setattr(
+        s2_trend, "run", functools.partial(real_run, search=fakes.search, load=fakes.load)
+    )
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: fakes.counter)
+    monkeypatch.setattr(s2_trend, "read_cog_block_size", lambda item: (1024, 1024))
+    argv = ["--data-root", str(tmp_path), "s2", "run", "--yes", "--sample", "2"]
+    assert main([*argv, "--years", "2021", "2022", *extra]) == 0
+    return projects, fakes
+
+
+def _cli_expected(projects: list[s2_trend.Project]) -> list[budget.MeasuredBytes]:
+    return [
+        budget.MeasuredBytes(
+            p.project_id,
+            2,
+            _estimated(p, 2),
+            len(s2_trend.project_load_units(p)) * 2 * LOAD_BYTES,
+        )
+        for p in s2_trend.stratified_sample(projects, 2)
+    ]
+
+
+def test_cli_s2_run_sample_prints_estimated_measured_and_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    projects, _ = _cli_byte_run(tmp_path, monkeypatch)
+    rows = _cli_expected(projects)
+    lines = capsys.readouterr().out.splitlines()
+    for row in rows:
+        assert row.line() in lines
+    assert budget.measured_total_line(rows) in lines
+
+
+def test_cli_s2_run_flags_a_block_size_mismatch_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cli_byte_run(tmp_path, monkeypatch, "--block-size", "512")
+    flagged = [line for line in capsys.readouterr().out.splitlines() if "MISMATCH" in line]
+    assert len(flagged) == 1
+    assert "configured 512 px" in flagged[0]
+    assert "1024x1024" in flagged[0]
+
+
+def test_cli_s2_run_writes_the_byte_report_csv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    projects, _ = _cli_byte_run(tmp_path, monkeypatch)
+    files = list((tmp_path / "reports").glob("s2_bytes_*.csv"))
+    assert len(files) == 1
+    assert re.fullmatch(r"s2_bytes_\d{8}T\d{6}Z\.csv", files[0].name)
+    written = _read_report(files[0])
+    sampled = s2_trend.stratified_sample(projects, 2)
+    assert [r["project_id"] for r in written] == [p.project_id for p in sampled]
+    for row, project in zip(written, sampled, strict=True):
+        assert (
+            int(row["measured_bytes"]) == len(s2_trend.project_load_units(project)) * 2 * LOAD_BYTES
+        )
+        assert int(row["estimated_bytes"]) == _estimated(project, 2)
+
+
+def test_cli_s2_run_meters_with_the_configured_block_size_and_observations(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    argv = _s2_run_args(warehouse, "--yes", "--block-size", "256", "--observations", "30")
+    assert main(argv) == 0
+    metering = seen["metering"]
+    assert isinstance(metering, s2_trend.Metering)
+    assert metering.block_px == 256
+    assert metering.observations == 30
+    assert metering.report.parent == warehouse.reports
+
+
+def test_cli_s2_estimate_and_a_refused_run_never_start_the_counter(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_counter() -> s2_trend.ByteCounter:
+        raise AssertionError("the byte counter must not start")
+
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", fail_counter)
+    base = ["--data-root", str(warehouse.root), "s2"]
+    assert main([*base, "estimate", "--only", "EOP100754"]) == 0
+    assert main([*base, "run", "--only", "EOP100754"]) == 2
