@@ -3,17 +3,22 @@
 The run asks CKAN for the boundaries resource dates once, downloads the boundaries zip only when
 the remote date differs from the latest local snapshot, and stops at the first failing step.
 Steps are injected through ``MonthlySteps`` so tests run the flow without network or dbt.
+With ``publish`` the run also exports and uploads after ``dbt build``; a run with nothing to
+build publishes nothing, and a failed export or upload fails the run before the build marker.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from accu_tracker import upload
 from accu_tracker.boundaries import curate
 from accu_tracker.config import Paths
+from accu_tracker.export import run_export
 from accu_tracker.ingest import (
     CKAN_PACKAGE_URL,
     Fetch,
@@ -26,6 +31,12 @@ from accu_tracker.load import load_all
 from accu_tracker.snapshots import PROJECT_DIR, build, snapshot_all
 
 BUILD_MARKER = "monthly-build.json"
+
+BUCKET_ENV = "ACCU_TRACKER_UPLOAD_BUCKET"
+DISTRIBUTION_ENV = "ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION"
+PREFIX_ENV = "ACCU_TRACKER_UPLOAD_PREFIX"
+DEFAULT_PREFIX = "data/"
+DEFAULT_REGION = "ap-southeast-2"
 
 # The systemd unit has no WorkingDirectory, so a relative default would resolve wrongly.
 SOURCES_MD = Path(__file__).resolve().parents[2] / "data" / "SOURCES.md"
@@ -43,13 +54,58 @@ class MonthlySteps:
     load: Callable[[], None]
     dbt_snapshot_all: Callable[[], None]
     dbt_build: Callable[[], None]
-    # Seam for Milestone 3 (separate story): export and upload run here, after dbt build,
-    # behind a flag. Nothing is wired now.
+    # Holds export and upload when ``--publish`` is given; empty otherwise.
     post_build: tuple[tuple[str, Callable[[], None]], ...] = ()
 
 
+def publish_steps(
+    paths: Paths,
+    *,
+    sources_md: Path,
+    environ: Mapping[str, str] | None = None,
+    region: str = DEFAULT_REGION,
+) -> tuple[tuple[str, Callable[[], None]], ...]:
+    """Export and upload steps. Raises ``MonthlyError`` now, not mid-run, if the target is unset."""
+    env = os.environ if environ is None else environ
+    bucket = env.get(BUCKET_ENV, "")
+    distribution_id = env.get(DISTRIBUTION_ENV, "")
+    missing = [
+        name
+        for name, value in ((BUCKET_ENV, bucket), (DISTRIBUTION_ENV, distribution_id))
+        if not value
+    ]
+    if missing:
+        raise MonthlyError(f"publish: set {', '.join(missing)}")
+    prefix = env.get(PREFIX_ENV) or DEFAULT_PREFIX
+
+    def export_step() -> None:
+        run_export(paths, sources_md)
+
+    def upload_step() -> None:
+        s3, cloudfront = upload.make_clients(region)
+        result = upload.run_upload(
+            paths,
+            s3=s3,
+            cloudfront=cloudfront,
+            bucket=bucket,
+            distribution_id=distribution_id,
+            prefix=prefix,
+        )
+        print(
+            f"monthly: uploaded {len(result.uploaded)}, skipped {len(result.skipped)}, "
+            f"invalidation {result.invalidation_id}"
+        )
+
+    return (("export", export_step), ("upload", upload_step))
+
+
 def default_steps(
-    paths: Paths, *, sources_md: Path = SOURCES_MD, project_dir: Path = PROJECT_DIR
+    paths: Paths,
+    *,
+    sources_md: Path = SOURCES_MD,
+    project_dir: Path = PROJECT_DIR,
+    publish: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> MonthlySteps:
     """Wire the real functions. Builds closures only; nothing runs until ``run_monthly``."""
 
@@ -78,6 +134,9 @@ def default_steps(
         load=load_step,
         dbt_snapshot_all=snapshot_step,
         dbt_build=build_step,
+        post_build=(
+            publish_steps(paths, sources_md=sources_md, environ=environ) if publish else ()
+        ),
     )
 
 
