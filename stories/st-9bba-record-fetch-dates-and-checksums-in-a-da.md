@@ -8,7 +8,7 @@ depends_on: []
 touches: [AGENTS.md, docs/research/framework-findings.md, src/accu_tracker/config.py, src/accu_tracker/fetchlog.py, src/accu_tracker/ingest.py, src/accu_tracker/sources.py, tests/test_config.py, tests/test_fetchlog.py, tests/test_ingest.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-03
 ---
 ## Description
 

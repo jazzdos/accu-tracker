@@ -8,7 +8,7 @@ depends_on: [st-9b9f]
 touches: [AGENTS.md, README.md, docs/research/framework-findings.md, environment.yml, src/accu_tracker/cli.py, src/accu_tracker/upload.py, tests/test_upload.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-03
 ---
 ## Description
 
