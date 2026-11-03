@@ -1,11 +1,16 @@
-{# Register cells use 'n/a' and blanks for missing, d/mm/yyyy dates and thousands commas. #}
+{# Register cells use 'n/a' and blanks for missing, d/mm/yyyy dates and thousands commas.
+   Some register captures hold dates as Excel serial numbers: 5 digits, counted from 1899-12-30. #}
 
 {% macro clean_text(col) -%}
     nullif(nullif(trim({{ col }}), 'n/a'), '')
 {%- endmacro %}
 
 {% macro to_date(col) -%}
-    cast(try_strptime({{ clean_text(col) }}, ['%d/%m/%Y', '%-d/%-m/%Y']) as date)
+    coalesce(
+        cast(try_strptime({{ clean_text(col) }}, ['%d/%m/%Y', '%-d/%-m/%Y']) as date),
+        case when regexp_full_match({{ clean_text(col) }}, '[0-9]{5}')
+            then date '1899-12-30' + cast({{ clean_text(col) }} as integer) end
+    )
 {%- endmacro %}
 
 {% macro to_bigint(col) -%}

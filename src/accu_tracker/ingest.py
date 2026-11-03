@@ -36,7 +36,7 @@ from geoframe.data import sha256sum
 
 from accu_tracker.config import BOUNDARIES_FILENAME, REGISTER_FILENAME, Paths
 from accu_tracker.fetchlog import record_fetch
-from accu_tracker.schema import check_header, parse_header
+from accu_tracker.schema import check_complete, check_header, parse_header
 from accu_tracker.sources import SourceRow
 
 REGISTER_URL = "https://cer.gov.au/document/accu-scheme-project-register-0"
@@ -138,8 +138,9 @@ def validate_as_of(as_of: str) -> str:
 
 
 def validate_register_bytes(data: bytes) -> None:
-    """Raise unless ``data`` is a CSV with the expected register header (e.g. not an HTML page)."""
+    """Raise unless ``data`` is a complete CSV with a known register header."""
     check_header(parse_header(data))
+    check_complete(data)
 
 
 def validate_boundaries_bytes(data: bytes) -> None:

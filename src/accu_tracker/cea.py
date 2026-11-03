@@ -47,6 +47,7 @@ from accu_tracker.ingest import (
     store_project_snapshot,
 )
 from accu_tracker.s2_trend import FAMILIES, STATES
+from accu_tracker.schema import decode_register
 from accu_tracker.sources import SourceRow
 
 CEA_HOST = "cer.gov.au"
@@ -72,7 +73,7 @@ def latest_register_urls(paths: Paths) -> dict[str, str]:
         raise FileNotFoundError(
             "no raw register snapshot; run `accu-tracker ingest register` first"
         )
-    text = snapshots[-1][1].read_bytes().decode("utf-8-sig")
+    text = decode_register(snapshots[-1][1].read_bytes())
     reader = csv.DictReader(io.StringIO(text))
     for column in (PROJECT_ID_COLUMN, CEA_URL_COLUMN):
         if column not in (reader.fieldnames or []):

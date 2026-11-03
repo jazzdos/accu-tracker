@@ -28,6 +28,7 @@ from accu_tracker.cea import (
     CeaResult,
     curate_cea,
     ingest_cea,
+    latest_register_urls,
     read_cea,
     subset_project_ids,
 )
@@ -224,6 +225,17 @@ def seed_register(paths: Paths) -> None:
     urls["OTHER1"] = cea_url("OTHER1")
     urls["ERF4"] = "n/a"
     write_register(paths, "2026-10-20", urls)
+
+
+def test_latest_register_urls_reads_a_cp1252_snapshot(paths: Paths) -> None:
+    target = write_register(paths, "2026-10-20", {"ERF1": cea_url("ERF1")})
+    cells = ["ERF2-X" if name == "Project Name" else "" for name in REGISTER_COLUMNS]
+    line = ",".join(cells).encode().replace(b"ERF2-X", b"\x96") + b"\n"
+    with target.open("ab") as handle:
+        handle.write(line)
+    with pytest.raises(UnicodeDecodeError):
+        target.read_bytes().decode("utf-8")
+    assert latest_register_urls(paths) == {"ERF1": cea_url("ERF1")}
 
 
 def test_fetches_exactly_the_subset_urls(paths: Paths, tmp_path: Path) -> None:
