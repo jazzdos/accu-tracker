@@ -8,7 +8,7 @@ discovered_from: st-db11
 touches: [data/SOURCES.md, src/accu_tracker/boundaries.py, tests/test_boundaries.py, tests/test_sources_notes.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 ---
 
 ## Description

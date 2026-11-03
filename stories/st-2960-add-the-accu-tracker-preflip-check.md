@@ -8,7 +8,7 @@ depends_on: [st-9b9f, st-f195]
 touches: [AGENTS.md, data/SOURCES.md, site/README.md, src/accu_tracker/boundaries.py, src/accu_tracker/cli.py, src/accu_tracker/preflip.py, stories/st-236f-add-the-dea-sentinel-2-ard-row-to-data-s.md, stories/st-2960-add-the-accu-tracker-preflip-check.md, stories/st-5596-carry-a-stable-parcel-id-through-curated.md, stories/st-e821-retry-downloads-on-5xx-and-timeouts.md, tests/test_boundaries.py, tests/test_preflip.py, tests/test_sources_notes.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 parked_complexity: routine
 ---
 ## Description

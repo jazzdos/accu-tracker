@@ -8,7 +8,7 @@ depends_on: [st-5464, st-f195]
 touches: [.github/workflows/site.yml, README.md, tests/test_site_workflow.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 ---
 ## Description
 

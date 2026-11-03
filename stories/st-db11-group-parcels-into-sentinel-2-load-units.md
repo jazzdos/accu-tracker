@@ -8,7 +8,7 @@ depends_on: []
 touches: [src/accu_tracker/load_units.py, tests/test_load_units.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
 ---
 ## Description
 
