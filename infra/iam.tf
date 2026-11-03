@@ -1,5 +1,5 @@
 locals {
-  github_subject = "repo:jazzdos/accu-tracker:ref:refs/heads/main"
+  github_subject = "repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main"
 
   github_oidc_provider_arn = (
     var.create_oidc_provider
@@ -55,6 +55,8 @@ data "aws_iam_openid_connect_provider" "github" {
 
 # Deploy role for GitHub Actions. The trust is pinned to one repository and the main branch,
 # with a literal subject so no wildcard can widen it.
+# GitHub issues immutable subjects for this repository, so the owner and repository ids are part of
+# the subject: repo:<owner>@<owner id>/<repo>@<repo id>:ref:refs/heads/main.
 resource "aws_iam_role" "deploy" {
   name = "accu-tracker-deploy"
 

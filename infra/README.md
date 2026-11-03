@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Terraform for all AWS resources of accu-tracker lives here, in region ap-southeast-2. It holds the provider and backend pins, a state bucket bootstrap, the private site and data buckets, and one CloudFront distribution that asks for HTTP basic auth while the site is private. It also defines the uploader IAM user, the GitHub OIDC provider and deploy role, a monthly cost budget and the outputs the deploy needs. Agents never run `terraform plan` or `terraform apply`; the operator does.
+Terraform for all AWS resources of accu-tracker lives here, in region ap-southeast-2. It holds the provider and backend pins, a state bucket bootstrap, the private site and data buckets, and one CloudFront distribution that asks for HTTP basic auth while the site is private. It also defines the uploader IAM user, the GitHub OIDC provider and deploy role, a monthly cost budget and the outputs the deploy needs.
 
 ## Layout
 
@@ -45,13 +45,13 @@ The uploader is the IAM user `accu-tracker-uploader`. Its inline policy `publish
 
 GitHub allows one OIDC provider per AWS account (`token.actions.githubusercontent.com`). The swan-wetland-change module also creates one, so whichever configuration applies second sets `create_oidc_provider = false`, for example `export TF_VAR_create_oidc_provider=false`. The provider is then read with a data source instead of created. The default is `true`.
 
-The deploy role `accu-tracker-deploy` trusts the OIDC provider through `sts:AssumeRoleWithWebIdentity`. The trust condition is a `StringEquals` on `sub` equal to `repo:jazzdos/accu-tracker:ref:refs/heads/main` and on `aud` equal to `sts.amazonaws.com`, with no wildcard. Its inline policy `publish-site` allows `s3:PutObject` and `s3:DeleteObject` on the site bucket's objects, `s3:ListBucket` on the site bucket, and `cloudfront:CreateInvalidation` on the distribution. It has no access to the data bucket.
+The deploy role `accu-tracker-deploy` trusts the OIDC provider through `sts:AssumeRoleWithWebIdentity`. The trust condition is a `StringEquals` on `sub` equal to `repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main` and on `aud` equal to `sts.amazonaws.com`, with no wildcard. The subject carries the owner and repository ids because GitHub issues immutable subjects for this repository; a rename or transfer does not change them. Its inline policy `publish-site` allows `s3:PutObject` and `s3:DeleteObject` on the site bucket's objects, `s3:ListBucket` on the site bucket, and `cloudfront:CreateInvalidation` on the distribution. It has no access to the data bucket.
 
 The budget `accu-tracker-monthly-cost` is a cost budget of US$5 per month. It notifies `var.alert_email` when actual spend passes 100 percent of the limit and when forecasted spend passes 100 percent. `alert_email` has no default and must look like an address. Pass it with `export TF_VAR_alert_email=...` and never commit it.
 
 The outputs are `deploy_role_arn`, `site_bucket`, `distribution_id` and `distribution_domain`.
 
-## Bootstrap (operator only)
+## Bootstrap
 
 Run once with the `accu-tracker-tf` profile:
 
