@@ -10,7 +10,7 @@ import pytest
 from accu_tracker import cli
 from accu_tracker.config import REGISTER_FILENAME, Paths
 from accu_tracker.ingest import REGISTER_LICENCE, store_snapshot
-from accu_tracker.schema import REGISTER_COLUMNS
+from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS
 from accu_tracker.sources import read_rows
 from accu_tracker.wayback import (
     CAPTURE_URL,
@@ -36,6 +36,15 @@ def _register_bytes(*rows: str) -> bytes:
     for project_id in rows:
         writer.writerow([project_id if name == "Project ID" else "" for name in REGISTER_COLUMNS])
     return buffer.getvalue().encode()
+
+
+def _layout_bytes(layout: tuple[str, ...], *project_ids: str) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow(list(layout))
+    for project_id in project_ids:
+        writer.writerow([project_id if name == "Project ID" else "n/a" for name in layout])
+    return buffer.getvalue().encode("cp1252")
 
 
 def _url(timestamp: str) -> str:
@@ -202,7 +211,7 @@ def test_html_body_under_csv_mimetype_is_skipped(paths: Paths, sources: Path) ->
     assert not paths.fetch_manifest.exists()
 
 
-def test_old_header_capture_is_kept_outside_raw(paths: Paths, sources: Path) -> None:
+def test_unknown_header_capture_is_kept_outside_raw(paths: Paths, sources: Path) -> None:
     old = b"Project ID,Name\nERF1,Old layout\n"
     fake = Fake(_cdx(("20260301120000", "text/csv")), {_url("20260301120000"): old})
     result = _run(paths, sources, fake)
@@ -212,6 +221,33 @@ def test_old_header_capture_is_kept_outside_raw(paths: Paths, sources: Path) -> 
     assert (kept / REGISTER_FILENAME).read_bytes() == old
     assert json.loads((kept / SIDECAR).read_text())["timestamp"] == "20260301120000"
     assert str(kept) in result.skipped[0][1]
+    assert not paths.fetch_manifest.exists()
+
+
+def test_historical_cp1252_capture_is_stored_in_raw(paths: Paths, sources: Path) -> None:
+    data = _layout_bytes(REGISTER_LAYOUTS["2024-04"], "ERF1").replace(b"n/a", b"\x96", 1)
+    fake = Fake(_cdx(("20240412093000", "text/csv")), {_url("20240412093000"): data})
+    result = _run(paths, sources, fake)
+    assert len(result.created) == 1
+    folder = paths.raw / "register" / "2024-04-12"
+    assert (folder / REGISTER_FILENAME).read_bytes() == data
+    assert json.loads((folder / SIDECAR).read_text())["timestamp"] == "20240412093000"
+    assert not (paths.root / "interim" / "wayback").exists()
+    assert len(paths.fetch_manifest.read_text().splitlines()) == 1
+
+
+def test_truncated_capture_is_skipped_kept_and_reported(paths: Paths, sources: Path) -> None:
+    data = _layout_bytes(REGISTER_LAYOUTS["2024-10"], "ERF1", "ERF2")[:-20]
+    fake = Fake(_cdx(("20241109164249", "text/csv")), {_url("20241109164249"): data})
+    result = _run(paths, sources, fake)
+    kept = paths.root / "interim" / "wayback" / "20241109164249"
+    assert _folders(paths) == set()
+    assert paths.register_snapshots() == []
+    assert len(result.skipped) == 1
+    reason = result.skipped[0][1]
+    assert "truncated" in reason
+    assert str(kept) in reason
+    assert (kept / REGISTER_FILENAME).read_bytes() == data
     assert not paths.fetch_manifest.exists()
 
 

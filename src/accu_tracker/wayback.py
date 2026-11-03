@@ -1,12 +1,11 @@
 """Backfill register snapshots from Internet Archive (Wayback) captures.
 
-This module only stores bytes: it lists captures from a CDX response, fetches the raw
-``id_`` capture of each, and hands the bytes to ``store_snapshot``. It does not parse
-registers, and header differences between old and current registers are a later story
-(``validate_register_bytes`` rejects captures whose header is not the canonical one, and
-those are reported as skipped). A capture rejected for its header is kept under
-``interim/wayback/<timestamp>/`` (bytes plus ``wayback.json``), a folder ``load`` does not
-read, so the header-mapping story can learn the older layouts without a second download.
+This module lists captures from a CDX response, fetches the raw ``id_`` capture of each, and
+hands the bytes to ``store_snapshot`` unchanged. A capture whose header is a known layout
+(``schema.REGISTER_LAYOUTS``) and whose body is complete is stored under
+``raw/register/<as_of>/`` with its bytes untouched, including cp1252 ones. A capture with an
+unknown header or a truncated body is reported as skipped and kept under
+``interim/wayback/<timestamp>/`` (bytes plus ``wayback.json``), a folder ``load`` does not read.
 The network is reached only through the injected ``fetch`` callable, so tests run offline
 and the CLI decides when a real download is allowed.
 Raw snapshots stay append-only: a date already taken by different bytes is skipped.
@@ -106,10 +105,10 @@ def _provenance(capture: Capture) -> str:
 
 
 def keep_rejected(paths: Paths, capture: Capture, data: bytes) -> Path | None:
-    """Keep a CSV-like capture whose header was rejected, outside ``raw/`` and ``load``'s reach.
+    """Keep a CSV-like capture rejected for an unknown header or a truncated body.
 
-    Returns the folder, or None when the bytes are not a multi-column text header (an HTML
-    error page or binary), which carries no header evidence.
+    The copy goes outside ``raw/`` and ``load``'s reach. Returns the folder, or None when the
+    bytes are not a multi-column text header (an HTML error page or binary).
     """
     try:
         header = parse_header(data)

@@ -1,3 +1,5 @@
+import csv
+import io
 import shutil
 from dataclasses import fields
 from pathlib import Path
@@ -13,7 +15,7 @@ from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import VEGETATION_TREND_DDL, load_all
-from accu_tracker.schema import REGISTER_COLUMNS, check_header
+from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS, check_header
 from tests.fixture_root import build_fixture_root
 
 
@@ -200,6 +202,107 @@ def test_failed_load_keeps_the_previous_raw_tables(paths: Paths) -> None:
     finally:
         con.close()
     assert {name: row[0] for name, row in counts.items() if row} == good
+
+
+HISTORICAL_FIXTURE = Path(__file__).parent / "fixtures" / "register_historical_2024-04.csv"
+
+
+def _write_register(paths: Paths, as_of: str, data: bytes) -> Path:
+    folder = paths.raw / "register" / as_of
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "accu-scheme-project-register.csv"
+    target.write_bytes(data)
+    return target
+
+
+def _snapshot_rows(paths: Paths, as_of: str, columns: str = "*") -> list[tuple[object, ...]]:
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.execute(
+            f"select {columns} from raw.register_snapshots where as_of = date '{as_of}' "
+            "order by project_id"
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def test_historical_layout_loads_under_canonical_names(paths: Paths) -> None:
+    _write_register(paths, "2024-04-12", HISTORICAL_FIXTURE.read_bytes())
+    load_all(paths)
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        names = [row[0] for row in con.execute("describe raw.register_snapshots").fetchall()]
+    finally:
+        con.close()
+    assert names == [*REGISTER_COLUMNS.values(), "as_of", "source_file"]
+    rows = _snapshot_rows(
+        paths,
+        "2024-04-12",
+        "project_id, supplementary_information, proponent, agent, project_activities, "
+        "crediting_period_end, estimation_approach, kaccu_fy2024_25, source_file",
+    )
+    assert len(rows) == 2
+    by_id = {row[0]: row for row in rows}
+    assert by_id["EOP100754"] == (
+        "EOP100754",
+        "https://example.invalid/supplementary.zip",
+        "Fixture Proponent Pty Ltd",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "accu-scheme-project-register.csv",
+    )
+
+
+def test_unknown_column_fails_load_naming_it(
+    paths: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = HISTORICAL_FIXTURE.read_bytes().replace(b"Notes", b"Mystery column", 1)
+    _write_register(paths, "2024-04-12", data)
+    with pytest.raises(ValueError, match="Mystery column") as excinfo:
+        load_all(paths)
+    assert "2024-04-12" in str(excinfo.value)
+    assert main(["--data-root", str(paths.root), "load"]) == 1
+    assert "Mystery column" in capsys.readouterr().err
+
+
+def test_cp1252_snapshot_loads_and_stays_byte_identical(paths: Paths) -> None:
+    data = HISTORICAL_FIXTURE.read_bytes().replace(
+        b"Fixture description - plain", b"Fixture description \x96 dash"
+    )
+    with pytest.raises(UnicodeDecodeError):
+        data.decode("utf-8")
+    target = _write_register(paths, "2024-04-12", data)
+    load_all(paths)
+    rows = _snapshot_rows(paths, "2024-04-12", "project_id, project_description")
+    assert dict(rows)["EOP100754"] == "Fixture description \u2013 dash"
+    assert target.read_bytes() == data
+
+
+def test_every_known_layout_loads(paths: Paths) -> None:
+    as_ofs = {
+        "2024-04": "2024-04-01",
+        "2024-10": "2024-10-01",
+        "2025-07": "2025-07-01",
+        "2025-11": "2025-11-01",
+        "2026-09": "2026-09-01",
+    }
+    assert list(as_ofs) == list(REGISTER_LAYOUTS)
+    for layout, as_of in as_ofs.items():
+        header = REGISTER_LAYOUTS[layout]
+        cells = {"Project ID": "EOP100754", "Date Project Registered": "14/01/2014"}
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerow([cells.get(column, "n/a") for column in header])
+        _write_register(paths, as_of, buffer.getvalue().encode("utf-8"))
+    load_all(paths)
+    for layout, as_of in as_ofs.items():
+        expected = None if layout in ("2024-04", "2024-10") else "n/a"
+        rows = _snapshot_rows(paths, as_of, "project_id, agent")
+        assert rows == [("EOP100754", expected)], layout
 
 
 def test_vegetation_trend_ddl_matches_trend_row() -> None:

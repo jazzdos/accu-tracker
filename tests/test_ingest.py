@@ -20,8 +20,9 @@ from accu_tracker.ingest import (
     http_fetch,
     ingest_boundaries,
     ingest_register,
+    validate_register_bytes,
 )
-from accu_tracker.schema import REGISTER_COLUMNS
+from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS
 from accu_tracker.sources import SourceRow, read_rows, upsert
 
 
@@ -250,6 +251,37 @@ def test_truncated_register_is_refused(paths: Paths, tmp_path: Path) -> None:
             paths, sources_md=tmp_path / "SOURCES.md", from_file=local, as_of="2026-10-20"
         )
     assert paths.register_snapshots() == []
+
+
+def test_truncated_register_with_a_full_header_is_refused(paths: Paths, tmp_path: Path) -> None:
+    local = tmp_path / "register.csv"
+    local.write_bytes(REGISTER_BYTES + b"partial,row")
+    with pytest.raises(ValueError, match="truncated"):
+        ingest_register(
+            paths, sources_md=tmp_path / "SOURCES.md", from_file=local, as_of="2026-10-20"
+        )
+    assert paths.register_snapshots() == []
+
+
+@pytest.mark.parametrize("layout", list(REGISTER_LAYOUTS.values()), ids=list(REGISTER_LAYOUTS))
+def test_every_known_layout_with_a_complete_row_is_valid(layout: tuple[str, ...]) -> None:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(list(layout))
+    writer.writerow(["ERF1" if name == "Project ID" else "" for name in layout])
+    validate_register_bytes(buffer.getvalue().encode())
+
+
+def test_cp1252_register_is_stored_byte_identical(paths: Paths, tmp_path: Path) -> None:
+    data = _register_bytes("ERF1-X").replace(b"-X", b"\x96")
+    with pytest.raises(UnicodeDecodeError):
+        data.decode("utf-8")
+    local = tmp_path / "register.csv"
+    local.write_bytes(data)
+    snapshot = ingest_register(
+        paths, sources_md=tmp_path / "SOURCES.md", from_file=local, as_of="2026-10-20"
+    )
+    assert snapshot.path.read_bytes() == data
 
 
 @pytest.mark.parametrize(

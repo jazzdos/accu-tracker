@@ -1,8 +1,12 @@
 """Load raw snapshots into DuckDB schema ``raw`` for dbt to transform.
 
-The register is read all-varchar with its 73 headers renamed to snake case;
-typing happens in dbt staging so a format change in the CSV fails a dbt test,
-not a Python cast. Curated boundaries and CEA polygons are loaded without geometry (DuckDB
+The register is read all-varchar and every snapshot loads under the 73 canonical snake case
+column names plus ``as_of`` and ``source_file``; typing happens in dbt staging so a format change
+in the CSV fails a dbt test, not a Python cast. Each snapshot's header must be a known layout in
+``schema.REGISTER_LAYOUTS``: renamed columns load under their canonical names and columns absent
+from a layout load as null. A cp1252 file is decoded in Python to a temporary UTF-8 copy, because
+DuckDB's reader has no cp1252 without an extension and its latin-1 option corrupts 0x80 to 0x9f.
+Raw files are never changed. Curated boundaries and CEA polygons are loaded without geometry (DuckDB
 spatial is not loaded); ``raw.cea`` is empty until ``accu-tracker curate cea`` has run.
 Extension auto-install and auto-load are switched off so nothing reaches the network (metered
 connection).
@@ -11,12 +15,19 @@ connection).
 from __future__ import annotations
 
 import re
+import tempfile
 from pathlib import Path
 
 import duckdb
 
 from accu_tracker.config import Paths
-from accu_tracker.schema import REGISTER_COLUMNS, check_header
+from accu_tracker.schema import (
+    REGISTER_COLUMNS,
+    check_header,
+    decode_register,
+    parse_header,
+    source_columns,
+)
 
 VEGETATION_TREND_DDL = """
 create or replace table raw.vegetation_trend (
@@ -94,29 +105,39 @@ def _as_of_literal(as_of: str) -> str:
     return f"date '{as_of}'"
 
 
-def csv_header(con: duckdb.DuckDBPyConnection, csv_path: Path) -> list[str]:
-    relation = con.sql(
-        f"select * from read_csv({_literal(csv_path)}, header = true, all_varchar = true) limit 0"
+def _register_select(as_of: str, csv_path: Path, utf8_path: Path) -> str:
+    """SELECT giving one snapshot canonical columns; writes its UTF-8 copy to ``utf8_path``."""
+    data = csv_path.read_bytes()
+    try:
+        columns = parse_header(data)
+        check_header(columns)
+    except ValueError as error:
+        raise ValueError(f"{csv_path}: {error}") from error
+    utf8_path.write_bytes(decode_register(data).encode("utf-8"))
+    sources = source_columns(columns)
+    renames = ", ".join(
+        f'"{sources[header]}" as {column}' if header in sources else f"null::varchar as {column}"
+        for header, column in REGISTER_COLUMNS.items()
     )
-    return list(relation.columns)
+    return (
+        f"select {renames}, {_as_of_literal(as_of)} as as_of, "
+        f"'{csv_path.name}' as source_file "
+        f"from read_csv({_literal(utf8_path)}, header = true, all_varchar = true)"
+    )
 
 
 def load_register(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     snapshots = paths.register_snapshots()
     if not snapshots:
         raise FileNotFoundError(f"no register snapshots under {paths.register_dir}")
-    selects = []
-    for as_of, csv_path in snapshots:
-        check_header(csv_header(con, csv_path))
-        renames = ", ".join(
-            f'"{source}" as {target}' for source, target in REGISTER_COLUMNS.items()
+    with tempfile.TemporaryDirectory(prefix="accu-register-") as tmp:
+        selects = [
+            _register_select(as_of, csv_path, Path(tmp) / f"{as_of}.csv")
+            for as_of, csv_path in snapshots
+        ]
+        con.execute(
+            "create or replace table raw.register_snapshots as " + " union all ".join(selects)
         )
-        selects.append(
-            f"select {renames}, {_as_of_literal(as_of)} as as_of, "
-            f"'{csv_path.name}' as source_file "
-            f"from read_csv({_literal(csv_path)}, header = true, all_varchar = true)"
-        )
-    con.execute("create or replace table raw.register_snapshots as " + " union all ".join(selects))
     return _count(con, "raw.register_snapshots")
 
 
