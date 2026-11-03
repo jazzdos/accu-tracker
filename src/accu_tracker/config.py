@@ -60,6 +60,10 @@ class Paths:
         return self.raw / "boundaries"
 
     @property
+    def cea_dir(self) -> Path:
+        return self.raw / "cea"
+
+    @property
     def boundaries_curated(self) -> Path:
         return self.curated / "boundaries"
 
@@ -96,6 +100,10 @@ class Paths:
 
     def boundary_snapshots(self) -> list[tuple[str, Path]]:
         return _snapshots(self.boundaries_dir, BOUNDARIES_FILENAME)
+
+    def cea_snapshots(self, project_id: str) -> list[tuple[str, Path]]:
+        """``(as_of, zip path)`` pairs for one project, oldest first; absent folder gives ``[]``."""
+        return _snapshots(self.cea_dir, f"{project_id}.zip")
 
 
 def _snapshots(folder: Path, filename: str) -> list[tuple[str, Path]]:

@@ -9,7 +9,7 @@ depends_on: [st-9b9f, st-2968]
 touches: [.gitignore, docs/research/framework-findings.md, site/README.md, site/app.js, site/config.js, site/dashboard.js, site/index.html, site/style.css, tests/test_site.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 ---
 ## Description
 

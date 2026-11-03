@@ -8,7 +8,7 @@ depends_on: []
 touches: [src/accu_tracker/ingest.py, tests/test_ingest.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 parked_complexity: routine
 ---
 ## Description

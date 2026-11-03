@@ -112,7 +112,7 @@ run "access" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:jazzdos/accu-tracker:ref:refs/heads/main"
+    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main"
     error_message = "the deploy role must trust only the main branch of jazzdos/accu-tracker, with no wildcard"
   }
 
