@@ -2,8 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from accu_tracker import export
 from accu_tracker.sources import HEADER, SEPARATOR, SourceRow, read_rows, upsert
 
+REPO_SOURCES = Path(__file__).resolve().parents[1] / "data" / "SOURCES.md"
 TEMPLATE = f"# Data sources\n\nOne row per dataset.\n\n{HEADER}\n{SEPARATOR}\n"
 
 
@@ -118,3 +120,21 @@ def test_header_without_separator_raises(tmp_path: Path) -> None:
 def test_from_line_rejects_a_bad_cell_count() -> None:
     with pytest.raises(ValueError, match="expected 8 cells, got 2"):
         SourceRow.from_line("| a | b |")
+
+
+def test_repo_sources_has_the_dea_sentinel2_row() -> None:
+    rows = [r for r in read_rows(REPO_SOURCES) if r.source == export.DEA_S2_SOURCE]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.redistribute_public == "true"
+    assert row.url.startswith("https://")
+    assert row.fetch_date == "2026-11-03"
+    assert row.checksum.startswith("n/a")
+    assert "3577" in row.crs
+    assert "Creative Commons Attribution 4.0" in row.licence
+    assert "Commonwealth of Australia (Geoscience Australia)" in row.notes
+    assert "2B (ga_s2bm_ard_3) and 2C (ga_s2cm_ard_3) product pages were not fetched" in row.notes
+
+
+def test_repo_sources_lets_the_trend_table_export() -> None:
+    export.check_redistributable(REPO_SOURCES, {"trend": export.TABLE_SOURCES["trend"]})
