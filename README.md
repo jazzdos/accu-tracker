@@ -42,7 +42,9 @@ downloads and a second join. The cost is that vegetation statistics are diluted 
 uncredited land inside a project area (roads, remnant vegetation, land excluded from the
 method), so a flat NDVI trend over a project area does not mean the credited plantings failed.
 `missing_boundaries` lists the mapped projects that have no polygon at all. CEA ingestion is a
-stage-2 candidate.
+stage-2 candidate. `accu-tracker ingest cea --yes` already fetches the CEA zips of the WA
+plantings subset as raw snapshots only (`raw/cea/<as_of>/<project_id>.zip`); nothing reads
+them yet. Their licence is unconfirmed, so `redistribute_public` is false.
 
 ## Quick start
 
@@ -58,6 +60,7 @@ accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt build
+accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
 accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
