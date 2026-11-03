@@ -6,4 +6,4 @@ Twenty WA environmental-planting and plantation projects from the CER ACCU Schem
 
 Regenerate with `make_fixture.py` (module docstring); the pipeline tests read these files only.
 
-`cea/EOP100754_CEA.zip` is synthetic: two invented squares of about 4 ha, one inside and one outside the EOP100754 fixture project area, with the container, layer name, CRS and field schema copied from the spike note `docs/research/2026-10-30-cea-zip-format.md`. `cea/build_cea_fixture.py` builds it byte-reproducibly, and no real CEA data is committed.
+`cea/EOP100754_CEA.zip` is synthetic: two invented squares of about 4 ha, one inside and one outside the EOP100754 fixture project area, with the container, layer name, CRS and field schema copied from the spike note `docs/research/2026-10-30-cea-zip-format.md`. `cea/build_cea_fixture.py` builds it byte-reproducibly, and no real CEA data is committed. The zip feeds the CEA curate and load tests by being copied into a temporary data root under `raw/cea/<as_of>/`.

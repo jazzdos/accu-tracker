@@ -87,6 +87,10 @@ class Paths:
     def vegetation_trend(self) -> Path:
         return self.curated / "vegetation_trend.parquet"
 
+    @property
+    def cea_parquet(self) -> Path:
+        return self.curated / "cea.parquet"
+
     def boundaries_parquet(self, as_of: str) -> Path:
         return self.boundaries_curated / f"{as_of}.parquet"
 
@@ -104,6 +108,12 @@ class Paths:
     def cea_snapshots(self, project_id: str) -> list[tuple[str, Path]]:
         """``(as_of, zip path)`` pairs for one project, oldest first; absent folder gives ``[]``."""
         return _snapshots(self.cea_dir, f"{project_id}.zip")
+
+    def cea_project_ids(self) -> list[str]:
+        """Sorted ids of projects with a raw CEA zip in any snapshot folder."""
+        if not self.cea_dir.is_dir():
+            return []
+        return sorted({zip_path.stem for zip_path in self.cea_dir.glob("*/*.zip")})
 
 
 def _snapshots(folder: Path, filename: str) -> list[tuple[str, Path]]:

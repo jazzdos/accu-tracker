@@ -8,7 +8,9 @@ zip per project and stores it as an append-only raw snapshot at
 ``raw/cea/<as_of>/<project_id>.zip`` (``as_of`` is the response Last-Modified date).
 Each fetch is logged in the data-root manifest and the first fetch adds one
 ``data/SOURCES.md`` row. Zips are stored as raw bytes only; reading their
-contents is a later step. Nothing here reaches the network unless the caller
+contents is read by ``curate_cea``, which writes one GeoParquet of every project's latest
+CEA polygons (EPSG:7844, with an EPSG:3577 area in hectares) to ``curated/cea.parquet``.
+Nothing here reaches the network unless the caller
 passes a ``fetch`` callable (the CLI does so only after ``--yes``).
 """
 
@@ -25,7 +27,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import geopandas as gpd
+import pandas as pd
+import pyogrio
+import shapely
+from geoframe.crs import expect_epsg
+from pyproj import CRS
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 
+from accu_tracker.boundaries import AREA_EPSG, STORAGE_EPSG, area_ha_3577, repair_geometries
 from accu_tracker.config import Paths
 from accu_tracker.fetchlog import record_fetch
 from accu_tracker.ingest import (
@@ -199,3 +210,112 @@ def ingest_cea(
         if progress is not None:
             progress(snapshot)
     return CeaResult(snapshots, without_url)
+
+
+CEA_PROJECT_FIELD = "PROJ_ID"
+"""The only attribute in a CEA zip; it carries no per-feature identifier."""
+
+
+def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
+    """Read one CEA zip as MultiPolygons in EPSG:7844 with ``project_id``; fail on drift.
+
+    The ``.prj`` is ``GCS_GDA2020`` without an EPSG authority, so the CRS is accepted by
+    content and then declared as EPSG:7844. Any other CRS is an error: no transform is
+    attempted, because pyproj could fetch grids over the network.
+    """
+    layers = pyogrio.list_layers(f"zip://{zip_path}")
+    if len(layers) != 1:
+        raise ValueError(f"{zip_path.name}: expected exactly one layer, found {len(layers)}")
+    gdf = pyogrio.read_dataframe(f"zip://{zip_path}", layer=str(layers[0][0]))
+    columns = {column for column in gdf.columns if column != "geometry"}
+    if columns != {CEA_PROJECT_FIELD}:
+        missing = sorted({CEA_PROJECT_FIELD} - columns)
+        extra = sorted(columns - {CEA_PROJECT_FIELD})
+        raise ValueError(f"{zip_path.name}: CEA schema drifted: missing {missing}, extra {extra}")
+    if gdf.crs is None:
+        raise ValueError(f"{zip_path.name}: no CRS (.prj missing or unreadable)")
+    if not gdf.crs.equals(CRS.from_epsg(STORAGE_EPSG), ignore_axis_order=True):
+        raise ValueError(
+            f"{zip_path.name}: CRS {gdf.crs.name!r} differs from the spike note (EPSG:7844 by "
+            "content); no transform is defined"
+        )
+    source_crs = gdf.crs.name
+    gdf = gdf.set_crs(STORAGE_EPSG, allow_override=True)
+    expect_epsg(gdf.crs, STORAGE_EPSG)
+    gdf.attrs["source_crs"] = source_crs
+    found = gdf[CEA_PROJECT_FIELD].astype("string").str.strip()
+    if not (found == project_id).all():
+        raise ValueError(
+            f"{zip_path.name}: PROJ_ID {sorted(set(found.dropna()))} does not match {project_id}"
+        )
+    gdf = gdf.drop(columns=CEA_PROJECT_FIELD)
+    gdf.insert(0, "project_id", project_id)
+    if gdf.geometry.isna().any() or gdf.geometry.is_empty.any():
+        raise ValueError(f"{zip_path.name}: null or empty geometry")
+    gdf["geometry"] = gdf.geometry.map(_as_multipolygon)
+    return gdf
+
+
+def _as_multipolygon(geometry: BaseGeometry) -> MultiPolygon:
+    if isinstance(geometry, Polygon):
+        return MultiPolygon([geometry])
+    if isinstance(geometry, MultiPolygon):
+        return geometry
+    raise ValueError(f"CEA geometry is {geometry.geom_type}, expected Polygon or MultiPolygon")
+
+
+def _polygonal(geometry: BaseGeometry) -> MultiPolygon:
+    """Keep only the polygonal parts of a repaired geometry; fail when none remain."""
+    parts = [
+        part
+        for part in shapely.get_parts(geometry)
+        if isinstance(part, Polygon) and not part.is_empty
+    ]
+    if not parts:
+        raise ValueError(f"no polygonal part remains after repair ({geometry.geom_type})")
+    return MultiPolygon(parts)
+
+
+@dataclass(frozen=True)
+class CeaCurated:
+    frame: gpd.GeoDataFrame
+    repaired: int
+    projects: int
+    path: Path
+
+    def summary(self) -> str:
+        return (
+            f"cea: {len(self.frame)} polygons from {self.projects} projects, "
+            f"{self.repaired} repaired -> {self.path}"
+        )
+
+
+def curate_cea(paths: Paths, out_path: Path | None = None) -> CeaCurated:
+    """Curate the latest CEA zip of every project into ``curated/cea.parquet``."""
+    project_ids = paths.cea_project_ids()
+    if not project_ids:
+        raise FileNotFoundError("no raw CEA snapshots; run `accu-tracker ingest cea` first")
+    frames: list[gpd.GeoDataFrame] = []
+    for project_id in project_ids:
+        as_of, zip_path = paths.cea_snapshots(project_id)[-1]
+        gdf = read_cea(zip_path, project_id)
+        source_crs = str(gdf.attrs["source_crs"])
+        gdf = repair_geometries(gdf)
+        gdf["geometry"] = gdf.geometry.map(_polygonal)
+        gdf.insert(1, "feature_index", range(len(gdf)))
+        gdf["area_ha_3577"] = area_ha_3577(gdf)
+        gdf["as_of"] = as_of
+        gdf["source_crs"] = source_crs
+        gdf["source_file"] = f"{as_of}/{project_id}.zip"
+        frames.append(gdf)
+    out = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=f"EPSG:{STORAGE_EPSG}")
+    out["storage_crs"] = f"EPSG:{STORAGE_EPSG}"
+    out["area_crs"] = f"EPSG:{AREA_EPSG}"
+    out["area_units"] = "ha"
+    out = out.sort_values(["project_id", "feature_index"], ignore_index=True)
+    expect_epsg(out.crs, STORAGE_EPSG)
+    target = out_path or paths.cea_parquet
+    target.parent.mkdir(parents=True, exist_ok=True)
+    out.to_parquet(target, index=False)
+    repaired = int(out["geometry_repaired"].sum())
+    return CeaCurated(frame=out, repaired=repaired, projects=len(project_ids), path=target)

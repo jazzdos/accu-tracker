@@ -2,8 +2,10 @@
 
 The register is read all-varchar with its 73 headers renamed to snake case;
 typing happens in dbt staging so a format change in the CSV fails a dbt test,
-not a Python cast. Extension auto-install and auto-load are switched off so
-nothing reaches the network (metered connection).
+not a Python cast. Curated boundaries and CEA polygons are loaded without geometry (DuckDB
+spatial is not loaded); ``raw.cea`` is empty until ``accu-tracker curate cea`` has run.
+Extension auto-install and auto-load are switched off so nothing reaches the network (metered
+connection).
 """
 
 from __future__ import annotations
@@ -31,6 +33,20 @@ create or replace table raw.vegetation_trend (
     window_start date,
     window_end date,
     run_at timestamp
+)
+"""
+CEA_DDL = """
+create or replace table raw.cea (
+    project_id varchar,
+    feature_index integer,
+    area_ha_3577 double,
+    as_of date,
+    geometry_repaired boolean,
+    source_crs varchar,
+    storage_crs varchar,
+    area_crs varchar,
+    area_units varchar,
+    source_file varchar
 )
 """
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -93,6 +109,17 @@ def load_boundaries(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     return _count(con, "raw.boundaries")
 
 
+def load_cea(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(CEA_DDL)
+    if paths.cea_parquet.is_file():
+        con.execute(
+            "insert into raw.cea by name "
+            "select * exclude (geometry, as_of), as_of::date as as_of "
+            f"from read_parquet({_literal(paths.cea_parquet)})"
+        )
+    return _count(con, "raw.cea")
+
+
 def load_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     con.execute(VEGETATION_TREND_DDL)
     if paths.vegetation_trend.is_file():
@@ -121,6 +148,7 @@ def load_all(paths: Paths) -> dict[str, int]:
             counts = {
                 "register_snapshots": load_register(con, paths),
                 "boundaries": load_boundaries(con, paths),
+                "cea": load_cea(con, paths),
                 "vegetation_trend": load_vegetation_trend(con, paths),
             }
         except BaseException:
