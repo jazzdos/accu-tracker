@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,8 @@ import shapely
 from shapely.affinity import translate
 from shapely.geometry import GeometryCollection, LineString, Polygon, shape
 
-from accu_tracker import sources
+from accu_tracker import preflip, sources
+from accu_tracker.cea import CEA_SOURCE, curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.export import (
@@ -24,6 +27,8 @@ from accu_tracker.export import (
     DEA_S2_SOURCE,
     NO_TRANSFORMATION,
     REGISTER_SOURCE,
+    SIMPLIFY_TOLERANCE,
+    _cea_collection,
     _project_area_collection,
     run_export,
 )
@@ -42,6 +47,7 @@ LOGICAL_NAMES = {
 
 WA_PROJECTS = {"EOP100754", "ERF101309", "ERF101339", "ERF101365", "ERF101373"}
 TRANSFORM_PLACEHOLDER = "unavailable until proj_trans is called"
+CEA_FIXTURE = Path(__file__).parent / "fixtures" / "cea" / "EOP100754_CEA.zip"
 
 
 def write_sources(
@@ -50,11 +56,13 @@ def write_sources(
     register: str | None = "true",
     areas: str | None = "true",
     dea: str | None = "true",
+    cea: str | None = None,
 ) -> Path:
     for name, value in (
         (REGISTER_SOURCE, register),
         (AREAS_SOURCE, areas),
         (DEA_S2_SOURCE, dea),
+        (CEA_SOURCE, cea),
     ):
         if value is None:
             continue
@@ -477,3 +485,149 @@ def test_project_area_collection_drops_sliver_emptied_by_rounding(
     assert collection["features"] == []
     assert "S dropped" in caplog.text
     assert transformation != TRANSFORM_PLACEHOLDER
+
+
+def seed_cea(paths: Paths) -> None:
+    raw = paths.root / "raw" / "cea" / "2026-11-01" / "EOP100754.zip"
+    raw.parent.mkdir(parents=True)
+    shutil.copy(CEA_FIXTURE, raw)
+    curate_cea(paths)
+
+
+def load_cea(paths: Paths) -> dict[str, Any]:
+    entry = manifest_of(paths)["files"]["cea.geojson"]
+    loaded: dict[str, Any] = json.loads((paths.export_dir / entry["file"]).read_text("utf-8"))
+    return loaded
+
+
+def test_cea_written_and_listed_when_redistributable(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    files = manifest_of(paths)["files"]
+    assert set(files) == LOGICAL_NAMES | {"cea.geojson"}
+    entry = files["cea.geojson"]
+    assert re.fullmatch(r"cea-[0-9a-f]{8}\.geojson", entry["file"])
+    target = paths.export_dir / entry["file"]
+    assert entry["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert entry["rows"] == len(load_cea(paths)["features"]) == 2
+    assert entry["source_crs"] == "EPSG:7844"
+    assert entry["target_crs"] == "EPSG:4326"
+    assert isinstance(entry["transformation"], str) and entry["transformation"]
+    assert entry["transformation"] != TRANSFORM_PLACEHOLDER
+    assert entry["transformation"] != NO_TRANSFORMATION
+    assert entry["simplify_tolerance"] > 0
+    assert entry["simplify_unit"] == "degree"
+    assert entry["simplify_crs"] == "EPSG:7844"
+    assert entry["cea_as_of"] == "2026-11-01"
+
+
+@pytest.mark.parametrize("cea", ["false", None])
+def test_cea_skipped_when_not_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str], cea: str | None
+) -> None:
+    seed_cea(paths)
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", cea=cea)) == 0
+    out = capsys.readouterr().out
+    assert not list(paths.export_dir.glob("cea-*.geojson"))
+    assert set(manifest_of(paths)["files"]) == LOGICAL_NAMES
+    assert "cea.geojson skipped" in out
+    assert ("redistribute_public 'false'" if cea else "no row") in out
+
+
+def test_cea_coordinates_in_western_australia(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    points = [
+        pair
+        for f in load_cea(paths)["features"]
+        for pair in coordinates(f["geometry"]["coordinates"])
+    ]
+    assert points
+    assert all(112 < lon < 130 and -36 < lat < -13 for lon, lat in points)
+
+
+def test_cea_features_carry_project_id(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    collection = load_cea(paths)
+    assert collection["features"]
+    assert "crs" not in collection
+    for feature in collection["features"]:
+        assert feature["properties"] == {"project_id": "EOP100754"}
+        assert feature["geometry"]["type"] in ("Polygon", "MultiPolygon")
+        assert shape(feature["geometry"]).is_valid
+        assert "crs" not in feature
+
+
+def test_cea_excludes_non_wa_projects(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        con.execute(
+            "update staging.stg_project_state set state = 'Victoria' where project_id = 'EOP100754'"
+        )
+    finally:
+        con.close()
+    moved = Paths(root=tmp_path, duckdb_override=copy)
+    assert cli(moved, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    assert load_cea(moved)["features"] == []
+
+
+def test_cea_true_but_curated_table_missing(paths: Paths, tmp_path: Path) -> None:
+    sources_md = write_sources(tmp_path / "SOURCES.md", cea="true")
+    with pytest.raises(FileNotFoundError, match="curate cea"):
+        run_export(paths, sources_md)
+    assert not paths.export_dir.exists()
+
+
+def test_cea_rerun_keeps_name(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    sources_md = write_sources(tmp_path / "SOURCES.md", cea="true")
+    first = run_export(paths, sources_md)["files"]["cea.geojson"]
+    second = run_export(paths, sources_md)["files"]["cea.geojson"]
+    assert first["file"] == second["file"]
+    assert first["sha256"] == second["sha256"]
+
+
+def test_cea_collection_rejects_wrong_crs(tmp_path: Path) -> None:
+    square = Polygon([(120, -30), (120.1, -30), (120.1, -29.9), (120, -29.9)])
+    gdf = geopandas.GeoDataFrame(
+        {"project_id": ["A"], "feature_index": [0], "as_of": ["2026-11-01"]},
+        geometry=[square],
+        crs="EPSG:4326",
+    )
+    parquet = tmp_path / "cea.parquet"
+    gdf.to_parquet(parquet)
+    with pytest.raises(ValueError):
+        _cea_collection(parquet, {"A"})
+
+
+def test_cea_collection_simplifies_in_source_degrees(tmp_path: Path) -> None:
+    ring = [(120 + i * 0.01, -30 + (0.00001 if i % 2 else 0)) for i in range(11)]
+    shape_ = Polygon([*ring, (120.1, -29.9), (120, -29.9)])
+    gdf = geopandas.GeoDataFrame(
+        {"project_id": ["A"], "feature_index": [0], "as_of": ["2026-11-01"]},
+        geometry=[shape_],
+        crs="EPSG:7844",
+    )
+    parquet = tmp_path / "cea.parquet"
+    gdf.to_parquet(parquet)
+    collection, _, as_of = _cea_collection(parquet, ["A"])
+    assert as_of == "2026-11-01"
+    assert SIMPLIFY_TOLERANCE > 0.00001
+    assert shapely.get_num_coordinates(shape(collection["features"][0]["geometry"])) < len(
+        shape_.exterior.coords
+    )
+
+
+def test_preflip_checks_cea_entry(paths: Paths, tmp_path: Path) -> None:
+    seed_cea(paths)
+    sources_md = write_sources(tmp_path / "SOURCES.md", cea="true")
+    run_export(paths, sources_md)
+    assert preflip.check_sources(paths.export_dir, sources_md) == []
+    row = next(r for r in sources.read_rows(sources_md) if r.source == CEA_SOURCE)
+    sources.upsert(sources_md, replace(row, redistribute_public="false"))
+    failures = preflip.check_sources(paths.export_dir, sources_md)
+    assert failures
+    assert "cea-" in "\n".join(f.render() for f in failures)

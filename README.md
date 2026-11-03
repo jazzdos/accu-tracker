@@ -63,7 +63,7 @@ accu-tracker dbt snapshot-all
 accu-tracker dbt build
 accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
-accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
