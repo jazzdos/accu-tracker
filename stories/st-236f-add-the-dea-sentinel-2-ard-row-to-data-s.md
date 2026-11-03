@@ -8,7 +8,7 @@ discovered_from: st-9b9f
 touches: [data/SOURCES.md, tests/test_sources.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-02
+updated: 2026-11-03
 parked_complexity: routine
 ---
 
@@ -31,9 +31,19 @@ data/SOURCES.md has no row for DEA Sentinel-2 ARD (the geoframe.dea SENTINEL2_CO
 
 ## Implementation Plan
 
+Verified in /Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-236f: data/SOURCES.md has 3 rows (register, project areas, CEA spike) and no DEA row. `export.DEA_S2_SOURCE = "DEA Sentinel-2 ARD (Geoscience Australia)"` and `TABLE_SOURCES["trend"] = (AREAS_SOURCE, DEA_S2_SOURCE)` exist in src/accu_tracker/export.py; `check_redistributable(sources_md, tables)` raises ExportRefused for a missing row or non-true redistribute_public. s2_trend.py uses `dea.SENTINEL2_COLLECTIONS` on the EPSG:3577 10 m grid. Existing tests (tests/test_sources_notes.py, tests/test_cea.py) already read the repo's data/SOURCES.md by path via `Path(__file__).resolve().parents[1] / "data" / "SOURCES.md"`. No prerequisite is missing; the story is implementable as specified.
+
+1. RED: edit tests/test_sources.py. Add imports `from accu_tracker import export` and a module constant `REPO_SOURCES = Path(__file__).resolve().parents[1] / "data" / "SOURCES.md"`. Add two tests:
+   - `test_repo_sources_has_the_dea_sentinel2_row`: asserts `export.DEA_S2_SOURCE in [r.source for r in read_rows(REPO_SOURCES)]`; also assert the row's redistribute_public is "true", url starts with https://, fetch_date matches 2026-11-03, checksum starts with "n/a", crs mentions 3577, and licence contains "Creative Commons Attribution 4.0". Proves the AC row exists with each required column.
+   - `test_repo_sources_lets_the_trend_table_export`: calls `export.check_redistributable(REPO_SOURCES, {"trend": export.TABLE_SOURCES["trend"]})` and expects no exception. Proves the trend table is not refused with the repo manifest.
+   Run `uv run pytest tests/test_sources.py -q` (or the repo's runner) and confirm both fail (ExportRefused / missing row).
+2. GREEN: append one row to the table in data/SOURCES.md, directly after the CEA spike row and before the blank line and "Fixture note" paragraph. No `|` characters inside cells. Cells: Source `DEA Sentinel-2 ARD (Geoscience Australia)`; URL `https://explorer.dea.ga.gov.au/stac`; Licence `Creative Commons Attribution 4.0 International Licence`; Fetch date `2026-11-03`; Checksum `n/a (streamed COG reads via STAC; no single downloaded file to hash)`; CRS `EPSG:3577 grid at 10 m (items in UTM zones, loaded onto EPSG:3577)`; redistribute_public `true`; Notes: collections ga_s2am_ard_3, ga_s2bm_ard_3, ga_s2cm_ard_3 (geoframe.dea SENTINEL2_COLLECTIONS, loaded by src/accu_tracker/s2_trend.py, feeds marts.fct_vegetation_trend); licence and attribution quoted from the DEA product pages https://knowledge.dea.ga.gov.au/data/product/dea-surface-reflectance-nbart-sentinel-2a-msi/ and https://knowledge.dea.ga.gov.au/data/product/dea-surface-reflectance-sentinel-2a-msi/ (fetched 2026-11-03), licence as published: 'Creative Commons Attribution 4.0 International Licence'; attribution as published under 'License and copyright': '© Commonwealth of Australia (Geoscience Australia).'; fetch date is the date the terms were read, the imagery itself is streamed by the stage-1 run and not downloaded. Do not invent any other terms.
+3. Re-run `uv run pytest tests/test_sources.py tests/test_sources_notes.py tests/test_export.py tests/test_preflip.py -q`, then the full suite and the repo's lint/type gates (ruff, mypy or whatever AGENTS.md lists) and confirm they pass. Commit.
+
 ## Implementation Notes
 
 - 2026-11-02T15:45:42.178Z: Jarrod (2026-11-02), answering the park question: 'Just run what you can in this session.' The implementer may make one small read of DEA's published terms pages for Sentinel-2 ARD (plain HTML, no data files) to quote the licence and attribution, if the host is reachable from this cloud session; if it is blocked, park again with the exact error.
+- 2026-11-03T03:35:25.680Z: 2026-11-03 terms read from lux, where the DEA hosts answer (the cloud session got 403), under Jarrod's allowance of one small read of plain HTML. Product pages: https://knowledge.dea.ga.gov.au/data/product/dea-surface-reflectance-nbart-sentinel-2a-msi/ and https://knowledge.dea.ga.gov.au/data/product/dea-surface-reflectance-sentinel-2a-msi/ (fetched 2026-11-03). Licence as published: 'Creative Commons Attribution 4.0 International Licence'. Attribution as published under 'License and copyright': '© Commonwealth of Australia (Geoscience Australia).' No further network read is needed; use these strings.
 
 ## Questions
 
