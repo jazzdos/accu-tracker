@@ -14,6 +14,15 @@ curated boundaries (EPSG:7844). Geometries are simplified in EPSG:7844 degrees, 
 once to EPSG:4326 for web maps (RFC 7946 has no ``crs`` member); the manifest entry records both
 CRS codes, the transformation actually used, the simplification tolerance with its unit and CRS,
 and the boundary snapshot date.
+
+``cea-<sha8>.geojson`` holds one feature per curated Carbon Estimation Area polygon of the
+current WA projects, read from ``curated/cea.parquet`` (EPSG:7844) and simplified and
+transformed exactly as the project areas; its manifest entry carries the same CRS,
+transformation and simplification fields plus ``cea_as_of``, the latest CEA snapshot date.
+It is written only when the CEA source row in ``data/SOURCES.md`` has ``redistribute_public``
+true. Otherwise the file is skipped with a reason printed to stdout and no manifest entry is
+added; the rest of the export proceeds. Feature properties are ``project_id`` only, because the
+source has no CEA identifier.
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ import json
 import logging
 import math
 import os
+from collections.abc import Collection
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +47,7 @@ from geoframe.crs import expect_epsg
 from shapely.geometry import mapping
 
 from accu_tracker import sources
+from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.config import Paths
 
 log = logging.getLogger(__name__)
@@ -52,6 +63,11 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "summary": (REGISTER_SOURCE,),
     "trend": (AREAS_SOURCE, DEA_S2_SOURCE),
     "project-areas": (AREAS_SOURCE, REGISTER_SOURCE),
+    "cea": (CEA_SOURCE,),
+}
+# CEA is optional: a false or missing row skips cea.geojson instead of refusing the export.
+REQUIRED_TABLE_SOURCES: dict[str, tuple[str, ...]] = {
+    k: v for k, v in TABLE_SOURCES.items() if k != "cea"
 }
 
 FORMAT_VERSION = 1
@@ -97,7 +113,7 @@ class ExportRefused(ValueError):
 
 
 def check_redistributable(
-    sources_md: Path, tables: dict[str, tuple[str, ...]] = TABLE_SOURCES
+    sources_md: Path, tables: dict[str, tuple[str, ...]] = REQUIRED_TABLE_SOURCES
 ) -> None:
     """Raise ``ExportRefused`` naming every table with a source that is missing or not true."""
     by_source = {row.source: row for row in sources.read_rows(sources_md)}
@@ -114,6 +130,15 @@ def check_redistributable(
                 )
     if lines:
         raise ExportRefused("\n".join(lines))
+
+
+def cea_skip_reason(sources_md: Path) -> str | None:
+    """Why ``cea.geojson`` must not be written, or None when its source is redistributable."""
+    try:
+        check_redistributable(sources_md, {"cea": TABLE_SOURCES["cea"]})
+    except ExportRefused as exc:
+        return f"cea.geojson skipped: {exc}"
+    return None
 
 
 def _jsonable(value: Any) -> Any:
@@ -234,6 +259,32 @@ def _project_area_collection(
     # Simplify while still in the source CRS, where the tolerance is in degrees.
     simplified = dissolved.geometry.simplify(SIMPLIFY_TOLERANCE, preserve_topology=True)
 
+    items: list[tuple[dict[str, Any], Any]] = []
+    for attrs in attributes:
+        project_id = attrs["project_id"]
+        if project_id not in simplified.index:
+            log.warning("project %s dropped from project areas: no curated boundary", project_id)
+            continue
+        properties = {
+            "project_id": project_id,
+            "name": attrs["name"],
+            "method_family": attrs["method_family"],
+            "changed": bool(attrs["changed"]),
+        }
+        items.append((properties, simplified.loc[project_id]))
+    features, description = _web_features(items, "project areas")
+    return {"type": "FeatureCollection", "features": features}, description
+
+
+def _web_features(
+    items: list[tuple[dict[str, Any], Any]], layer: str
+) -> tuple[list[dict[str, Any]], str]:
+    """GeoJSON features in EPSG:4326 from (properties, simplified EPSG:7844 geometry) pairs.
+
+    Returns the features and the description of the transformation pyproj actually used, or
+    ``NO_TRANSFORMATION`` when no feature was transformed. Only polygonal parts are kept; an
+    item whose geometry has none is dropped with a logged reason naming ``layer``.
+    """
     expect_epsg(pyproj.CRS.from_epsg(TARGET_EPSG), TARGET_EPSG)
     transformer = pyproj.Transformer.from_crs(SOURCE_EPSG, TARGET_EPSG, always_xy=True)
 
@@ -243,43 +294,59 @@ def _project_area_collection(
 
     features: list[dict[str, Any]] = []
     transformed = False
-    for attrs in attributes:
-        project_id = attrs["project_id"]
-        if project_id not in simplified.index:
-            log.warning("project %s dropped from project areas: no curated boundary", project_id)
-            continue
-        geometry = _polygonal(simplified.loc[project_id])
+    for properties, source_geometry in items:
+        project_id = properties["project_id"]
+        geometry = _polygonal(source_geometry)
         if geometry is None:
-            log.warning("project %s dropped from project areas: no polygonal geometry", project_id)
+            log.warning("project %s dropped from %s: no polygonal geometry", project_id, layer)
             continue
         geometry = shapely.transform(geometry, reproject)
         transformed = True
         geometry = _polygonal(shapely.set_precision(geometry, COORDINATE_PRECISION))
         if geometry is None:
             log.warning(
-                "project %s dropped from project areas: geometry empty after rounding to %s degree",
+                "project %s dropped from %s: geometry empty after rounding to %s degree",
                 project_id,
+                layer,
                 COORDINATE_PRECISION,
             )
             continue
         geometry = shapely.orient_polygons(geometry, exterior_cw=False)
         features.append(
-            {
-                "type": "Feature",
-                "geometry": mapping(geometry),
-                "properties": {
-                    "project_id": attrs["project_id"],
-                    "name": attrs["name"],
-                    "method_family": attrs["method_family"],
-                    "changed": bool(attrs["changed"]),
-                },
-            }
+            {"type": "Feature", "geometry": mapping(geometry), "properties": properties}
         )
     if not transformed:
-        return {"type": "FeatureCollection", "features": features}, NO_TRANSFORMATION
+        return features, NO_TRANSFORMATION
     # Only valid after a transform ran; it raises ProjError before that.
-    description = transformer.get_last_used_operation().description
-    return {"type": "FeatureCollection", "features": features}, description
+    return features, transformer.get_last_used_operation().description
+
+
+def _cea_collection(
+    parquet_path: Path, project_ids: Collection[str]
+) -> tuple[dict[str, Any], str, str]:
+    """GeoJSON FeatureCollection of simplified CEA polygons in EPSG:4326.
+
+    One feature per curated polygon row of ``project_ids``, with ``project_id`` as the only
+    property. Returns the collection, the transformation description and the latest ``as_of``
+    of the kept rows (empty when none).
+    """
+    if not parquet_path.is_file():
+        raise FileNotFoundError(f"no curated CEA at {parquet_path}; run `accu-tracker curate cea`")
+    gdf = geopandas.read_parquet(
+        parquet_path, columns=["project_id", "feature_index", "geometry", "as_of"]
+    )
+    expect_epsg(gdf.crs, SOURCE_EPSG)
+    kept = gdf[gdf["project_id"].isin(set(project_ids))]
+    kept = kept.sort_values(["project_id", "feature_index"])
+    # Simplify while still in the source CRS, where the tolerance is in degrees.
+    simplified = kept.geometry.simplify(SIMPLIFY_TOLERANCE, preserve_topology=True)
+    items = [
+        ({"project_id": project_id}, geometry)
+        for project_id, geometry in zip(kept["project_id"], simplified, strict=True)
+    ]
+    features, description = _web_features(items, "cea")
+    as_of = str(kept["as_of"].max()) if len(kept) else ""
+    return {"type": "FeatureCollection", "features": features}, description, as_of
 
 
 def _sha256(path: Path) -> str:
@@ -353,6 +420,16 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
         areas, transformation = _project_area_collection(
             paths.boundaries_parquet(boundaries_as_of), area_attributes
         )
+        skip_reason = cea_skip_reason(sources_md)
+        cea: dict[str, Any] | None = None
+        cea_transformation = ""
+        cea_as_of = ""
+        if skip_reason:
+            print(skip_reason, flush=True)
+        else:
+            cea, cea_transformation, cea_as_of = _cea_collection(
+                paths.cea_parquet, [attrs["project_id"] for attrs in area_attributes]
+            )
         json_payloads: dict[str, tuple[Any, int]] = {
             "summary": (summary, 1),
             "trend-by-project": (trend, len(trend)),
@@ -393,6 +470,20 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
                 "boundaries_as_of": boundaries_as_of,
             }
         )
+        if cea is not None:
+            written = _write_json(cea, paths.export_dir, "cea", ext="geojson")
+            record("cea.geojson", written, len(cea["features"]))
+            files["cea.geojson"].update(
+                {
+                    "source_crs": f"EPSG:{SOURCE_EPSG}",
+                    "target_crs": f"EPSG:{TARGET_EPSG}",
+                    "transformation": cea_transformation,
+                    "simplify_tolerance": SIMPLIFY_TOLERANCE,
+                    "simplify_unit": SIMPLIFY_UNIT,
+                    "simplify_crs": f"EPSG:{SOURCE_EPSG}",
+                    "cea_as_of": cea_as_of,
+                }
+            )
     finally:
         con.close()
 
