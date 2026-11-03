@@ -94,9 +94,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     monthly = groups.add_parser(
         "monthly",
-        help="refresh everything: ingest, curate, load, dbt snapshot-all, dbt build",
+        help=(
+            "refresh everything: ingest, curate, load, dbt snapshot-all, dbt build, "
+            "optionally export and upload"
+        ),
     )
     monthly.add_argument("--yes", action="store_true", help="allow the downloads")
+    monthly.add_argument(
+        "--publish",
+        action="store_true",
+        help="after dbt build, export and upload "
+        "(needs ACCU_TRACKER_UPLOAD_BUCKET and ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION)",
+    )
     monthly.add_argument("--sources", type=Path, default=SOURCES_MD)
     monthly.add_argument("--project-dir", type=Path, default=PROJECT_DIR)
 
@@ -273,7 +282,9 @@ def _monthly(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
-    steps = default_steps(paths, sources_md=args.sources, project_dir=args.project_dir)
+    steps = default_steps(
+        paths, sources_md=args.sources, project_dir=args.project_dir, publish=args.publish
+    )
     return run_monthly(paths, fetch=http_fetch, steps=steps)
 
 
