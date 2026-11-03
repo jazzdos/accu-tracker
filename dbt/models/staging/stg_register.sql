@@ -37,7 +37,7 @@ select
     {{ clean_text('permanence_period') }} as permanence_period,
     {{ to_date('permanence_start') }} as permanence_start,
     {{ to_date('permanence_finish') }} as permanence_finish,
-    {{ clean_text('contracted_on') }} as contracted_on,
+    {{ to_contract_dates('contracted_on') }} as contracted_on,
     {{ clean_text('contract_id') }} as contract_id,
     {{ to_bigint('accu_total_issued') }} as accu_total_issued,
     {{ to_bigint('kaccu_total_issued') }} as kaccu_total_issued,
