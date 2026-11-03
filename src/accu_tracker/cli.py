@@ -355,21 +355,19 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         "cap_gb": args.cap_gb,
         "project_count": len(projects),
     }
+    # s2_trend.run loads one load unit at a time (the same units, built from the same
+    # geometry and buffer), so the per-unit estimate is the footprint the cap guards.
     estimate = budget.estimate(units, **options)
-    # s2_trend.project_year loads the whole project bbox, not one unit at a time, so the
-    # run cap is checked against that larger footprint until it loads per unit.
-    loaded = budget.estimate(budget.whole_project_units(units), **options)
     print(estimate.summary())
     if args.command == "estimate":
         return 0
     if not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
-    if estimate.over_cap or loaded.over_cap:
+    if estimate.over_cap:
         print(
-            f"estimate exceeds the cap of {args.cap_gb} GB (per load unit "
-            f"{budget.format_bytes(estimate.total_bytes)}, whole project bounding boxes as loaded "
-            f"{budget.format_bytes(loaded.total_bytes)}); raise --cap-gb or shrink the selection",
+            f"estimate {budget.format_bytes(estimate.total_bytes)} exceeds the cap of "
+            f"{args.cap_gb} GB; raise --cap-gb or shrink the selection",
             file=sys.stderr,
         )
         return 2

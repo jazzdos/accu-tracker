@@ -5,6 +5,12 @@ Window: August to October each year. NDVI uses the NBART reflectance that
 ``geoframe.dea.load_ard`` has already masked and scaled exactly once (P-012);
 an annual median needs ``MIN_CLEAR_OBS`` clear observations per pixel.
 Polygons are reprojected onto the raster grid, never the other way round.
+
+``pooled_project_year`` is the per-project path ``run`` uses: the stage-1 chain runs once
+per load unit (``load_units.group_load_units``) on the unit's bounding box, each unit's
+annual median is masked to its parcels, and the valid pixel values of all units are pooled
+before one median and mean, so a project-year is still one row. ``project_year`` loads the
+whole project bounding box once and stays as the stage-1 reference.
 """
 
 from __future__ import annotations
@@ -12,9 +18,8 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, date, datetime
-from typing import Any
 
 import duckdb
 import geopandas as gpd
@@ -23,12 +28,14 @@ import pandas as pd
 import pystac
 import xarray as xr
 from geoframe import dea, expect_epsg
+from odc.geo.geobox import GeoBox
 from rasterio.features import geometry_mask
 from shapely.geometry.base import BaseGeometry
 
 from accu_tracker.boundaries import AREA_EPSG, STORAGE_EPSG
-from accu_tracker.budget import YEARS, window
+from accu_tracker.budget import LOAD_UNIT_BUFFER_M, YEARS, window
 from accu_tracker.config import Paths
+from accu_tracker.load_units import LoadUnit, explode_parcels, group_load_units
 
 MIN_CLEAR_OBS = 3
 GRID_EPSG = AREA_EPSG
@@ -37,6 +44,7 @@ BANDS = ("nbart_red", "nbart_nir_1")
 MAX_CLOUD_COVER = 60
 STATES = ("Western Australia",)
 FAMILIES = ("environmental plantings", "plantation forestry", "other vegetation")
+EXTENT_PROJECT_AREA = "project_area"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
@@ -58,18 +66,28 @@ class ZonalStats:
     ndvi_mean: float | None
     valid_fraction: float
     pixel_count: int
+    valid_pixels: int
 
 
 @dataclass(frozen=True)
 class TrendRow:
-    """One row of ``curated/vegetation_trend.parquet`` (matches ``load.VEGETATION_TREND_DDL``)."""
+    """One row of ``curated/vegetation_trend.parquet`` (matches ``load.VEGETATION_TREND_DDL``).
+
+    ``extent`` names the geometry the pixels were masked to (``project_area`` until CEAs
+    are used). ``load_units`` counts the raster loads behind the row, ``pixel_count`` the
+    pixels inside the extent and ``valid_pixels`` those with an annual median, pooled over
+    every load unit. ``observation_count`` counts distinct acquisition times over the loads.
+    """
 
     project_id: str
     year: int
+    extent: str
+    load_units: int
     ndvi_median: float | None
     ndvi_mean: float | None
     valid_fraction: float
     pixel_count: int
+    valid_pixels: int
     observation_count: int
     item_ids: str
     crs: str
@@ -101,8 +119,10 @@ def annual_median(index: xr.DataArray, *, min_clear_obs: int = MIN_CLEAR_OBS) ->
     return median
 
 
-def zonal_stats(da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | str) -> ZonalStats:
-    """Statistics of ``da`` inside ``geometry``, computed on the raster's own 3577 grid."""
+def _inside_values(
+    da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | str
+) -> tuple[int, np.ndarray]:
+    """Pixels of ``da`` inside ``geometry`` (centre rule) and the finite values among them."""
     gbox = da.odc.geobox
     if gbox is None:
         raise ValueError("array has no geobox; load it with geoframe.dea.load_ard")
@@ -114,19 +134,39 @@ def zonal_stats(da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | st
     values = np.asarray(da.values, dtype="float64")
     if values.shape != inside.shape:
         raise ValueError(f"expected a 2-D array of shape {inside.shape}, got {values.shape}")
-    pixel_count = int(inside.sum())
-    if pixel_count == 0:
-        return ZonalStats(None, None, 0.0, 0)
     selected = values[inside]
-    valid = selected[np.isfinite(selected)]
+    return int(inside.sum()), selected[np.isfinite(selected)]
+
+
+def _unit_pixel_count(geometry: BaseGeometry, crs_epsg: int) -> int:
+    """Pixels of the 10 m EPSG:3577 grid inside ``geometry`` (centre rule), with no raster load."""
+    gbox = GeoBox.from_bbox(geometry.bounds, crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M)
+    projected = gpd.GeoSeries([geometry], crs=crs_epsg).to_crs(epsg=GRID_EPSG)
+    inside = geometry_mask(
+        [projected.iloc[0]], out_shape=gbox.shape.yx, transform=gbox.affine, invert=True
+    )
+    return int(inside.sum())
+
+
+def summarise(valid: np.ndarray, pixel_count: int) -> ZonalStats:
+    """Median, mean and valid fraction of the finite values ``valid`` out of ``pixel_count``."""
+    if pixel_count == 0:
+        return ZonalStats(None, None, 0.0, 0, 0)
     if valid.size == 0:
-        return ZonalStats(None, None, 0.0, pixel_count)
+        return ZonalStats(None, None, 0.0, pixel_count, 0)
     return ZonalStats(
         ndvi_median=float(np.median(valid)),
         ndvi_mean=float(valid.mean()),
         valid_fraction=float(valid.size / pixel_count),
         pixel_count=pixel_count,
+        valid_pixels=int(valid.size),
     )
+
+
+def zonal_stats(da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | str) -> ZonalStats:
+    """Statistics of ``da`` inside ``geometry``, computed on the raster's own 3577 grid."""
+    pixel_count, valid = _inside_values(da, geometry, geometry_crs)
+    return summarise(valid, pixel_count)
 
 
 def load_subset(
@@ -184,10 +224,43 @@ def stratified_sample(
     return sorted(chosen, key=lambda p: p.project_id)
 
 
-def _lonlat_bbox(project: Project) -> tuple[float, float, float, float]:
-    bounds = gpd.GeoSeries([project.geometry], crs=project.geometry_crs).to_crs(epsg=4326)
+def _lonlat_bbox(geometry: BaseGeometry, crs: int | str) -> tuple[float, float, float, float]:
+    bounds = gpd.GeoSeries([geometry], crs=crs).to_crs(epsg=4326)
     minx, miny, maxx, maxy = (float(v) for v in bounds.total_bounds)
     return (minx, miny, maxx, maxy)
+
+
+def _trend_row(
+    project_id: str,
+    year: int,
+    stats: ZonalStats,
+    *,
+    load_units: int,
+    observation_count: int,
+    item_ids: str,
+    crs: str,
+    run_at: datetime,
+    extent: str = EXTENT_PROJECT_AREA,
+) -> TrendRow:
+    start, end = window(year).split("/")
+    return TrendRow(
+        project_id=project_id,
+        year=year,
+        extent=extent,
+        load_units=load_units,
+        ndvi_median=stats.ndvi_median,
+        ndvi_mean=stats.ndvi_mean,
+        valid_fraction=stats.valid_fraction,
+        pixel_count=stats.pixel_count,
+        valid_pixels=stats.valid_pixels,
+        observation_count=observation_count,
+        item_ids=item_ids,
+        crs=crs,
+        resolution_m=float(RESOLUTION_M),
+        window_start=date.fromisoformat(start),
+        window_end=date.fromisoformat(end),
+        run_at=run_at,
+    )
 
 
 def project_year(
@@ -198,52 +271,143 @@ def project_year(
     load: LoadFn = dea.load_ard,
     run_at: datetime | None = None,
 ) -> TrendRow:
-    """Search, load, mask, NDVI, annual median and zonal statistics for one project-year."""
-    start, end = window(year).split("/")
+    """Search, load, mask, NDVI, annual median and zonal statistics for one project-year.
+
+    The stage-1 reference: one load of the whole project bounding box (``load_units`` 1).
+    """
     stamp = run_at or datetime.now(UTC)
-    bbox = _lonlat_bbox(project)
+    bbox = _lonlat_bbox(project.geometry, project.geometry_crs)
     items = search(dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER)
-    base: dict[str, Any] = {
-        "project_id": project.project_id,
-        "year": year,
-        "item_ids": "",
-        "crs": f"EPSG:{GRID_EPSG}",
-        "resolution_m": float(RESOLUTION_M),
-        "window_start": date.fromisoformat(start),
-        "window_end": date.fromisoformat(end),
-        "run_at": stamp,
-    }
     if len(items) == 0:
-        return TrendRow(
-            ndvi_median=None,
-            ndvi_mean=None,
-            valid_fraction=0.0,
-            pixel_count=0,
+        return _trend_row(
+            project.project_id,
+            year,
+            summarise(np.empty(0), 0),
+            load_units=1,
             observation_count=0,
-            **base,
+            item_ids="",
+            crs=f"EPSG:{GRID_EPSG}",
+            run_at=stamp,
         )
     ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
     stats = zonal_stats(annual_median(ndvi(ds)), project.geometry, project.geometry_crs)
-    base["item_ids"] = str(ds.attrs.get("geoframe:item_ids", ""))
-    base["crs"] = str(ds.attrs.get("geoframe:crs", base["crs"]))
-    return TrendRow(
-        ndvi_median=stats.ndvi_median,
-        ndvi_mean=stats.ndvi_mean,
-        valid_fraction=stats.valid_fraction,
-        pixel_count=stats.pixel_count,
+    return _trend_row(
+        project.project_id,
+        year,
+        stats,
+        load_units=1,
         observation_count=int(ds.sizes["time"]),
-        **base,
+        item_ids=str(ds.attrs.get("geoframe:item_ids", "")),
+        crs=str(ds.attrs.get("geoframe:crs", f"EPSG:{GRID_EPSG}")),
+        run_at=stamp,
     )
 
 
+def project_load_units(project: Project, *, buffer_m: float = LOAD_UNIT_BUFFER_M) -> list[LoadUnit]:
+    """The project's polygon parts grouped into load units (``load_units.group_load_units``)."""
+    geometry = gpd.GeoSeries([project.geometry], crs=project.geometry_crs).to_crs(epsg=STORAGE_EPSG)
+    frame = gpd.GeoDataFrame(
+        {"project_id": [project.project_id]}, geometry=[geometry.iloc[0]], crs=STORAGE_EPSG
+    )
+    return group_load_units(explode_parcels(frame), buffer_m)
+
+
+def pooled_project_year(
+    project: Project,
+    year: int,
+    *,
+    units: Sequence[LoadUnit] | None = None,
+    search: SearchFn = dea.search,
+    load: LoadFn = dea.load_ard,
+    run_at: datetime | None = None,
+) -> TrendRow:
+    """The stage-1 chain once per load unit, with valid pixels pooled over the project.
+
+    Each unit is searched and loaded on its own bounding box (lon/lat for STAC, the
+    EPSG:3577 10 m grid for the load), and its annual median is masked to the unit's
+    parcels. The masked values of every unit are concatenated before the median and mean,
+    so the median is over pixels, not over unit medians. A unit whose search returns no
+    items adds its in-extent pixels (counted on its own 10 m grid, no load) to
+    ``pixel_count`` and no valid values, so ``valid_fraction`` falls accordingly.
+    ``units`` defaults to ``project_load_units(project)``.
+    """
+    stamp = run_at or datetime.now(UTC)
+    chosen = list(project_load_units(project) if units is None else units)
+    if not chosen:
+        raise ValueError(f"{project.project_id}: no load units")
+    for unit in chosen:
+        if unit.project_id != project.project_id:
+            raise ValueError(f"load unit of {unit.project_id} passed for {project.project_id}")
+        expect_epsg(f"EPSG:{unit.crs_epsg}", GRID_EPSG)
+    pixel_count = 0
+    pooled: list[np.ndarray] = []
+    times: set[np.datetime64] = set()
+    item_ids: dict[str, None] = {}
+    crs = f"EPSG:{GRID_EPSG}"
+    for unit in chosen:
+        bbox = _lonlat_bbox(unit.geometry, unit.crs_epsg)
+        items = search(
+            dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER
+        )
+        if len(items) == 0:
+            pixel_count += _unit_pixel_count(unit.geometry, unit.crs_epsg)
+            continue
+        ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
+        count, valid = _inside_values(annual_median(ndvi(ds)), unit.geometry, unit.crs_epsg)
+        pixel_count += count
+        pooled.append(valid)
+        times.update(np.asarray(ds["time"].values))
+        ids = str(ds.attrs.get("geoframe:item_ids", ""))
+        item_ids.update(dict.fromkeys(i for i in ids.split(",") if i))
+        crs = str(ds.attrs.get("geoframe:crs", crs))
+    values = np.concatenate(pooled) if pooled else np.empty(0)
+    return _trend_row(
+        project.project_id,
+        year,
+        summarise(values, pixel_count),
+        load_units=len(chosen),
+        observation_count=len(times),
+        item_ids=",".join(item_ids),
+        crs=crs,
+        run_at=stamp,
+    )
+
+
+TREND_COLUMNS = tuple(field.name for field in fields(TrendRow))
 _DTYPES = {
+    "load_units": "int64",
     "ndvi_median": "float64",
     "ndvi_mean": "float64",
     "valid_fraction": "float64",
     "pixel_count": "int64",
+    "valid_pixels": "int64",
     "observation_count": "int64",
     "resolution_m": "float64",
 }
+
+
+def with_trend_defaults(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` in the current results schema, filling the columns older files lack.
+
+    Results written before pooling have no ``extent``, ``load_units`` or ``valid_pixels``.
+    Their rows came from ``project_year``, one load of the whole project area, so the
+    defaults are ``project_area``, 1 and ``round(valid_fraction * pixel_count)``, which is
+    exact because ``valid_fraction`` was computed as valid pixels over ``pixel_count``.
+    Window dates become ``datetime.date`` and ``run_at`` a UTC timestamp (naive values are
+    read as UTC), so old and new rows concatenate into one parquet schema.
+    ``load.load_vegetation_trend`` fills the same defaults in SQL.
+    """
+    out = frame.copy()
+    if "extent" not in out.columns:
+        out["extent"] = EXTENT_PROJECT_AREA
+    if "load_units" not in out.columns:
+        out["load_units"] = 1
+    if "valid_pixels" not in out.columns:
+        out["valid_pixels"] = (out["valid_fraction"] * out["pixel_count"]).round()
+    for column in ("window_start", "window_end"):
+        out[column] = pd.to_datetime(out[column]).dt.date
+    out["run_at"] = pd.to_datetime(out["run_at"], utc=True)
+    return out[list(TREND_COLUMNS)].astype(_DTYPES)
 
 
 def run(
@@ -253,17 +417,21 @@ def run(
     *,
     search: SearchFn = dea.search,
     load: LoadFn = dea.load_ard,
+    buffer_m: float = LOAD_UNIT_BUFFER_M,
 ) -> int:
-    """Append one row per (project, year) to ``curated/vegetation_trend.parquet``.
+    """Append one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
-    Re-running skips pairs already present, so an interrupted run resumes. The
-    file is rewritten after each project so progress survives a dropped connection.
+    Each project is split into load units (``project_load_units``) and every pending year
+    goes through ``pooled_project_year``. Re-running skips pairs already present, so an
+    interrupted run resumes; a file written before pooling is read with
+    ``with_trend_defaults``. The file is rewritten after each project so progress survives
+    a dropped connection.
     """
     out = paths.vegetation_trend
     frames: list[pd.DataFrame] = []
     done: set[tuple[str, int]] = set()
     if out.exists():
-        existing = pd.read_parquet(out)
+        existing = with_trend_defaults(pd.read_parquet(out))
         frames.append(existing)
         done = set(zip(existing["project_id"], existing["year"].astype(int), strict=True))
     year_list = list(years)
@@ -272,8 +440,12 @@ def run(
         pending = [y for y in year_list if (project.project_id, y) not in done]
         if not pending:
             continue
-        rows = [asdict(project_year(project, y, search=search, load=load)) for y in pending]
-        frames.append(pd.DataFrame(rows).astype(_DTYPES))
+        units = project_load_units(project, buffer_m=buffer_m)
+        rows = [
+            asdict(pooled_project_year(project, y, units=units, search=search, load=load))
+            for y in pending
+        ]
+        frames.append(with_trend_defaults(pd.DataFrame(rows)))
         out.parent.mkdir(parents=True, exist_ok=True)
         pd.concat(frames, ignore_index=True).to_parquet(out, index=False)
         written += len(rows)

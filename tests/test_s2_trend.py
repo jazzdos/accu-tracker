@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,13 +12,17 @@ import pytest
 import xarray as xr
 from odc.geo.geobox import GeoBox
 from odc.geo.xr import xr_zeros
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.geometry.base import BaseGeometry
 
 from accu_tracker import s2_trend
 from accu_tracker.config import Paths
+from tests.fixture_root import write_vegetation_parquet
 
 # 1 km square near Perth in EPSG:3577; 100 x 100 cells at 10 m.
 BBOX_3577 = (-1_500_000.0, -3_500_000.0, -1_499_000.0, -3_499_000.0)
+X0, Y0 = BBOX_3577[0], BBOX_3577[1]
+POOLING_COLUMNS = ("extent", "load_units", "valid_pixels")
 
 
 def _grid(epsg: int = 3577) -> GeoBox:
@@ -78,6 +83,7 @@ def test_zonal_stats_on_the_raster_grid() -> None:
     half = s2_trend.zonal_stats(median, left, 3577)
     assert half.pixel_count == 5_000
     assert half.valid_fraction == pytest.approx(1.0)
+    assert (whole.valid_pixels, half.valid_pixels) == (5_000, 5_000)
     outside = s2_trend.zonal_stats(median, box(0, 0, 100, 100), 3577)
     assert outside.pixel_count == 0 and outside.ndvi_median is None
 
@@ -128,6 +134,8 @@ def test_project_year_searches_loads_and_summarises() -> None:
     assert row.crs == "EPSG:3577"
     assert row.pixel_count >= 9_900
     assert row.ndvi_median == pytest.approx(0.6)
+    assert (row.extent, row.load_units) == ("project_area", 1)
+    assert row.valid_pixels == round(row.valid_fraction * row.pixel_count)
     assert (row.window_start.isoformat(), row.window_end.isoformat()) == (
         "2021-08-01",
         "2021-10-31",
@@ -201,3 +209,189 @@ def test_load_subset_reads_the_warehouse_and_the_geoparquet(warehouse: Paths) ->
     assert all(p.geometry_crs == 7844 and p.area_ha > 0 for p in projects)
     assert all(isinstance(p.registration_year, int) for p in projects)
     assert s2_trend.load_subset(warehouse, states=("Queensland",)) == []
+
+
+def _project_3577(project_id: str, geometry: BaseGeometry) -> s2_trend.Project:
+    """A project whose geometry is given in EPSG:3577 and stored in EPSG:7844."""
+    stored = gpd.GeoSeries([geometry], crs=3577).to_crs(epsg=7844).iloc[0]
+    return s2_trend.Project(project_id, "environmental plantings", 2018, 10.0, stored)
+
+
+def _graded_dataset() -> xr.Dataset:
+    """``make_dataset`` with NIR graded over x and y, so median, mean and fraction all vary."""
+    ds = make_dataset()
+    nir = ds["nbart_nir_1"].values
+    grade = (
+        np.linspace(0.2, 0.6, ds.sizes["x"], dtype="float32")[None, None, :]
+        + np.linspace(0.0, 0.1, ds.sizes["y"], dtype="float32")[None, :, None]
+    )
+    ds["nbart_nir_1"] = ds["nbart_nir_1"].copy(data=np.where(np.isnan(nir), np.nan, grade))
+    return ds
+
+
+# An irregular single parcel across both halves of the make_dataset grid.
+SINGLE_PARCEL = Polygon(
+    [(X0 + 100, Y0 + 100), (X0 + 900, Y0 + 150), (X0 + 700, Y0 + 800), (X0 + 200, Y0 + 600)]
+)
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["items", "no-items"])
+def test_pooled_path_matches_project_year_for_a_single_parcel(found: bool) -> None:
+    ds = _graded_dataset()
+
+    def fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        return pystac.ItemCollection([_item(1), _item(6)] if found else [])
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        return ds
+
+    project = _project_3577("TEST000002", SINGLE_PARCEL)
+    assert len(s2_trend.project_load_units(project)) == 1
+    stamp = datetime(2026, 11, 3, tzinfo=UTC)
+    reference = s2_trend.project_year(
+        project, 2021, search=fake_search, load=fake_load, run_at=stamp
+    )
+    pooled = s2_trend.pooled_project_year(
+        project, 2021, search=fake_search, load=fake_load, run_at=stamp
+    )
+    if not found:
+        # project_year reports 0 pixels without imagery; the pooled path still counts the
+        # unit's in-extent pixels, all of them not valid.
+        assert reference.pixel_count == 0
+        assert pooled.pixel_count > 0 and pooled.valid_pixels == 0
+        pooled = replace(pooled, pixel_count=0)
+    assert pooled == reference  # ndvi_median, ndvi_mean, valid_fraction, pixel_count and the rest
+    if found:
+        assert 0.0 < reference.valid_fraction < 1.0
+        assert reference.ndvi_median != reference.ndvi_mean
+
+
+def _two_unit_dataset() -> xr.Dataset:
+    """4 km x 1 km at 10 m: NDVI 0.2 west of X0 + 2000 m, 0.8 east of it, on every date."""
+    grid = GeoBox.from_bbox((X0, Y0, X0 + 4_000, Y0 + 1_000), crs="EPSG:3577", resolution=10)
+    times = pd.to_datetime([f"2021-08-{day:02d}" for day in range(1, 5)])
+    template = xr_zeros(grid, dtype="float32").expand_dims(time=times)
+    red = np.full(template.shape, 0.1, dtype="float32")
+    nir = np.full(template.shape, 0.15, dtype="float32")  # (0.15 - 0.1) / 0.25 = 0.2
+    nir[:, :, template.coords["x"].values > X0 + 2_000] = 0.9  # (0.9 - 0.1) / 1.0 = 0.8
+    ds = xr.Dataset({"nbart_red": template.copy(data=red), "nbart_nir_1": template.copy(data=nir)})
+    ds.attrs.update(
+        {"geoframe:scaled": "true", "geoframe:item_ids": "a,b", "geoframe:crs": "EPSG:3577"}
+    )
+    return ds
+
+
+# Two parcels 3.2 km apart, so they form two load units: 400 pixels at NDVI 0.2 and
+# 100 pixels at NDVI 0.8. Pooled median 0.2; median of the unit medians 0.5.
+UNIT_A = box(X0 + 100, Y0 + 100, X0 + 300, Y0 + 300)
+UNIT_B = box(X0 + 3_500, Y0 + 500, X0 + 3_600, Y0 + 600)
+
+
+def test_pooled_median_is_over_pixels_not_unit_medians() -> None:
+    ds = _two_unit_dataset()
+    loads: list[tuple[float, float, float, float]] = []
+
+    def fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        return pystac.ItemCollection([_item(1)])
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        loads.append(tuple(kwargs["bbox"]))
+        return ds
+
+    project = _project_3577("TEST000003", MultiPolygon([UNIT_A, UNIT_B]))
+    units = s2_trend.project_load_units(project)
+    assert len(units) == 2
+    row = s2_trend.pooled_project_year(project, 2021, search=fake_search, load=fake_load)
+    assert len(loads) == 2 and loads[0] != loads[1]  # one load per unit, on its own bbox
+    assert loads[0][2] < loads[1][0]  # the west unit's box ends before the east unit's starts
+    assert (row.load_units, row.pixel_count, row.valid_pixels) == (2, 500, 500)
+    low = (0.15 - 0.1) / (0.15 + 0.1)
+    high = (0.9 - 0.1) / (0.9 + 0.1)
+    assert row.ndvi_median == pytest.approx(low, abs=1e-6)
+    assert row.ndvi_median != pytest.approx((low + high) / 2, abs=1e-3)
+    assert row.ndvi_mean == pytest.approx((400 * low + 100 * high) / 500, abs=1e-6)
+    assert row.observation_count == 4
+    assert row.item_ids == "a,b"
+
+
+def test_a_unit_without_items_counts_its_pixels_as_not_valid() -> None:
+    ds = _two_unit_dataset()
+    east = gpd.GeoSeries([UNIT_B], crs=3577).to_crs(epsg=4326).total_bounds[0]
+
+    def fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        return pystac.ItemCollection([] if bbox[0] >= east - 1e-6 else [_item(1)])
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        return ds
+
+    project = _project_3577("TEST000003", MultiPolygon([UNIT_A, UNIT_B]))
+    row = s2_trend.pooled_project_year(project, 2021, search=fake_search, load=fake_load)
+    assert (row.load_units, row.pixel_count, row.valid_pixels) == (2, 500, 400)
+    assert row.valid_fraction == pytest.approx(0.8)
+    assert row.ndvi_median == pytest.approx((0.15 - 0.1) / (0.15 + 0.1), abs=1e-6)
+
+
+def test_pooled_rejects_a_unit_of_another_project() -> None:
+    other = s2_trend.project_load_units(_project_3577("OTHER", UNIT_A))
+    with pytest.raises(ValueError, match="OTHER"):
+        s2_trend.pooled_project_year(_project_3577("TEST000003", UNIT_B), 2021, units=other)
+
+
+def test_trend_row_and_run_output_carry_the_pooling_columns(tmp_path: Path) -> None:
+    names = [field.name for field in fields(s2_trend.TrendRow)]
+    assert set(POOLING_COLUMNS) <= set(names)
+    assert list(s2_trend.TREND_COLUMNS) == names
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+
+    def fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        return pystac.ItemCollection([_item(1)])
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        return _two_unit_dataset()
+
+    project = _project_3577("TEST000003", MultiPolygon([UNIT_A, UNIT_B]))
+    assert s2_trend.run(paths, [project], [2021], search=fake_search, load=fake_load) == 1
+    table = pd.read_parquet(paths.vegetation_trend)
+    assert list(table.columns) == names
+    assert table[list(POOLING_COLUMNS)].to_dict("records") == [
+        {"extent": "project_area", "load_units": 2, "valid_pixels": 500}
+    ]
+    assert table["load_units"].dtype == "int64" and table["valid_pixels"].dtype == "int64"
+
+
+@pytest.mark.parametrize("legacy", ["old-run", "fixture"])
+def test_run_resumes_on_a_results_file_without_the_pooling_columns(
+    tmp_path: Path, legacy: str
+) -> None:
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+
+    def fake_search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        return pystac.ItemCollection([_item(1)])
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        return make_dataset()
+
+    if legacy == "old-run":
+        # A file as run wrote it before pooling: this run's output minus the new columns.
+        s2_trend.run(paths, [_project()], [2020], search=fake_search, load=fake_load)
+        pd.read_parquet(paths.vegetation_trend).drop(columns=list(POOLING_COLUMNS)).to_parquet(
+            paths.vegetation_trend, index=False
+        )
+    else:
+        write_vegetation_parquet(paths.vegetation_trend)  # the committed fixture, 54 rows
+    old = pd.read_parquet(paths.vegetation_trend)
+    assert not set(POOLING_COLUMNS) & set(old.columns)
+    written = s2_trend.run(paths, [_project()], [2020, 2021], search=fake_search, load=fake_load)
+    assert written == (1 if legacy == "old-run" else 2)
+    table = pd.read_parquet(paths.vegetation_trend)
+    assert len(table) == len(old) + written
+    assert list(table.columns) == list(s2_trend.TREND_COLUMNS)
+    assert table[list(POOLING_COLUMNS)].notna().all().all()
+    upgraded = table.iloc[: len(old)]
+    assert (upgraded["extent"] == "project_area").all()
+    assert (upgraded["load_units"] == 1).all()
+    expected = (old["valid_fraction"] * old["pixel_count"]).round().astype("int64")
+    assert upgraded["valid_pixels"].tolist() == expected.tolist()
+    assert table["valid_pixels"].dtype == "int64"

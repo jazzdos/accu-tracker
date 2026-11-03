@@ -111,18 +111,3 @@ def test_summary_states_block_size_cap_and_approximation() -> None:
     assert "approximate" in note
     assert "UTM" in text
     assert "EPSG:3577" in text
-
-
-def test_whole_project_units_span_each_projects_units() -> None:
-    units = [
-        _unit("A", (0, 0, 100, 100)),
-        _unit("A", (20_000, 20_000, 20_100, 20_100)),
-        _unit("B", (0, 0, 100, 100)),
-    ]
-    merged = budget.whole_project_units(units)
-    assert [(u.project_id, u.bbox) for u in merged] == [
-        ("A", (0, 0, 20_100, 20_100)),
-        ("B", (0, 0, 100, 100)),
-    ]
-    assert budget.project_blocks(merged) == {"A": 16, "B": 1}
-    assert budget.project_blocks(units) == {"A": 2, "B": 1}

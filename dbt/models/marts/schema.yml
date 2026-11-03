@@ -57,6 +57,13 @@ models:
       - name: project_id
         tests: [unique, not_null]
   - name: fct_vegetation_trend
+    description: >-
+      One row per project and year: NDVI statistics over the valid pixels of all the
+      project's load units, the extent they were masked to, and whether a Sentinel-2
+      year before registration exists (baseline_available).
+    tests:
+      - unique:
+          column_name: "project_id || ':' || cast(year as varchar)"
     columns:
       - name: project_id
         tests: [not_null]
@@ -66,6 +73,17 @@ models:
         tests:
           - accepted_values:
               values: ["EPSG:3577"]
+      - name: extent
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["cea", "project_area"]
+      - name: load_units
+        tests: [not_null]
+      - name: valid_pixels
+        tests: [not_null]
+      - name: baseline_available
+        tests: [not_null]
   - name: fct_register_changes
     description: >-
       Projects whose snapshot history started or ended at the latest register as_of:
