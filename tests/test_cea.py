@@ -6,13 +6,19 @@ import csv
 import http.client
 import io
 import json
+import shutil
+import tempfile
 import urllib.error
 import zipfile
 from collections.abc import Collection
 from email.message import Message
 from pathlib import Path
 
+import geopandas as gpd
+import pyproj
 import pytest
+from shapely.geometry import Polygon, box
+from shapely.geometry.base import BaseGeometry
 
 from accu_tracker import s2_trend
 from accu_tracker.cea import (
@@ -20,7 +26,9 @@ from accu_tracker.cea import (
     CEA_SOURCE,
     CEA_URL_TEMPLATE,
     CeaResult,
+    curate_cea,
     ingest_cea,
+    read_cea,
     subset_project_ids,
 )
 from accu_tracker.cli import main
@@ -521,3 +529,172 @@ def test_cli_with_yes_and_no_warehouse_fails_cleanly(
     assert code == 1
     assert "load" in err
     assert "dbt build" in err
+
+
+# --- curate ---------------------------------------------------------------------------------
+
+CEA_FIXTURE = Path(__file__).parent / "fixtures" / "cea" / "EOP100754_CEA.zip"
+GDA2020_PRJ = (
+    'GEOGCS["GCS_GDA2020",DATUM["GDA2020",SPHEROID["GRS_1980",6378137.0,298.257222101]],'
+    'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]'
+)
+SQUARE = box(119.0, -31.0, 119.002, -30.998)
+BOW_TIE = Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])
+
+
+def bow_tie_near_wa() -> Polygon:
+    """The bow-tie scaled to 0.002 degrees and moved to (119.01, -31.0)."""
+    return Polygon([(119.01 + x * 0.002, -31.0 + y * 0.002) for x, y in BOW_TIE.exterior.coords])
+
+
+def write_cea_zip(
+    dest: Path,
+    project_id: str,
+    geometries: list[BaseGeometry],
+    *,
+    crs: str | None = "EPSG:7844",
+    prj: str | None = GDA2020_PRJ,
+    proj_ids: list[str] | None = None,
+    extra: dict[str, list[str]] | None = None,
+    keep_gdal_prj: bool = False,
+) -> Path:
+    """Write a CEA-style zip: GDAL shapefile, then ``.prj`` replaced, zipped with zipfile."""
+    columns: dict[str, list[str]] = {"PROJ_ID": proj_ids or [project_id] * len(geometries)}
+    columns.update(extra or {})
+    gdf = gpd.GeoDataFrame(columns, geometry=geometries, crs=crs)
+    layer = f"{project_id}_CEA"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        gdf.to_file(folder / f"{layer}.shp", driver="ESRI Shapefile", engine="pyogrio")
+        if not keep_gdal_prj:
+            (folder / f"{layer}.prj").unlink(missing_ok=True)
+        if prj is not None and not keep_gdal_prj:
+            (folder / f"{layer}.prj").write_text(prj, encoding="ascii")
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member in sorted(folder.iterdir()):
+                archive.write(member, member.name)
+    return dest
+
+
+def raw_zip(root: Path, as_of: str, project_id: str) -> Path:
+    return root / "raw" / "cea" / as_of / f"{project_id}.zip"
+
+
+def seed_fixture_zip(root: Path, as_of: str = "2026-11-01") -> Path:
+    target = raw_zip(root, as_of, "EOP100754")
+    target.parent.mkdir(parents=True)
+    shutil.copy(CEA_FIXTURE, target)
+    return target
+
+
+def test_cli_curate_cea_writes_geoparquet(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seed_fixture_zip(tmp_path)
+    assert main(["--data-root", str(tmp_path), "curate", "cea"]) == 0
+    out = capsys.readouterr().out
+    assert "2 polygons from 1 projects, 0 repaired" in out
+    gdf = gpd.read_parquet(tmp_path / "curated" / "cea.parquet")
+    assert gdf.crs is not None and gdf.crs.to_epsg(min_confidence=100) == 7844
+    assert len(gdf) == 2
+    for column in (
+        "project_id",
+        "feature_index",
+        "area_ha_3577",
+        "as_of",
+        "geometry_repaired",
+        "source_crs",
+        "storage_crs",
+        "area_crs",
+        "area_units",
+        "source_file",
+    ):
+        assert column in gdf.columns
+    assert gdf["project_id"].tolist() == ["EOP100754", "EOP100754"]
+    assert gdf["feature_index"].tolist() == [0, 1]
+    assert set(gdf["as_of"]) == {"2026-11-01"}
+    assert set(gdf["source_crs"]) == {"GCS_GDA2020"}
+    assert set(gdf["storage_crs"]) == {"EPSG:7844"}
+    assert set(gdf["area_crs"]) == {"EPSG:3577"}
+    assert set(gdf["area_units"]) == {"ha"}
+    assert set(gdf["source_file"]) == {"2026-11-01/EOP100754.zip"}
+    assert set(gdf.geometry.geom_type) == {"MultiPolygon"}
+
+
+def test_curate_repairs_self_intersection_and_flags_it(tmp_path: Path) -> None:
+    write_cea_zip(raw_zip(tmp_path, "2026-11-01", "ERF9"), "ERF9", [bow_tie_near_wa(), SQUARE])
+    paths = Paths.from_env(root=tmp_path)
+    result = curate_cea(paths)
+    gdf = result.frame
+    assert gdf["geometry_repaired"].tolist() == [True, False]
+    assert gdf.geometry.is_valid.all()
+    assert set(gdf.geometry.geom_type) == {"MultiPolygon"}
+    assert gdf["area_ha_3577"].iloc[0] > 0
+    assert result.repaired == 1
+    assert "1 repaired" in result.summary()
+
+
+def test_area_matches_an_independent_ellipsoidal_area(tmp_path: Path) -> None:
+    write_cea_zip(raw_zip(tmp_path, "2026-11-01", "ERF9"), "ERF9", [SQUARE])
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    expected = abs(pyproj.Geod(ellps="GRS80").geometry_area_perimeter(SQUARE)[0]) / 10_000
+    assert gdf["area_ha_3577"].iloc[0] == pytest.approx(expected, abs=0.01)
+
+
+def test_fixture_features_are_about_four_hectares(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    assert ((gdf["area_ha_3577"] > 3.5) & (gdf["area_ha_3577"] < 4.5)).all()
+
+
+def test_summary_format_and_path(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    paths = Paths.from_env(root=tmp_path)
+    result = curate_cea(paths)
+    assert result.summary() == f"cea: 2 polygons from 1 projects, 0 repaired -> {paths.cea_parquet}"
+    assert paths.cea_parquet == tmp_path / "curated" / "cea.parquet"
+    assert paths.cea_project_ids() == ["EOP100754"]
+
+
+def test_read_cea_without_prj_is_an_error(tmp_path: Path) -> None:
+    zip_path = write_cea_zip(tmp_path / "ERF9.zip", "ERF9", [SQUARE], prj=None)
+    with pytest.raises(ValueError, match="no CRS"):
+        read_cea(zip_path, "ERF9")
+
+
+@pytest.mark.parametrize("crs", ["EPSG:3577", "EPSG:4326"])
+def test_read_cea_other_crs_is_an_error_without_transform(tmp_path: Path, crs: str) -> None:
+    zip_path = write_cea_zip(
+        tmp_path / "ERF9.zip", "ERF9", [box(0, 0, 1, 1)], crs=crs, keep_gdal_prj=True
+    )
+    with pytest.raises(ValueError, match="no transform"):
+        read_cea(zip_path, "ERF9")
+
+
+def test_read_cea_project_id_must_match_zip_stem(tmp_path: Path) -> None:
+    zip_path = write_cea_zip(tmp_path / "ERF9.zip", "ERF9", [SQUARE], proj_ids=["ERF8"])
+    with pytest.raises(ValueError, match="ERF8"):
+        read_cea(zip_path, "ERF9")
+
+
+def test_read_cea_extra_field_is_an_error(tmp_path: Path) -> None:
+    zip_path = write_cea_zip(tmp_path / "ERF9.zip", "ERF9", [SQUARE], extra={"NOTE": ["x"]})
+    with pytest.raises(ValueError, match="NOTE"):
+        read_cea(zip_path, "ERF9")
+
+
+def test_curate_uses_the_latest_snapshot(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path, "2026-11-01")
+    write_cea_zip(raw_zip(tmp_path, "2026-11-02", "EOP100754"), "EOP100754", [SQUARE])
+    result = curate_cea(Paths.from_env(root=tmp_path))
+    assert len(result.frame) == 1
+    assert result.frame["as_of"].tolist() == ["2026-11-02"]
+    assert result.frame["source_file"].tolist() == ["2026-11-02/EOP100754.zip"]
+
+
+def test_cli_curate_cea_without_snapshots_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--data-root", str(tmp_path), "curate", "cea"]) == 1
+    assert "ingest cea" in capsys.readouterr().err
