@@ -1,0 +1,523 @@
+"""Per-project CEA snapshot storage: append-only, deduplicated per project by SHA-256."""
+
+from __future__ import annotations
+
+import csv
+import http.client
+import io
+import json
+import urllib.error
+import zipfile
+from collections.abc import Collection
+from email.message import Message
+from pathlib import Path
+
+import pytest
+
+from accu_tracker import s2_trend
+from accu_tracker.cea import (
+    CEA_LICENCE,
+    CEA_SOURCE,
+    CEA_URL_TEMPLATE,
+    CeaResult,
+    ingest_cea,
+    subset_project_ids,
+)
+from accu_tracker.cli import main
+from accu_tracker.config import Paths
+from accu_tracker.ingest import Fetch, Snapshot, existing_checksums, store_project_snapshot
+from accu_tracker.schema import REGISTER_COLUMNS
+from accu_tracker.sources import read_rows
+
+
+def zip_bytes(member: str = "x.shp", payload: bytes = b"x") -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(member, payload)
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> Paths:
+    layout = Paths(root=tmp_path / "data")
+    layout.ensure_layout()
+    return layout
+
+
+def store_cea(paths: Paths, as_of: str, project_id: str, data: bytes) -> Snapshot:
+    return store_project_snapshot(paths, "cea", as_of, project_id, data, f"{project_id}.zip")
+
+
+def tree(root: Path) -> list[str]:
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+
+
+def test_cea_snapshots_absent_is_empty(paths: Paths) -> None:
+    assert paths.cea_snapshots("ERF1") == []
+
+
+def test_cea_snapshots_lists_one_project_oldest_first(paths: Paths) -> None:
+    store_cea(paths, "2026-11-01", "ERF1", zip_bytes(payload=b"b"))
+    store_cea(paths, "2026-10-01", "ERF1", zip_bytes(payload=b"a"))
+    store_cea(paths, "2026-10-01", "ERF2", zip_bytes(payload=b"c"))
+    found = paths.cea_snapshots("ERF1")
+    assert [as_of for as_of, _ in found] == ["2026-10-01", "2026-11-01"]
+    assert all(path.name == "ERF1.zip" for _, path in found)
+
+
+def test_first_write_creates_file(paths: Paths) -> None:
+    data = zip_bytes()
+    snapshot = store_cea(paths, "2026-11-01", "ERF1", data)
+    assert snapshot.created is True
+    assert snapshot.dataset == "cea"
+    assert snapshot.as_of == "2026-11-01"
+    assert snapshot.path == paths.cea_dir / "2026-11-01" / "ERF1.zip"
+    assert snapshot.path.read_bytes() == data
+
+
+def test_identical_bytes_later_are_not_rewritten(paths: Paths) -> None:
+    data = zip_bytes()
+    first = store_cea(paths, "2026-10-01", "ERF1", data)
+    before = tree(paths.root)
+    again = store_cea(paths, "2026-11-01", "ERF1", data)
+    assert again.created is False
+    assert again.as_of == "2026-10-01"
+    assert again.path == first.path
+    assert again.checksum == first.checksum
+    assert tree(paths.root) == before
+
+
+def test_changed_bytes_new_as_of_leaves_old_file(paths: Paths) -> None:
+    old = zip_bytes(payload=b"old")
+    first = store_cea(paths, "2026-10-01", "ERF1", old)
+    store_cea(paths, "2026-10-01", "ERF2", zip_bytes(payload=b"other"))
+    new = store_cea(paths, "2026-11-01", "ERF1", zip_bytes(payload=b"new"))
+    assert new.created is True
+    assert first.path.read_bytes() == old
+    assert tree(paths.cea_dir / "2026-11-01") == ["ERF1.zip"]
+
+
+def test_changed_bytes_same_as_of_raises(paths: Paths) -> None:
+    old = zip_bytes(payload=b"old")
+    first = store_cea(paths, "2026-10-01", "ERF1", old)
+    with pytest.raises(FileExistsError, match="append-only"):
+        store_cea(paths, "2026-10-01", "ERF1", zip_bytes(payload=b"new"))
+    assert first.path.read_bytes() == old
+    assert tree(paths.cea_dir / "2026-10-01") == ["ERF1.zip"]
+
+
+def test_two_projects_share_an_as_of_folder(paths: Paths) -> None:
+    store_cea(paths, "2026-11-01", "ERF1", zip_bytes(payload=b"a"))
+    store_cea(paths, "2026-11-01", "ERF2", zip_bytes(payload=b"b"))
+    assert tree(paths.cea_dir / "2026-11-01") == ["ERF1.zip", "ERF2.zip"]
+
+
+@pytest.mark.parametrize("project_id", ["../x", "a/b", "", "a b"])
+def test_bad_project_id_rejected(paths: Paths, project_id: str) -> None:
+    with pytest.raises(ValueError, match="project_id"):
+        store_cea(paths, "2026-11-01", project_id, zip_bytes())
+    assert not paths.cea_dir.exists()
+
+
+@pytest.mark.parametrize("as_of", ["2026-13-40", "20261101"])
+def test_bad_as_of_rejected(paths: Paths, as_of: str) -> None:
+    with pytest.raises(ValueError, match="as-of"):
+        store_cea(paths, as_of, "ERF1", zip_bytes())
+    assert not paths.cea_dir.exists()
+
+
+def test_other_datasets_rejected(paths: Paths) -> None:
+    with pytest.raises(ValueError, match="cea"):
+        store_project_snapshot(paths, "register", "2026-11-01", "ERF1", b"x", "ERF1.zip")
+
+
+def test_existing_checksums_rejects_cea(paths: Paths) -> None:
+    with pytest.raises(ValueError, match="store_project_snapshot"):
+        existing_checksums(paths, "cea")
+
+
+# --- ingest_cea -------------------------------------------------------------------------
+
+REGISTER_NAME = "accu-scheme-project-register.csv"
+CEA_COLUMN = "Carbon Estimation Area mapping file URL"
+LAST_MODIFIED = {"last-modified": "Tue, 20 Oct 2026 04:08:10 GMT"}
+REPO_SOURCES = Path(__file__).resolve().parents[1] / "data" / "SOURCES.md"
+SPIKE_NOTE = Path(__file__).resolve().parents[1] / "docs/research/2026-10-30-cea-zip-format.md"
+
+
+def cea_url(project_id: str) -> str:
+    return f"https://cer.gov.au/sites/default/files/projectFiles/{project_id}_CEA.zip"
+
+
+def write_register(
+    paths: Paths, as_of: str, urls: dict[str, str], columns: list[str] | None = None
+) -> Path:
+    """A synthetic register snapshot with only Project ID and the CEA URL column filled."""
+    header = list(REGISTER_COLUMNS) if columns is None else columns
+    folder = paths.register_dir / as_of
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / REGISTER_NAME
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        for project_id, url in urls.items():
+            values = {"Project ID": project_id, CEA_COLUMN: url}
+            writer.writerow([values.get(name, "") for name in header])
+    return target
+
+
+class RecordingFetch:
+    """Fake fetch: serves per-URL zip bytes, records calls and fails on an unknown URL."""
+
+    def __init__(self, bodies: dict[str, bytes], headers: dict[str, str] | None = None) -> None:
+        self.bodies = bodies
+        self.headers = LAST_MODIFIED if headers is None else headers
+        self.calls: list[str] = []
+
+    def __call__(self, url: str) -> tuple[bytes, dict[str, str]]:
+        self.calls.append(url)
+        if url not in self.bodies:
+            pytest.fail(f"unexpected fetch of {url}")
+        return self.bodies[url], dict(self.headers)
+
+
+def bodies_for(*project_ids: str) -> dict[str, bytes]:
+    return {cea_url(pid): zip_bytes(payload=pid.encode()) for pid in project_ids}
+
+
+def run(
+    paths: Paths,
+    sources: Path,
+    fetch: Fetch | None,
+    ids: Collection[str],
+    today: str = "2026-11-02",
+) -> CeaResult:
+    return ingest_cea(paths, sources_md=sources, fetch=fetch, project_ids=ids, today=today)
+
+
+def manifest_lines(paths: Paths) -> list[dict[str, object]]:
+    text = paths.fetch_manifest.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def mtimes(root: Path) -> dict[str, tuple[bytes, int]]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+SUBSET = ["ERF1", "ERF2", "ERF3"]
+
+
+def seed_register(paths: Paths) -> None:
+    urls = {pid: cea_url(pid) for pid in SUBSET}
+    urls["OTHER1"] = cea_url("OTHER1")
+    urls["ERF4"] = "n/a"
+    write_register(paths, "2026-10-20", urls)
+
+
+def test_fetches_exactly_the_subset_urls(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    fetch = RecordingFetch(bodies_for("ERF1", "ERF2", "ERF3"))
+    result = run(paths, tmp_path / "S.md", fetch, [*SUBSET, "ERF4"])
+    assert fetch.calls == [cea_url(pid) for pid in SUBSET]
+    assert tree(paths.cea_dir / "2026-10-20") == ["ERF1.zip", "ERF2.zip", "ERF3.zip"]
+    lines = manifest_lines(paths)
+    assert [line["dataset"] for line in lines] == ["cea"] * 3
+    assert [line["url"] for line in lines] == [cea_url(pid) for pid in SUBSET]
+    assert result.without_url == 1
+    assert result.created == 3
+    assert result.unchanged == 0
+    assert [s.path.stem for s in result.snapshots] == SUBSET
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://example.com/X_CEA.zip",
+        "https://cer.gov.au.evil.test/X_CEA.zip",
+        "http://cer.gov.au/x.zip",
+        "https://user@evil.test/x.zip",
+        "ftp://cer.gov.au/x.zip",
+    ],
+)
+def test_bad_url_aborts_before_any_fetch(paths: Paths, tmp_path: Path, bad: str) -> None:
+    write_register(paths, "2026-10-20", {"ERF1": cea_url("ERF1"), "BAD1": bad})
+    fetch = RecordingFetch(bodies_for("ERF1"))
+    with pytest.raises(ValueError, match="BAD1") as excinfo:
+        run(paths, tmp_path / "S.md", fetch, ["ERF1", "BAD1"])
+    assert bad in str(excinfo.value)
+    assert fetch.calls == []
+    assert not paths.cea_dir.exists()
+
+
+def test_bad_url_on_a_non_subset_project_is_ignored(paths: Paths, tmp_path: Path) -> None:
+    write_register(
+        paths, "2026-10-20", {"ERF1": cea_url("ERF1"), "OTHER1": "https://example.com/x.zip"}
+    )
+    fetch = RecordingFetch(bodies_for("ERF1"))
+    result = run(paths, tmp_path / "S.md", fetch, ["ERF1"])
+    assert fetch.calls == [cea_url("ERF1")]
+    assert result.created == 1
+
+
+def test_rerun_with_identical_bytes_changes_nothing(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    fetch = RecordingFetch(bodies_for(*SUBSET))
+    run(paths, sources, fetch, SUBSET)
+    before_files = mtimes(paths.cea_dir)
+    before_sources = sources.read_bytes()
+    again = run(paths, sources, fetch, SUBSET, today="2026-11-03")
+    assert [s.created for s in again.snapshots] == [False] * 3
+    assert again.unchanged == 3
+    assert mtimes(paths.cea_dir) == before_files
+    assert sources.read_bytes() == before_sources
+    assert len(manifest_lines(paths)) == 6
+
+
+def test_changed_zip_with_later_last_modified_lands_in_new_folder(
+    paths: Paths, tmp_path: Path
+) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    bodies = bodies_for(*SUBSET)
+    run(paths, sources, RecordingFetch(bodies), SUBSET)
+    before = mtimes(paths.cea_dir / "2026-10-20")
+    bodies[cea_url("ERF2")] = zip_bytes(payload=b"changed")
+    later = {"last-modified": "Tue, 01 Dec 2026 00:00:00 GMT"}
+    result = run(paths, sources, RecordingFetch(bodies, later), SUBSET, today="2026-12-02")
+    assert tree(paths.cea_dir / "2026-12-01") == ["ERF2.zip"]
+    assert [s.created for s in result.snapshots] == [False, True, False]
+    assert mtimes(paths.cea_dir / "2026-10-20") == before
+
+
+def test_non_zip_response_fails_without_storing_or_logging(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    bodies = bodies_for(*SUBSET)
+    bodies[cea_url("ERF2")] = b"<html>"
+    with pytest.raises(ValueError, match="ERF2"):
+        run(paths, tmp_path / "S.md", RecordingFetch(bodies), SUBSET)
+    assert tree(paths.cea_dir / "2026-10-20") == ["ERF1.zip"]
+    lines = manifest_lines(paths)
+    assert [line["path"] for line in lines] == ["raw/cea/2026-10-20/ERF1.zip"]
+
+
+class FailingFetch:
+    """Serves zips until ``fail_url``, then raises ``error``."""
+
+    def __init__(self, bodies: dict[str, bytes], fail_url: str, error: Exception) -> None:
+        self.inner = RecordingFetch(bodies)
+        self.fail_url = fail_url
+        self.error = error
+
+    def __call__(self, url: str) -> tuple[bytes, dict[str, str]]:
+        if url == self.fail_url:
+            raise self.error
+        return self.inner(url)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError(cea_url("ERF2"), 404, "Not Found", Message(), None),
+        urllib.error.URLError("no route"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b"x"),
+    ],
+)
+def test_fetch_error_names_project_and_url_and_keeps_earlier_work(
+    paths: Paths, tmp_path: Path, error: Exception
+) -> None:
+    seed_register(paths)
+    fetch = FailingFetch(bodies_for(*SUBSET), cea_url("ERF2"), error)
+    seen: list[str] = []
+    with pytest.raises(ValueError, match="ERF2") as raised:
+        ingest_cea(
+            paths,
+            sources_md=tmp_path / "S.md",
+            fetch=fetch,
+            project_ids=SUBSET,
+            today="2026-11-02",
+            progress=lambda snapshot: seen.append(snapshot.path.stem),
+        )
+    assert cea_url("ERF2") in str(raised.value)
+    assert seen == ["ERF1"]
+    assert [line["path"] for line in manifest_lines(paths)] == ["raw/cea/2026-10-20/ERF1.zip"]
+
+
+def test_progress_is_called_once_per_project_in_order(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    seen: list[str] = []
+    ingest_cea(
+        paths,
+        sources_md=tmp_path / "S.md",
+        fetch=RecordingFetch(bodies_for(*SUBSET)),
+        project_ids=SUBSET,
+        today="2026-11-02",
+        progress=lambda snapshot: seen.append(snapshot.path.stem),
+    )
+    assert seen == SUBSET
+
+
+def test_cli_fetch_error_prints_earlier_lines_then_a_clean_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = Paths(root=tmp_path)
+    layout.ensure_layout()
+    write_register(layout, "2026-10-20", {"ERF1": cea_url("ERF1"), "ERF2": cea_url("ERF2")})
+    error = urllib.error.HTTPError(cea_url("ERF2"), 404, "Not Found", Message(), None)
+    fetch = FailingFetch(bodies_for("ERF1", "ERF2"), cea_url("ERF2"), error)
+    monkeypatch.setattr("accu_tracker.cli.http_fetch", fetch)
+    monkeypatch.setattr("accu_tracker.cli.subset_project_ids", lambda paths: {"ERF1", "ERF2"})
+    code = main(
+        [
+            "--data-root",
+            str(tmp_path),
+            "ingest",
+            "cea",
+            "--yes",
+            "--sources",
+            str(tmp_path / "S.md"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "cea 2026-10-20 stored ERF1:" in captured.out
+    assert "ERF2" in captured.err
+    assert cea_url("ERF2") in captured.err
+
+
+def test_sources_row_is_added_once_with_the_spike_licence(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    # Drop any CEA_SOURCE row so the test does not depend on the repo's later state.
+    marker = f"| {CEA_SOURCE} |"
+    lines = REPO_SOURCES.read_text(encoding="utf-8").splitlines(keepends=True)
+    sources.write_text("".join(x for x in lines if not x.startswith(marker)), encoding="utf-8")
+    spike = next(
+        r
+        for r in read_rows(REPO_SOURCES)
+        if r.source.startswith("CER Carbon Estimation Area zip (spike")
+    )
+    count = len(read_rows(sources))
+    fetch = RecordingFetch(bodies_for(*SUBSET))
+    run(paths, sources, fetch, SUBSET)
+    rows = read_rows(sources)
+    assert len(rows) == count + 1
+    row = next(r for r in rows if r.source == CEA_SOURCE)
+    assert row.licence == CEA_LICENCE == spike.licence
+    assert row.url == CEA_URL_TEMPLATE
+    assert row.redistribute_public == "false"
+    assert row.crs == "EPSG:7844"
+    assert "redistribute_public: false" in SPIKE_NOTE.read_text(encoding="utf-8")
+    after_first = sources.read_bytes()
+    run(paths, sources, fetch, SUBSET, today="2026-11-03")
+    assert sources.read_bytes() == after_first
+
+
+def test_only_the_latest_register_snapshot_is_used(paths: Paths, tmp_path: Path) -> None:
+    write_register(paths, "2026-09-20", {"ERF1": cea_url("ERF1"), "ERF2": cea_url("ERF2")})
+    write_register(paths, "2026-10-20", {"ERF1": cea_url("ERF1"), "ERF2": ""})
+    fetch = RecordingFetch(bodies_for("ERF1", "ERF2"))
+    result = run(paths, tmp_path / "S.md", fetch, ["ERF1", "ERF2"])
+    assert fetch.calls == [cea_url("ERF1")]
+    assert result.without_url == 1
+
+
+def test_no_register_snapshot_is_an_error(paths: Paths, tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="ingest register"):
+        run(paths, tmp_path / "S.md", RecordingFetch({}), ["ERF1"])
+
+
+@pytest.mark.parametrize("missing", [CEA_COLUMN, "Project ID"])
+def test_register_missing_a_needed_column(paths: Paths, tmp_path: Path, missing: str) -> None:
+    columns = [name for name in REGISTER_COLUMNS if name != missing]
+    write_register(paths, "2026-10-20", {"ERF1": cea_url("ERF1")}, columns)
+    with pytest.raises(ValueError, match=missing):
+        run(paths, tmp_path / "S.md", RecordingFetch({}), ["ERF1"])
+
+
+def test_no_fetch_function_is_an_error(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    with pytest.raises(ValueError, match="--yes"):
+        run(paths, tmp_path / "S.md", None, SUBSET)
+    assert not paths.cea_dir.exists()
+
+
+def test_subset_matches_load_subset(warehouse: Paths) -> None:
+    ids = subset_project_ids(warehouse)
+    assert ids
+    assert ids == {p.project_id for p in s2_trend.load_subset(warehouse)}
+
+
+def test_subset_without_a_warehouse_names_the_build_steps(paths: Paths) -> None:
+    with pytest.raises(FileNotFoundError, match="dbt build"):
+        subset_project_ids(paths)
+
+
+# --- CLI --------------------------------------------------------------------------------
+
+
+def test_cli_refuses_without_yes_and_touches_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        pytest.fail("must not be called without --yes")
+
+    monkeypatch.setattr("accu_tracker.cli.http_fetch", fail)
+    monkeypatch.setattr("accu_tracker.cli.subset_project_ids", fail)
+    code = main(
+        ["--data-root", str(tmp_path), "ingest", "cea", "--sources", str(tmp_path / "S.md")]
+    )
+    assert code == 2
+    assert "metered" in capsys.readouterr().err
+    assert not Paths(root=tmp_path).fetch_manifest.exists()
+
+
+def test_cli_with_yes_fetches_and_prints_a_line_per_project(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = Paths(root=tmp_path)
+    layout.ensure_layout()
+    write_register(layout, "2026-10-20", {"ERF1": cea_url("ERF1"), "ERF2": cea_url("ERF2")})
+    fetch = RecordingFetch(bodies_for("ERF1", "ERF2"))
+    monkeypatch.setattr("accu_tracker.cli.http_fetch", fetch)
+    monkeypatch.setattr(
+        "accu_tracker.cli.subset_project_ids", lambda paths: {"ERF1", "ERF2", "ERF9"}
+    )
+    sources = tmp_path / "S.md"
+    code = main(["--data-root", str(tmp_path), "ingest", "cea", "--yes", "--sources", str(sources)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert fetch.calls == [cea_url("ERF1"), cea_url("ERF2")]
+    assert "cea 2026-10-20 stored ERF1:" in out
+    assert "cea 2026-10-20 stored ERF2:" in out
+    assert "2 stored, 0 unchanged, subset projects without a CEA URL 1" in out
+    assert len(read_rows(sources)) == 1
+
+
+def test_cli_with_yes_and_no_warehouse_fails_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(url: str) -> tuple[bytes, dict[str, str]]:
+        pytest.fail("must not fetch")
+
+    monkeypatch.setattr("accu_tracker.cli.http_fetch", fail)
+    code = main(
+        [
+            "--data-root",
+            str(tmp_path),
+            "ingest",
+            "cea",
+            "--yes",
+            "--sources",
+            str(tmp_path / "S.md"),
+        ]
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "load" in err
+    assert "dbt build" in err

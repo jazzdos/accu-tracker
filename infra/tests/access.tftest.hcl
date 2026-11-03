@@ -1,5 +1,5 @@
 # Offline checks of the uploader user and the GitHub Actions deploy role with a mock aws provider.
-# Every run uses command = plan; agents never run a real plan or apply.
+# Every run uses command = plan, so these tests make no AWS call.
 # override_during = plan makes the overridden ids and ARNs known at plan time, so
 # assertions can compare references. Assertions name single attributes, never whole
 # resource objects, and the policies are built with jsonencode (an
@@ -112,7 +112,7 @@ run "access" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:jazzdos/accu-tracker:ref:refs/heads/main"
+    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:jazzdos@33918812/accu-tracker@1438708517:ref:refs/heads/main"
     error_message = "the deploy role must trust only the main branch of jazzdos/accu-tracker, with no wildcard"
   }
 

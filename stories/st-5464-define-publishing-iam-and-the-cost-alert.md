@@ -8,7 +8,7 @@ depends_on: [st-39f8]
 touches: [docs/research/framework-findings.md, infra/README.md, infra/budget.tf, infra/iam.tf, infra/outputs.tf, infra/tests/access.tftest.hcl, infra/tests/publishing.tftest.hcl, infra/variables.tf, tests/test_infra.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
 ---
 ## Description
 

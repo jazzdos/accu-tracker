@@ -23,13 +23,23 @@ from accu_tracker.upload import UploadError, UploadResult, run_upload
 BUCKET = "test-bucket"
 DISTRIBUTION = "EDFDVBD6EXAMPLE"
 IMMUTABLE = "public, max-age=31536000, immutable"
-CONTENT_TYPES = {".json": "application/json", ".parquet": "application/vnd.apache.parquet"}
+CONTENT_TYPES = {
+    ".json": "application/json",
+    ".geojson": "application/geo+json",
+    ".parquet": "application/vnd.apache.parquet",
+}
 
 # (logical name, stem, extension, content), in manifest order.
 SPECS = [
     ("trend.parquet", "trend", "parquet", b"parquet bytes for trend"),
     ("summary.json", "summary", "json", b'{"projects":3}'),
     ("changes.json", "changes", "json", b'{"changes":[]}'),
+    (
+        "project-areas.geojson",
+        "project-areas",
+        "geojson",
+        b'{"features":[],"type":"FeatureCollection"}',
+    ),
 ]
 
 
@@ -222,7 +232,7 @@ def test_invalidation_failure_raises_after_all_puts(tmp_path: Path, rig: Rig) ->
 
 def test_put_error_stops_before_manifest_and_invalidation(tmp_path: Path, rig: Rig) -> None:
     paths, manifest, contents = make_export(tmp_path)
-    first, second, _third = manifest["files"].values()
+    first, second, *_ = manifest["files"].values()
     rig.expect_put(**data_params("data/", first, contents[first["file"]]))
     rig.s3_stub.add_client_error(
         "put_object", service_error_code="AccessDenied", http_status_code=403
@@ -236,17 +246,22 @@ def test_put_error_stops_before_manifest_and_invalidation(tmp_path: Path, rig: R
 
 def test_412_is_recorded_as_skipped_and_run_continues(tmp_path: Path, rig: Rig) -> None:
     paths, manifest, contents = make_export(tmp_path)
-    first, second, third = manifest["files"].values()
+    first, second, third, fourth = manifest["files"].values()
     rig.expect_put(**data_params("data/", first, contents[first["file"]]))
     rig.s3_stub.add_client_error(
         "put_object", service_error_code="PreconditionFailed", http_status_code=412
     )
     rig.expect_put(**data_params("data/", third, contents[third["file"]]))
+    rig.expect_put(**data_params("data/", fourth, contents[fourth["file"]]))
     rig.expect_put(**manifest_params("data/", (paths.export_dir / "manifest.json").read_bytes()))
     rig.expect_invalidation(["/data/*"])
     result = rig.upload(paths)
     assert result.skipped == [f"data/{second['file']}"]
-    assert result.uploaded == [f"data/{first['file']}", f"data/{third['file']}"]
+    assert result.uploaded == [
+        f"data/{first['file']}",
+        f"data/{third['file']}",
+        f"data/{fourth['file']}",
+    ]
     assert rig.put_keys.count(f"data/{second['file']}") == 1
     assert rig.put_keys[-1] == "data/manifest.json"
     rig.finish()
@@ -254,12 +269,13 @@ def test_412_is_recorded_as_skipped_and_run_continues(tmp_path: Path, rig: Rig) 
 
 def test_412_by_error_code_alone_is_skipped(tmp_path: Path, rig: Rig) -> None:
     paths, manifest, contents = make_export(tmp_path)
-    first, second, third = manifest["files"].values()
+    first, second, third, fourth = manifest["files"].values()
     rig.s3_stub.add_client_error(
         "put_object", service_error_code="PreconditionFailed", http_status_code=400
     )
     rig.expect_put(**data_params("data/", second, contents[second["file"]]))
     rig.expect_put(**data_params("data/", third, contents[third["file"]]))
+    rig.expect_put(**data_params("data/", fourth, contents[fourth["file"]]))
     rig.expect_put(**manifest_params("data/", (paths.export_dir / "manifest.json").read_bytes()))
     rig.expect_invalidation(["/data/*"])
     result = rig.upload(paths)
@@ -317,6 +333,50 @@ def test_invalid_export_refuses_before_any_put(
     paths, manifest, _ = make_export(tmp_path)
     break_it(paths, manifest)
     with pytest.raises(UploadError, match=needle):
+        rig.upload(paths)
+    assert rig.calls == []
+    rig.finish()
+
+
+def test_geojson_is_put_as_geo_json_with_immutable_cache(tmp_path: Path, rig: Rig) -> None:
+    paths, manifest, contents = make_export(tmp_path)
+    entry = manifest["files"]["project-areas.geojson"]
+    sha8 = entry["sha256"][:8]
+    assert entry["file"] == f"project-areas-{sha8}.geojson"
+    params = data_params("data/", entry, contents[entry["file"]])
+    assert params["ContentType"] == "application/geo+json"
+    assert params["CacheControl"] == IMMUTABLE
+    assert params["Key"] == f"data/project-areas-{sha8}.geojson"
+    queue_puts(rig, paths, manifest, contents)
+    rig.expect_invalidation(["/data/*"])
+    result = rig.upload(paths)
+    assert f"data/project-areas-{sha8}.geojson" in result.uploaded
+    assert f"data/project-areas-{sha8}.geojson" in rig.put_keys
+    rig.finish()
+
+
+def test_unknown_extension_is_still_refused(tmp_path: Path, rig: Rig) -> None:
+    paths, manifest, _ = make_export(tmp_path)
+    entry = manifest["files"]["project-areas.geojson"]
+    new = f"project-areas-{entry['sha256'][:8]}.geoj"
+    (paths.export_dir / entry["file"]).rename(paths.export_dir / new)
+    entry["file"] = new
+    write_manifest(paths, manifest)
+    with pytest.raises(UploadError, match="project-areas.geojson"):
+        rig.upload(paths)
+    assert rig.calls == []
+    rig.finish()
+
+
+def test_geojson_name_must_carry_hash_prefix(tmp_path: Path, rig: Rig) -> None:
+    paths, manifest, _ = make_export(tmp_path)
+    entry = manifest["files"]["project-areas.geojson"]
+    assert not entry["sha256"].startswith("00000000")
+    new = "project-areas-00000000.geojson"
+    (paths.export_dir / entry["file"]).rename(paths.export_dir / new)
+    entry["file"] = new
+    write_manifest(paths, manifest)
+    with pytest.raises(UploadError, match="project-areas.geojson"):
         rig.upload(paths)
     assert rig.calls == []
     rig.finish()
@@ -567,7 +627,7 @@ def test_cli_upload_put_error_never_puts_manifest(
     tmp_path: Path, wired: Rig, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths, manifest, contents = make_export(tmp_path)
-    first, second, _third = manifest["files"].values()
+    first, second, *_ = manifest["files"].values()
     wired.expect_put(**data_params("data/", first, contents[first["file"]]))
     wired.s3_stub.add_client_error(
         "put_object", service_error_code="AccessDenied", http_status_code=403
@@ -583,12 +643,13 @@ def test_cli_upload_412_prints_skipped(
     tmp_path: Path, wired: Rig, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths, manifest, contents = make_export(tmp_path)
-    first, second, third = manifest["files"].values()
+    first, second, third, fourth = manifest["files"].values()
     wired.expect_put(**data_params("data/", first, contents[first["file"]]))
     wired.s3_stub.add_client_error(
         "put_object", service_error_code="PreconditionFailed", http_status_code=412
     )
     wired.expect_put(**data_params("data/", third, contents[third["file"]]))
+    wired.expect_put(**data_params("data/", fourth, contents[fourth["file"]]))
     wired.expect_put(**manifest_params("data/", (paths.export_dir / "manifest.json").read_bytes()))
     expect_cli_invalidation(wired, ["/data/*"])
     assert upload_cli(paths, "--bucket", BUCKET, "--distribution-id", DISTRIBUTION) == 0

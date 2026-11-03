@@ -9,7 +9,7 @@ depends_on: [st-5084]
 touches: [.github/workflows/ci.yml, docs/research/framework-findings.md, infra/README.md, infra/cloudfront.tf, infra/functions/basic_auth.js.tftpl, infra/s3.tf, infra/tests/publishing.tftest.hcl, infra/variables.tf, tests/test_infra.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
 ---
 ## Description
 

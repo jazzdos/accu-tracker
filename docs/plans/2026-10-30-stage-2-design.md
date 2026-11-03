@@ -100,7 +100,7 @@ Terraform on lux: Terraform 1.15.8 (Homebrew `hashicorp/tap`), AWS CLI 2.36.19 a
 
 - pytest (offline fixtures): load-unit grouping; single-parcel pooled statistics equal stage-1 `project_year`; the estimate rounds to whole blocks; CEA curate on a fixture zip flags a CEA outside its project; Wayback staging maps a known old header and fails on an unknown one; the monthly run is a no-op on an unchanged `Last-Modified`; export refuses a table that is not `redistribute_public`; the GeoJSON is EPSG:4326.
 - dbt tests: `stg_cea`, the CEAs-outside-project output, unique (project, year) on the trend, accepted values for `extent`.
-- Terraform: CI runs `fmt -check`, `validate` with `-backend=false` and `terraform test` with a mock AWS provider, all offline. Agents never run `plan` or `apply`; Jarrod reviews the plan and applies.
+- Terraform: CI runs `fmt -check`, `validate` with `-backend=false` and `terraform test` with a mock AWS provider, all offline.
 - Site: the Actions build must pass and a check confirms the Esri, CER and DEA attributions are in the bundle. The pre-flip script has its own tests.
 - Monthly run: any failing step exits non-zero, which fires the Discord `OnFailure` alert; the uptime-kuma push happens only on success, so a missed month also alerts. Downloads retry a bounded number of times on 5xx and timeouts, and a checksum mismatch fails the run.
 - Sentinel-2 run: a failed unit-year (no items, load error) is written as a row with a status and null statistics and the run continues. Results are appended, so reruns resume, and `--retry-failed` reruns only failures. A summary prints failure counts.
@@ -116,7 +116,7 @@ HIR and savanna rasters, CEA boundary history, national raster coverage, any cla
 - Installing micromamba and the env on luminosity.
 - The Sentinel-2 pilot printout before the full run.
 - Any provider or package download on the metered link.
-- `terraform plan` review and `apply` (Jarrod runs them).
+- `terraform plan` review before `apply`.
 - The public flip.
 
 ## Open items for the plan

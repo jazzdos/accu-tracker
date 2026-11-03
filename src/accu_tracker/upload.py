@@ -37,8 +37,12 @@ from accu_tracker.config import Paths
 
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 MANIFEST_CACHE = "no-cache"
-CONTENT_TYPES = {".json": "application/json", ".parquet": "application/vnd.apache.parquet"}
-FILE_NAME = re.compile(r"^.+-(?P<sha8>[0-9a-f]{8})\.(?P<ext>json|parquet)$")
+CONTENT_TYPES = {
+    ".json": "application/json",
+    ".geojson": "application/geo+json",
+    ".parquet": "application/vnd.apache.parquet",
+}
+FILE_NAME = re.compile(r"^.+-(?P<sha8>[0-9a-f]{8})\.(?P<ext>json|geojson|parquet)$")
 
 
 class UploadError(ValueError):
