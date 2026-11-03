@@ -1,0 +1,7 @@
+[
+  ["timestamp", "original", "mimetype", "statuscode", "digest", "length"],
+  ["20260115093000", "https://cer.gov.au/document/accu-scheme-project-register-0", "text/html", "200", "K3QZ7WJ2M5N4XPLV6B8TDHRC9FYAGE2S", "48211"],
+  ["20260301120000", "https://cer.gov.au/document/accu-scheme-project-register-0", "text/csv", "200", "7HMD4RTQ2XLK9VBNW3PJ5CYAFE6ZGU8S", "1873442"],
+  ["20260915093000", "https://cer.gov.au/document/accu-scheme-project-register-0", "text/csv", "200", "P5XWEB3NQ7KZ2RLVTH4MDJ9YCA6FGU8S", "1921307"],
+  ["20261020040810", "https://cer.gov.au/document/accu-scheme-project-register-0", "text/csv", "200", "CJ9L6TNW2BQ4HXRZ5VPE7MKAD3YFGU8S", "1934880"]
+]

@@ -54,6 +54,7 @@ pip install -e . --no-deps --no-build-isolation
 
 accu-tracker ingest register --yes          # downloads ~5 MB; or --from-file CSV --as-of DATE
 accu-tracker ingest boundaries --yes        # downloads ~60 MB
+accu-tracker ingest wayback --yes            # one-off backfill from Internet Archive captures of the register CSV, ~7.5 MB; stores bytes only, captures with an older header are listed as skipped and kept under `interim/wayback/<timestamp>/` (not loaded) for the header-mapping story, so no second download is needed
 accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all

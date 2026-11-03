@@ -1,7 +1,8 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
-applies to ``ingest`` without ``--from-file``, to ``monthly`` and to ``s2 run``;
+applies to ``ingest`` without ``--from-file``, to ``ingest wayback``, to ``monthly`` and to
+``s2 run``;
 ``s2 estimate`` prints the download budget first so the decision is informed.
 """
 
@@ -21,6 +22,7 @@ from accu_tracker.ingest import http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
+from accu_tracker.wayback import ingest_wayback
 
 METERED_MESSAGE = "refusing to download on a metered connection without --yes"
 
@@ -56,6 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--yes", action="store_true", help="allow the download")
         sub.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    wayback = datasets.add_parser(
+        "wayback", help="backfill register snapshots from Internet Archive captures"
+    )
+    wayback.add_argument("--yes", action="store_true", help="allow the download")
+    wayback.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
 
     curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
     curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
@@ -124,7 +131,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ingest_wayback(args: argparse.Namespace, paths: Paths) -> int:
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    try:
+        result = ingest_wayback(paths, sources_md=args.sources, fetch=http_fetch)
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for snapshot in result.created:
+        print(f"stored {snapshot.as_of} {snapshot.path}")
+    for snapshot in result.duplicates:
+        print(f"unchanged {snapshot.as_of}")
+    for capture, reason in result.skipped:
+        print(f"skipped {capture.timestamp} {reason}")
+    print(f"wayback: {result.summary()}")
+    return 0
+
+
 def _ingest(args: argparse.Namespace, paths: Paths) -> int:
+    if args.dataset == "wayback":
+        return _ingest_wayback(args, paths)
     if args.from_file is None and not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
