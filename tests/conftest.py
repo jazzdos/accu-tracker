@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator
+from pathlib import Path
 
 import duckdb
 import pytest
 
 from accu_tracker.boundaries import curate
+from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import load_all
@@ -32,6 +35,23 @@ def warehouse(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     load_all(paths)
     snapshot_all(paths)
     build(paths)
+    return paths
+
+
+@pytest.fixture(scope="session")
+def cea_paths(warehouse: Paths, tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """A copy of ``warehouse`` whose data root also has the fixture CEA zip curated.
+
+    The copy keeps ``curated/accu.duckdb``, so no dbt rerun is needed; only
+    ``curated/cea.parquet`` is added.
+    """
+    root = tmp_path_factory.mktemp("accu-cea-paths") / "root"
+    shutil.copytree(warehouse.root, root)
+    cea_zip = root / "raw" / "cea" / "2026-11-01" / "EOP100754.zip"
+    cea_zip.parent.mkdir(parents=True)
+    shutil.copy(Path(__file__).parent / "fixtures" / "cea" / "EOP100754_CEA.zip", cea_zip)
+    paths = Paths(root=root)
+    curate_cea(paths)
     return paths
 
 

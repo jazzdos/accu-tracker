@@ -17,10 +17,11 @@ from pathlib import Path
 import geopandas as gpd
 import pyproj
 import pytest
-from shapely.geometry import Polygon, box
+from shapely.geometry import LineString, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 from accu_tracker import s2_trend
+from accu_tracker.boundaries import curate
 from accu_tracker.cea import (
     CEA_LICENCE,
     CEA_SOURCE,
@@ -37,6 +38,12 @@ from accu_tracker.config import Paths
 from accu_tracker.ingest import Fetch, Snapshot, existing_checksums, store_project_snapshot
 from accu_tracker.schema import REGISTER_COLUMNS
 from accu_tracker.sources import read_rows
+from tests.fixture_root import (
+    BOUNDARIES_AS_OF,
+    BOUNDARIES_FILENAME,
+    boundary_frame,
+    write_boundary_zip,
+)
 
 
 def zip_bytes(member: str = "x.shp", payload: bytes = b"x") -> bytes:
@@ -664,7 +671,10 @@ def test_summary_format_and_path(tmp_path: Path) -> None:
     seed_fixture_zip(tmp_path)
     paths = Paths.from_env(root=tmp_path)
     result = curate_cea(paths)
-    assert result.summary() == f"cea: 2 polygons from 1 projects, 0 repaired -> {paths.cea_parquet}"
+    assert result.summary() == (
+        "cea: 2 polygons from 1 projects, 0 repaired, outside area not computed "
+        f"-> {paths.cea_parquet}"
+    )
     assert paths.cea_parquet == tmp_path / "curated" / "cea.parquet"
     assert paths.cea_project_ids() == ["EOP100754"]
 
@@ -710,3 +720,84 @@ def test_cli_curate_cea_without_snapshots_fails(
 ) -> None:
     assert main(["--data-root", str(tmp_path), "curate", "cea"]) == 1
     assert "ingest cea" in capsys.readouterr().err
+
+
+# --- area outside the project polygon ---------------------------------------------------
+
+
+def seed_boundaries(root: Path) -> None:
+    """Curate the fixture boundaries (5 projects, as_of 2026-09-17) into the data root."""
+    paths = Paths.from_env(root=root)
+    zip_path = write_boundary_zip(root / "zip" / BOUNDARIES_FILENAME)
+    curate(zip_path, BOUNDARIES_AS_OF, paths.boundaries_parquet(BOUNDARIES_AS_OF))
+
+
+def test_fixture_cea_outside_area_flags_the_distant_feature(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    seed_boundaries(tmp_path)
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    outside = gdf["area_outside_project_ha_3577"]
+    assert outside.iloc[0] < 0.001
+    assert outside.iloc[1] == pytest.approx(gdf["area_ha_3577"].iloc[1], rel=0.01)
+    assert gdf["project_area_as_of"].tolist() == [BOUNDARIES_AS_OF, BOUNDARIES_AS_OF]
+    columns = list(gdf.columns)
+    start = columns.index("area_ha_3577")
+    assert columns[start : start + 3] == [
+        "area_ha_3577",
+        "area_outside_project_ha_3577",
+        "project_area_as_of",
+    ]
+
+
+def test_outside_area_columns_are_written_to_the_parquet(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    seed_boundaries(tmp_path)
+    paths = Paths.from_env(root=tmp_path)
+    curate_cea(paths)
+    stored = gpd.read_parquet(paths.cea_parquet)
+    assert stored["area_outside_project_ha_3577"].iloc[1] > 3.5
+    assert set(stored["project_area_as_of"]) == {BOUNDARIES_AS_OF}
+
+
+def test_outside_area_is_null_without_curated_boundaries(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    assert gdf["area_outside_project_ha_3577"].isna().all()
+    assert gdf["project_area_as_of"].isna().all()
+
+
+def test_outside_area_is_null_for_a_project_without_a_polygon(tmp_path: Path) -> None:
+    write_cea_zip(raw_zip(tmp_path, "2026-11-01", "ERF9"), "ERF9", [SQUARE])
+    seed_boundaries(tmp_path)
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    assert gdf["area_outside_project_ha_3577"].isna().all()
+    assert gdf["area_ha_3577"].iloc[0] > 0
+
+
+def test_square_half_inside_a_parcel_is_about_half_outside(tmp_path: Path) -> None:
+    # ERF101365 is one polygon with a near-vertical west edge; centre the square on that edge.
+    parcel = boundary_frame().set_index("PROJ_ID").geometry["ERF101365"]
+    y = parcel.centroid.y
+    row = parcel.intersection(LineString([(parcel.bounds[0] - 1, y), (parcel.bounds[2] + 1, y)]))
+    x = row.bounds[0]
+    write_cea_zip(
+        raw_zip(tmp_path, "2026-11-01", "ERF101365"),
+        "ERF101365",
+        [box(x - 0.001, y - 0.001, x + 0.001, y + 0.001)],
+    )
+    seed_boundaries(tmp_path)
+    gdf = curate_cea(Paths.from_env(root=tmp_path)).frame
+    share = gdf["area_outside_project_ha_3577"].iloc[0] / gdf["area_ha_3577"].iloc[0]
+    assert share == pytest.approx(0.5, abs=0.02)
+
+
+def test_summary_names_the_boundaries_snapshot_used(tmp_path: Path) -> None:
+    seed_fixture_zip(tmp_path)
+    seed_boundaries(tmp_path)
+    paths = Paths.from_env(root=tmp_path)
+    result = curate_cea(paths)
+    assert result.boundaries_as_of == BOUNDARIES_AS_OF
+    assert result.summary() == (
+        "cea: 2 polygons from 1 projects, 0 repaired, "
+        f"outside area against boundaries {BOUNDARIES_AS_OF} -> {paths.cea_parquet}"
+    )

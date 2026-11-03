@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from accu_tracker import cli, monthly
 from accu_tracker.config import Paths
 from accu_tracker.ingest import BOUNDARIES_RESOURCE_ID, CKAN_PACKAGE_URL, Fetch, Snapshot
 from accu_tracker.monthly import (
+    BUCKET_ENV,
     BUILD_MARKER,
+    DISTRIBUTION_ENV,
     MonthlyError,
     MonthlySteps,
     default_steps,
     run_monthly,
 )
+from accu_tracker.upload import UploadError, UploadResult
 
 ZIP_URL = "https://example.test/accu_projectareas.zip"
 LATEST = "2026-09-30"
@@ -372,3 +378,208 @@ def test_default_steps_builds_callables_without_running_them(tmp_path: Path) -> 
         assert callable(fn)
     assert steps.post_build == ()
     assert not (tmp_path / "raw").exists()
+
+
+def publish_steps_with_fakes(
+    tmp_path: Path,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    register_created: bool = True,
+    boundaries_created: bool = True,
+    export_error: Exception | None = None,
+    upload_error: Exception | None = None,
+) -> tuple[MonthlySteps, dict[str, Any]]:
+    """Real ``--publish`` post_build over fake ingest/load/dbt steps and fake export/upload."""
+    captured: dict[str, Any] = {}
+    real = default_steps(
+        Paths(root=tmp_path),
+        sources_md=tmp_path / "S.md",
+        publish=True,
+        environ={BUCKET_ENV: "b", DISTRIBUTION_ENV: "E1"},
+    )
+    steps = dataclasses.replace(
+        make_steps(
+            tmp_path,
+            calls,
+            register_created=register_created,
+            boundaries_created=boundaries_created,
+        ),
+        post_build=real.post_build,
+    )
+
+    def fake_export(paths: Paths, sources_md: Path) -> None:
+        calls.append("export")
+        captured["sources_md"] = sources_md
+        if export_error is not None:
+            raise export_error
+
+    def fake_make_clients(region: str) -> tuple[object, object]:
+        captured["region"] = region
+        return ("s3-sentinel", "cf-sentinel")
+
+    def fake_run_upload(paths: Paths, **kwargs: Any) -> UploadResult:
+        calls.append("upload")
+        captured["upload"] = kwargs
+        if upload_error is not None:
+            raise upload_error
+        return UploadResult(["a", "b"], ["c"], "data/manifest.json", "I123")
+
+    monkeypatch.setattr(monthly, "run_export", fake_export)
+    monkeypatch.setattr(monthly.upload, "make_clients", fake_make_clients)
+    monkeypatch.setattr(monthly.upload, "run_upload", fake_run_upload)
+    return steps, captured
+
+
+def test_publish_changed_sources_ends_in_dbt_build_export_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_latest_boundaries(tmp_path)
+    calls: list[str] = []
+    lines: list[str] = []
+    steps, captured = publish_steps_with_fakes(tmp_path, calls, monkeypatch)
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([], last_modified=LATEST),
+        steps=steps,
+        out=lines.append,
+    )
+    assert code == 0
+    assert calls[-3:] == ["dbt build", "export", "upload"]
+    assert captured["sources_md"] == tmp_path / "S.md"
+    assert captured["upload"]["bucket"] == "b"
+    assert captured["upload"]["distribution_id"] == "E1"
+    assert captured["upload"]["prefix"] == "data/"
+    assert captured["upload"]["s3"] == "s3-sentinel"
+    assert captured["upload"]["cloudfront"] == "cf-sentinel"
+    assert captured["region"] == "ap-southeast-2"
+    assert "monthly: uploaded 2, skipped 1, invalidation I123" in capsys.readouterr().out
+
+
+def test_publish_unchanged_sources_calls_neither_export_nor_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_latest_boundaries(tmp_path)
+    write_marker(tmp_path)
+    calls: list[str] = []
+    steps, _ = publish_steps_with_fakes(
+        tmp_path, calls, monkeypatch, register_created=False, boundaries_created=False
+    )
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([], last_modified=f"{LATEST}T08:00:00"),
+        steps=steps,
+        out=lambda _: None,
+    )
+    assert code == 0
+    assert calls == ["ingest register"]
+
+
+def test_without_publish_never_calls_export_or_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert default_steps(Paths(root=tmp_path)).post_build == ()
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must not be called without --publish")
+
+    monkeypatch.setattr(monthly, "run_export", boom)
+    monkeypatch.setattr(monthly.upload, "run_upload", boom)
+    make_latest_boundaries(tmp_path)
+    calls: list[str] = []
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([]),
+        steps=make_steps(tmp_path, calls),
+        out=lambda _: None,
+    )
+    assert code == 0
+    assert calls == FULL_RUN
+
+
+def test_upload_failure_makes_monthly_exit_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_latest_boundaries(tmp_path)
+    calls: list[str] = []
+    steps, _ = publish_steps_with_fakes(
+        tmp_path, calls, monkeypatch, upload_error=UploadError("denied")
+    )
+    with pytest.raises(MonthlyError, match="upload:"):
+        run_monthly(
+            Paths(root=tmp_path),
+            fetch=make_fetch([], last_modified=LATEST),
+            steps=steps,
+            out=lambda _: None,
+        )
+    assert not (tmp_path / "manifest" / BUILD_MARKER).exists()
+
+    monkeypatch.setattr(cli, "default_steps", lambda *a, **k: steps)
+    monkeypatch.setattr(cli, "http_fetch", make_fetch([], last_modified=LATEST))
+    code = cli.main(["--data-root", str(tmp_path), "monthly", "--yes", "--publish"])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "upload" in err
+
+
+def test_export_failure_stops_before_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_latest_boundaries(tmp_path)
+    calls: list[str] = []
+    steps, _ = publish_steps_with_fakes(
+        tmp_path, calls, monkeypatch, export_error=RuntimeError("no mart")
+    )
+    with pytest.raises(MonthlyError, match="export: no mart"):
+        run_monthly(
+            Paths(root=tmp_path),
+            fetch=make_fetch([], last_modified=LATEST),
+            steps=steps,
+            out=lambda _: None,
+        )
+    assert "upload" not in calls
+    assert not (tmp_path / "manifest" / BUILD_MARKER).exists()
+
+
+def test_publish_without_bucket_or_distribution_fails_before_any_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(MonthlyError) as excinfo:
+        default_steps(Paths(root=tmp_path), publish=True, environ={})
+    assert BUCKET_ENV in str(excinfo.value)
+    assert DISTRIBUTION_ENV in str(excinfo.value)
+    with pytest.raises(MonthlyError) as only_bucket:
+        default_steps(Paths(root=tmp_path), publish=True, environ={DISTRIBUTION_ENV: "E1"})
+    assert BUCKET_ENV in str(only_bucket.value)
+    assert DISTRIBUTION_ENV not in str(only_bucket.value)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must fail before any run")
+
+    monkeypatch.delenv(BUCKET_ENV, raising=False)
+    monkeypatch.delenv(DISTRIBUTION_ENV, raising=False)
+    monkeypatch.setattr(cli, "run_monthly", boom)
+    monkeypatch.setattr(cli, "http_fetch", boom)
+    code = cli.main(["--data-root", str(tmp_path), "monthly", "--yes", "--publish"])
+    assert code == 1
+    assert BUCKET_ENV in capsys.readouterr().err
+
+
+def test_cli_publish_flag_wires_post_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(BUCKET_ENV, "b")
+    monkeypatch.setenv(DISTRIBUTION_ENV, "E1")
+    seen: list[MonthlySteps] = []
+
+    def fake_run_monthly(paths: Paths, **kwargs: Any) -> int:
+        seen.append(kwargs["steps"])
+        return 0
+
+    monkeypatch.setattr(cli, "run_monthly", fake_run_monthly)
+    root = ["--data-root", str(tmp_path)]
+    assert cli.main([*root, "monthly", "--yes", "--publish"]) == 0
+    assert [n for n, _ in seen[0].post_build] == ["export", "upload"]
+    assert cli.main([*root, "monthly", "--yes"]) == 0
+    assert seen[1].post_build == ()
+    assert cli.main([*root, "monthly", "--publish"]) == 2
+    assert len(seen) == 2

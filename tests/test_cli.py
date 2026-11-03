@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from accu_tracker import cli, s2_trend
+from accu_tracker import budget, cli, s2_trend
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.monthly import MonthlyError, MonthlySteps
@@ -87,7 +88,9 @@ def test_s2_run_with_yes_calls_the_trend_runner(
 ) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int]) -> int:
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
         seen["ids"] = [p.project_id for p in projects]
         seen["years"] = list(years)
         return 7
@@ -117,20 +120,76 @@ def test_s2_run_refuses_over_the_cap(
     assert "exceeds the cap" in capsys.readouterr().err
 
 
-def test_s2_run_checks_the_cap_against_the_whole_project_bbox(
+def test_s2_run_checks_the_cap_against_the_load_units(
     warehouse: Paths, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fail_run(*args: object, **kwargs: object) -> int:
-        raise AssertionError("the runner must not start over the cap")
+    seen: list[str] = []
 
-    monkeypatch.setattr(s2_trend, "run", fail_run)
-    base = ["--data-root", str(warehouse.root), "s2"]
-    only = ["--only", "EOP100754"]
-    # The per-load-unit estimate alone is under 100 GB, so only the loaded bbox refuses.
-    assert main([*base, "estimate", *only, "--cap-gb", "100"]) == 0
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
+        seen.extend(p.project_id for p in projects)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(warehouse.root), "s2", "run", "--yes", "--only", "EOP100754"]
+    # Under 100 GB per load unit; the whole project bounding box (no longer loaded) is over.
+    assert main([*args, "--cap-gb", "100"]) == 0
+    assert seen == ["EOP100754"]
     assert "within cap" in capsys.readouterr().out
-    assert main([*base, "run", "--yes", *only, "--cap-gb", "100"]) == 2
-    assert "whole project bounding boxes" in capsys.readouterr().err
+
+
+def _count(text: str, label: str) -> int:
+    match = re.search(rf"^{label}: ([\d,]+)$", text, re.MULTILINE)
+    assert match is not None, text
+    return int(match.group(1).replace(",", ""))
+
+
+def test_s2_estimate_uses_the_cea_extent_load_units(
+    warehouse: Paths, cea_paths: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    only = ["s2", "estimate", "--only", "EOP100754"]
+    assert main(["--data-root", str(warehouse.root), *only]) == 0
+    area_out = capsys.readouterr().out
+    assert main(["--data-root", str(cea_paths.root), *only]) == 0
+    cea_out = capsys.readouterr().out
+
+    assert _count(area_out, "load units") == 6
+    assert _count(area_out, "blocks") == 11
+    assert _count(cea_out, "load units") == 2
+    assert _count(cea_out, "blocks") < _count(area_out, "blocks")
+    assert "extent: 0 cea, 1 project_area" in area_out
+    assert "extent: 1 cea, 0 project_area" in cea_out
+
+    projects = [p for p in s2_trend.load_subset(cea_paths) if p.project_id == "EOP100754"]
+    expected = sum(
+        budget.project_blocks(u for p in projects for u in s2_trend.project_load_units(p)).values()
+    )
+    assert _count(cea_out, "blocks") == expected
+
+
+def test_s2_estimate_counts_projects_per_extent(
+    cea_paths: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--data-root", str(cea_paths.root), "s2", "estimate", "--full"]) == 0
+    assert "extent: 1 cea, 4 project_area" in capsys.readouterr().out
+
+
+def test_s2_run_hands_cea_extent_projects_to_run(
+    cea_paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
+        seen.extend((p.project_id, p.extent) for p in projects)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(cea_paths.root), "s2", "run", "--yes", "--only", "EOP100754"]
+    assert main(args) == 0
+    assert seen == [("EOP100754", s2_trend.EXTENT_CEA)]
 
 
 def test_s2_estimate_with_an_empty_selection(

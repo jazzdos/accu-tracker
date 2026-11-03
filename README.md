@@ -18,7 +18,7 @@ flowchart LR
   DUCK -->|dbt staging| STG["typed staging models"]
   STG -->|"dbt snapshot, once per as_of"| SNAP["snap_project (SCD2)"]
   SNAP --> DIM["dim_project<br/>dim_method"]
-  STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries"]
+  STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries<br/>cea_outside_project"]
   DEA["DEA Sentinel-2 ARD<br/>(STAC + S3)"] -->|"geoframe.dea via<br/>accu-tracker s2 run"| VEG["vegetation_trend.parquet"]
   VEG --> DUCK
   DUCK --> SUM["fct_vegetation_summary<br/>(Theil-Sen slope)"]
@@ -41,10 +41,13 @@ separate mapping files. Stage 1 uses the project areas. The join is one file, on
 downloads and a second join. The cost is that vegetation statistics are diluted by the
 uncredited land inside a project area (roads, remnant vegetation, land excluded from the
 method), so a flat NDVI trend over a project area does not mean the credited plantings failed.
-`missing_boundaries` lists the mapped projects that have no polygon at all. CEA ingestion is a
-stage-2 candidate. `accu-tracker ingest cea --yes` already fetches the CEA zips of the WA
-plantings subset as raw snapshots only (`raw/cea/<as_of>/<project_id>.zip`); nothing reads
-them yet. Their licence is unconfirmed, so `redistribute_public` is false.
+`missing_boundaries` lists the mapped projects that have no polygon at all.
+`accu-tracker ingest cea --yes` fetches the CEA zips of the WA plantings subset as raw
+snapshots, and `cea_outside_project` lists projects whose CEAs fall outside their project area
+(tolerance 0.1 ha, EPSG:3577). `accu-tracker s2 run` masks a project to the union of its CEA
+polygons when `curated/cea.parquet` holds them (`extent` is `cea` in `fct_vegetation_trend`) and
+to its project area otherwise (`project_area`), so the table can hold both extents. Their licence
+is unconfirmed, so `redistribute_public` is false.
 
 ## Quick start
 
@@ -63,11 +66,12 @@ accu-tracker dbt snapshot-all
 accu-tracker dbt build
 accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
-accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
-accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026
+accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026; also prints estimated and measured bytes per project with their ratio, a total, the first item's COG block size beside --block-size, and writes reports/s2_bytes_<UTC>.csv
+accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded as failed
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads

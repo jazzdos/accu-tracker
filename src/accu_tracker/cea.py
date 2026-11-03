@@ -9,7 +9,9 @@ zip per project and stores it as an append-only raw snapshot at
 Each fetch is logged in the data-root manifest and the first fetch adds one
 ``data/SOURCES.md`` row. Zips are stored as raw bytes only; reading their
 contents is read by ``curate_cea``, which writes one GeoParquet of every project's latest
-CEA polygons (EPSG:7844, with an EPSG:3577 area in hectares) to ``curated/cea.parquet``.
+CEA polygons (EPSG:7844, with an EPSG:3577 area in hectares) to ``curated/cea.parquet``,
+plus ``area_outside_project_ha_3577`` (the part of each CEA outside its project's polygon in
+the latest curated boundaries) and ``project_area_as_of``, both null without a polygon.
 Nothing here reaches the network unless the caller
 passes a ``fetch`` callable (the CLI does so only after ``--yes``).
 """
@@ -277,17 +279,48 @@ def _polygonal(geometry: BaseGeometry) -> MultiPolygon:
     return MultiPolygon(parts)
 
 
+def latest_boundaries_path(paths: Paths) -> Path | None:
+    """The newest curated boundaries parquet (its stem is the as_of), or ``None``."""
+    found = sorted(paths.boundaries_curated.glob("*.parquet"))
+    return found[-1] if found else None
+
+
+def outside_project_ha_3577(cea: gpd.GeoDataFrame, boundaries: gpd.GeoDataFrame) -> pd.Series:
+    """Hectares of each CEA row outside its project's polygon, in EPSG:3577.
+
+    NaN where the project has no polygon in ``boundaries``. Both inputs are EPSG:7844.
+    """
+    expect_epsg(cea.crs, STORAGE_EPSG)
+    expect_epsg(boundaries.crs, STORAGE_EPSG)
+    if boundaries["project_id"].duplicated().any():
+        raise ValueError("boundaries project_id is not unique")
+    cea_area = cea.to_crs(AREA_EPSG)
+    project_area = boundaries.to_crs(AREA_EPSG)
+    expect_epsg(cea_area.crs, AREA_EPSG)
+    expect_epsg(project_area.crs, AREA_EPSG)
+    parcels = project_area.set_index("project_id").geometry.reindex(cea["project_id"])
+    parcels.index = cea.index
+    outside = cea_area.geometry.difference(gpd.GeoSeries(parcels, crs=project_area.crs))
+    return pd.Series(outside.area / 10_000, index=cea.index, dtype="float64")
+
+
 @dataclass(frozen=True)
 class CeaCurated:
     frame: gpd.GeoDataFrame
     repaired: int
     projects: int
     path: Path
+    boundaries_as_of: str | None = None
 
     def summary(self) -> str:
+        outside = (
+            f"outside area against boundaries {self.boundaries_as_of}"
+            if self.boundaries_as_of is not None
+            else "outside area not computed"
+        )
         return (
             f"cea: {len(self.frame)} polygons from {self.projects} projects, "
-            f"{self.repaired} repaired -> {self.path}"
+            f"{self.repaired} repaired, {outside} -> {self.path}"
         )
 
 
@@ -315,8 +348,29 @@ def curate_cea(paths: Paths, out_path: Path | None = None) -> CeaCurated:
     out["area_units"] = "ha"
     out = out.sort_values(["project_id", "feature_index"], ignore_index=True)
     expect_epsg(out.crs, STORAGE_EPSG)
+    boundaries_path = latest_boundaries_path(paths)
+    position = out.columns.get_loc("area_ha_3577") + 1
+    if boundaries_path is None:
+        out.insert(position, "area_outside_project_ha_3577", float("nan"))
+        out.insert(position + 1, "project_area_as_of", pd.Series([None] * len(out), dtype=object))
+    else:
+        boundaries = gpd.read_parquet(boundaries_path, columns=["project_id", "geometry"])
+        outside = outside_project_ha_3577(out, boundaries)
+        has_polygon = out["project_id"].isin(boundaries["project_id"])
+        out.insert(position, "area_outside_project_ha_3577", outside)
+        out.insert(
+            position + 1,
+            "project_area_as_of",
+            pd.Series(boundaries_path.stem, index=out.index, dtype=object).where(has_polygon, None),
+        )
     target = out_path or paths.cea_parquet
     target.parent.mkdir(parents=True, exist_ok=True)
     out.to_parquet(target, index=False)
     repaired = int(out["geometry_repaired"].sum())
-    return CeaCurated(frame=out, repaired=repaired, projects=len(project_ids), path=target)
+    return CeaCurated(
+        frame=out,
+        repaired=repaired,
+        projects=len(project_ids),
+        path=target,
+        boundaries_as_of=None if boundaries_path is None else boundaries_path.stem,
+    )

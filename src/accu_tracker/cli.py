@@ -12,18 +12,16 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
-import geopandas as gpd
-
 from accu_tracker import budget, preflip, s2_trend, upload
-from accu_tracker.boundaries import STORAGE_EPSG, curate
+from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
-from accu_tracker.load_units import explode_parcels, group_load_units
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
@@ -94,9 +92,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     monthly = groups.add_parser(
         "monthly",
-        help="refresh everything: ingest, curate, load, dbt snapshot-all, dbt build",
+        help=(
+            "refresh everything: ingest, curate, load, dbt snapshot-all, dbt build, "
+            "optionally export and upload"
+        ),
     )
     monthly.add_argument("--yes", action="store_true", help="allow the downloads")
+    monthly.add_argument(
+        "--publish",
+        action="store_true",
+        help="after dbt build, export and upload "
+        "(needs ACCU_TRACKER_UPLOAD_BUCKET and ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION)",
+    )
     monthly.add_argument("--sources", type=Path, default=SOURCES_MD)
     monthly.add_argument("--project-dir", type=Path, default=PROJECT_DIR)
 
@@ -154,6 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
         )
         if command == "run":
             sub.add_argument("--yes", action="store_true", help="allow the download")
+            sub.add_argument(
+                "--retry-failed",
+                action="store_true",
+                help="rerun only the project-years recorded as failed, replacing their rows, "
+                "and skip everything else; still needs --yes",
+            )
     return parser
 
 
@@ -273,7 +286,9 @@ def _monthly(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
-    steps = default_steps(paths, sources_md=args.sources, project_dir=args.project_dir)
+    steps = default_steps(
+        paths, sources_md=args.sources, project_dir=args.project_dir, publish=args.publish
+    )
     return run_monthly(paths, fetch=http_fetch, steps=steps)
 
 
@@ -334,20 +349,7 @@ def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Pr
 
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     projects = _select_projects(args, paths)
-    boundaries = gpd.GeoDataFrame(
-        {
-            "project_id": [p.project_id for p in projects],
-            "geometry": [
-                gpd.GeoSeries([p.geometry], crs=p.geometry_crs).to_crs(epsg=STORAGE_EPSG).iloc[0]
-                for p in projects
-            ],
-        },
-        geometry="geometry",
-        crs=STORAGE_EPSG,
-    )
-    units = (
-        group_load_units(explode_parcels(boundaries), budget.LOAD_UNIT_BUFFER_M) if projects else []
-    )
+    units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
     options = {
         "block_px": args.block_size,
         "years": args.years,
@@ -355,25 +357,36 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         "cap_gb": args.cap_gb,
         "project_count": len(projects),
     }
+    # s2_trend.run loads one load unit at a time and builds them with the same function
+    # (project_load_units, so the same extent geometry and default buffer): the per-unit
+    # estimate is the footprint the cap guards.
     estimate = budget.estimate(units, **options)
-    # s2_trend.project_year loads the whole project bbox, not one unit at a time, so the
-    # run cap is checked against that larger footprint until it loads per unit.
-    loaded = budget.estimate(budget.whole_project_units(units), **options)
     print(estimate.summary())
+    n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
+    print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
     if args.command == "estimate":
         return 0
     if not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
-    if estimate.over_cap or loaded.over_cap:
+    if estimate.over_cap:
         print(
-            f"estimate exceeds the cap of {args.cap_gb} GB (per load unit "
-            f"{budget.format_bytes(estimate.total_bytes)}, whole project bounding boxes as loaded "
-            f"{budget.format_bytes(loaded.total_bytes)}); raise --cap-gb or shrink the selection",
+            f"estimate {budget.format_bytes(estimate.total_bytes)} exceeds the cap of "
+            f"{args.cap_gb} GB; raise --cap-gb or shrink the selection",
             file=sys.stderr,
         )
         return 2
-    written = s2_trend.run(paths, projects, args.years)
+    metering = s2_trend.Metering(
+        counter=s2_trend.gdal_network_counter(),
+        block_size=s2_trend.read_cog_block_size,
+        report=paths.reports / f"s2_bytes_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv",
+        block_px=args.block_size,
+        observations=args.observations,
+    )
+    if args.retry_failed:
+        written = s2_trend.run(paths, projects, args.years, retry_failed=True, metering=metering)
+    else:
+        written = s2_trend.run(paths, projects, args.years, metering=metering)
     print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
     return 0
 

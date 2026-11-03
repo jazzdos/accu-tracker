@@ -1,9 +1,12 @@
+import csv
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, box
+from shapely.geometry.base import BaseGeometry
 
-from accu_tracker import budget
+from accu_tracker import budget, s2_trend
 from accu_tracker.load_units import LoadUnit
 
 
@@ -113,16 +116,115 @@ def test_summary_states_block_size_cap_and_approximation() -> None:
     assert "EPSG:3577" in text
 
 
-def test_whole_project_units_span_each_projects_units() -> None:
+def _extent_project(extent: str, geometry: BaseGeometry) -> s2_trend.Project:
+    return s2_trend.Project(
+        project_id="P1",
+        method_family=None,
+        registration_year=2018,
+        area_ha=100.0,
+        geometry=geometry,
+        geometry_crs=7844,
+        extent=extent,
+    )
+
+
+def test_blocks_and_units_follow_the_extent_geometry() -> None:
+    # Three parcels about 10 km apart (far beyond the 100 m load unit buffer) in WA, in
+    # EPSG:7844 degrees; the CEA extent is a small sub-polygon of the first.
+    parcels = MultiPolygon(
+        [
+            box(116.00, -32.00, 116.01, -31.99),
+            box(116.10, -32.00, 116.11, -31.99),
+            box(116.20, -32.00, 116.21, -31.99),
+        ]
+    )
+    cea = box(116.002, -31.998, 116.004, -31.996)
+    parcel_project = _extent_project(s2_trend.EXTENT_PROJECT_AREA, parcels)
+    cea_project = _extent_project(s2_trend.EXTENT_CEA, cea)
+
+    parcel_units = s2_trend.project_load_units(parcel_project)
+    cea_units = s2_trend.project_load_units(cea_project)
+    assert len(parcel_units) == 3
+    assert len(cea_units) == 1
+
+    parcel_blocks = budget.project_blocks(parcel_units)["P1"]
+    cea_blocks = budget.project_blocks(cea_units)["P1"]
+    assert cea_blocks < parcel_blocks
+
+    parcel_estimate = budget.estimate(parcel_units, project_count=1)
+    cea_estimate = budget.estimate(cea_units, project_count=1)
+    assert (parcel_estimate.unit_count, parcel_estimate.blocks) == (3, parcel_blocks)
+    assert (cea_estimate.unit_count, cea_estimate.blocks) == (1, cea_blocks)
+    assert cea_estimate.total_bytes < parcel_estimate.total_bytes
+
+
+def test_project_bytes_follows_the_block_formula() -> None:
     units = [
-        _unit("A", (0, 0, 100, 100)),
-        _unit("A", (20_000, 20_000, 20_100, 20_100)),
-        _unit("B", (0, 0, 100, 100)),
+        _unit("A", (100, 100, 900, 900)),  # 1 block
+        _unit("A", (5000, 100, 5200, 900)),  # 2 blocks
+        _unit("B", (5000, 5000, 5200, 5200)),  # 4 blocks
     ]
-    merged = budget.whole_project_units(units)
-    assert [(u.project_id, u.bbox) for u in merged] == [
-        ("A", (0, 0, 20_100, 20_100)),
-        ("B", (0, 0, 100, 100)),
-    ]
-    assert budget.project_blocks(merged) == {"A": 16, "B": 1}
-    assert budget.project_blocks(units) == {"A": 2, "B": 1}
+    per_block = 512**2 * 3 * 25 * 5
+    assert budget.project_bytes(units, years=3, observations=25) == {
+        "A": 3 * per_block,
+        "B": 4 * per_block,
+    }
+    blocks_256 = budget.project_blocks(units, 256)
+    per_block_256 = 256**2 * 3 * 25 * 5
+    assert budget.project_bytes(units, block_px=256, years=3, observations=25) == {
+        project: count * per_block_256 for project, count in blocks_256.items()
+    }
+    total = sum(budget.project_bytes(units, years=3, observations=25).values())
+    assert total == budget.estimate(units, years=range(3), observations=25).total_bytes
+
+
+def test_measured_bytes_ratio_and_line() -> None:
+    row = budget.MeasuredBytes("A", 2, 1000, 500)
+    assert row.ratio == 0.5
+    assert row.line() == "A: 2 years, estimated 1000.0 B, measured 500.0 B, ratio 0.500"
+    empty = budget.MeasuredBytes("B", 1, 0, 10)
+    assert empty.ratio is None
+    assert empty.line().endswith("ratio n/a")
+
+
+def test_measured_total_line_sums_the_projects() -> None:
+    rows = [budget.MeasuredBytes("A", 2, 1000, 500), budget.MeasuredBytes("B", 1, 3000, 1500)]
+    assert budget.measured_total_line(rows) == (
+        f"total: 2 projects, estimated {budget.format_bytes(4000)}, "
+        f"measured {budget.format_bytes(2000)}, ratio 0.500"
+    )
+    assert budget.measured_total_line([]) == (
+        "total: 0 projects, estimated 0.0 B, measured 0.0 B, ratio n/a"
+    )
+
+
+def test_block_size_line_flags_a_mismatch_on_one_line() -> None:
+    mismatch = budget.block_size_line(512, (1024, 1024))
+    assert "\n" not in mismatch
+    for part in ("configured 512 px", "1024x1024", "MISMATCH", "--block-size 1024"):
+        assert part in mismatch
+    match = budget.block_size_line(512, (512, 512))
+    assert match.endswith("match")
+    assert "MISMATCH" not in match
+    assert "not read (no search returned items)" in budget.block_size_line(
+        512, None, "no search returned items"
+    )
+
+
+def test_write_measured_csv_writes_one_row_per_project(tmp_path: Path) -> None:
+    path = tmp_path / "reports" / "nested" / "b.csv"
+    rows = [budget.MeasuredBytes("A", 2, 1000, 500), budget.MeasuredBytes("B", 1, 0, 10)]
+    budget.write_measured_csv(rows, path)
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == list(budget.MEASURED_COLUMNS)
+        written = list(reader)
+    assert [r["project_id"] for r in written] == ["A", "B"]
+    assert [int(r["years"]) for r in written] == [2, 1]
+    assert [int(r["estimated_bytes"]) for r in written] == [1000, 0]
+    assert [int(r["measured_bytes"]) for r in written] == [500, 10]
+    assert float(written[0]["ratio"]) == pytest.approx(0.5)
+    assert written[1]["ratio"] == ""
+    budget.write_measured_csv(rows[:1], path)
+    with path.open(newline="") as handle:
+        assert len(list(csv.DictReader(handle))) == 1

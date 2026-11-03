@@ -1,6 +1,7 @@
 import csv
 import io
 import shutil
+from dataclasses import fields
 from pathlib import Path
 
 import duckdb
@@ -8,11 +9,12 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
+from accu_tracker import s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
-from accu_tracker.load import load_all
+from accu_tracker.load import VEGETATION_TREND_DDL, load_all
 from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS, check_header
 from tests.fixture_root import build_fixture_root
 
@@ -90,6 +92,9 @@ def test_load_all_builds_the_raw_schema(paths: Paths) -> None:
         )
         assert trend_types["window_start"] == "DATE"
         assert trend_types["run_at"] == "TIMESTAMP"
+        assert trend_types["extent"] == "VARCHAR"
+        assert trend_types["load_units"] == "INTEGER"
+        assert trend_types["valid_pixels"] == "BIGINT"
     finally:
         con.close()
 
@@ -124,6 +129,8 @@ def test_load_all_loads_curated_cea_without_geometry(cea_paths: Paths) -> None:
             ).fetchall()
         )
         assert types["as_of"] == "DATE"
+        assert types["area_outside_project_ha_3577"] == "DOUBLE"
+        assert types["project_area_as_of"] == "VARCHAR"
         assert "geometry" not in types
         assert con.sql("select distinct as_of::varchar from raw.cea").fetchall() == [
             ("2026-11-01",)
@@ -136,6 +143,36 @@ def test_load_all_loads_curated_cea_without_geometry(cea_paths: Paths) -> None:
     areas = [row[0] for row in rows]
     assert all(area > 0 for area in areas)
     assert areas == pytest.approx(list(expected["area_ha_3577"]), abs=1e-9)
+
+
+def test_load_all_loads_a_cea_parquet_without_the_outside_columns(cea_paths: Paths) -> None:
+    old = gpd.read_parquet(cea_paths.cea_parquet).drop(
+        columns=["area_outside_project_ha_3577", "project_area_as_of"]
+    )
+    old.to_parquet(cea_paths.cea_parquet, index=False)
+    assert load_all(cea_paths)["cea"] == 2
+    con = duckdb.connect(str(cea_paths.duckdb), read_only=True)
+    try:
+        assert con.sql(
+            "select count(*), count(area_outside_project_ha_3577), count(project_area_as_of) "
+            "from raw.cea"
+        ).fetchone() == (2, 0, 0)
+    finally:
+        con.close()
+
+
+def test_load_all_keeps_the_outside_area_from_curate(cea_paths: Paths) -> None:
+    load_all(cea_paths)
+    con = duckdb.connect(str(cea_paths.duckdb), read_only=True)
+    try:
+        rows = con.sql(
+            "select area_outside_project_ha_3577 < 0.001, "
+            "area_outside_project_ha_3577 > 3.5, project_area_as_of "
+            "from raw.cea order by feature_index"
+        ).fetchall()
+    finally:
+        con.close()
+    assert rows == [(True, False, "2026-09-17"), (False, True, "2026-09-17")]
 
 
 def test_load_cli_prints_the_cea_count(
@@ -266,3 +303,53 @@ def test_every_known_layout_loads(paths: Paths) -> None:
         expected = None if layout in ("2024-04", "2024-10") else "n/a"
         rows = _snapshot_rows(paths, as_of, "project_id, agent")
         assert rows == [("EOP100754", expected)], layout
+
+
+def test_vegetation_trend_ddl_matches_trend_row() -> None:
+    con = duckdb.connect()
+    try:
+        con.execute("create schema raw")
+        con.execute(VEGETATION_TREND_DDL)
+        columns = [
+            row[0]
+            for row in con.sql(
+                "select column_name from information_schema.columns "
+                "where table_schema = 'raw' and table_name = 'vegetation_trend' "
+                "order by ordinal_position"
+            ).fetchall()
+        ]
+    finally:
+        con.close()
+    assert columns == [field.name for field in fields(s2_trend.TrendRow)]
+
+
+def _trend_rows(paths: Paths) -> list[tuple[object, ...]]:
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.sql(
+            "select project_id, year, extent, load_units, valid_pixels "
+            "from raw.vegetation_trend order by project_id, year"
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def test_load_fills_the_pooling_columns_of_a_file_written_before_pooling(paths: Paths) -> None:
+    legacy = pd.read_parquet(paths.vegetation_trend)
+    assert "extent" not in legacy.columns  # the committed fixture predates pooling
+    load_all(paths)
+    filled = s2_trend.with_trend_defaults(legacy).sort_values(["project_id", "year"])
+    expected = [
+        (r.project_id, r.year, r.extent, r.load_units, r.valid_pixels) for r in filled.itertuples()
+    ]
+    assert _trend_rows(paths) == expected
+    assert {row[2:] for row in expected} == {("project_area", 1, 10_800)}
+
+
+def test_load_keeps_the_pooling_columns_of_a_pooled_file(paths: Paths) -> None:
+    table = s2_trend.with_trend_defaults(pd.read_parquet(paths.vegetation_trend))
+    table["load_units"] = 3
+    table["valid_pixels"] = 7
+    table.to_parquet(paths.vegetation_trend, index=False)
+    load_all(paths)
+    assert {row[2:] for row in _trend_rows(paths)} == {("project_area", 3, 7)}
