@@ -27,6 +27,7 @@ from tests.fixture_root import (
     REGISTER_FILENAME,
     VEGETATION_CSV,
     build_fixture_root,
+    write_vegetation_parquet,
 )
 
 POOLING_COLUMNS = ("extent", "load_units", "valid_pixels", "baseline_available")
@@ -292,3 +293,143 @@ def test_cea_project_load_units_match_its_cea_units(extent_warehouse: Paths) -> 
     project = next(p for p in s2_trend.load_subset(extent_warehouse) if p.project_id == CEA_PROJECT)
     assert project.extent == "cea"
     assert rows == [(2,)] == [(len(s2_trend.project_load_units(project)),)]
+
+
+FAILED_PROJECT = "ERF101309"
+FAILED_YEAR = 2019
+FAILED_YEARS = range(2017, 2022)
+
+
+@pytest.fixture(scope="module")
+def failed_warehouse(cea_paths: Paths, tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """A warehouse whose trend table has one failed project-year, from ``s2_trend.run`` on fakes.
+
+    The load fake raises for FAILED_PROJECT in FAILED_YEAR only: the search fake records the
+    window and box of the latest search, and the load that follows it is the one that fails.
+    """
+    root = tmp_path_factory.mktemp("failed-warehouse") / "root"
+    shutil.copytree(cea_paths.root, root)
+    paths = Paths(root=root)
+    paths.vegetation_trend.unlink()
+    projects = s2_trend.load_subset(paths)
+    target = next(p for p in projects if p.project_id == FAILED_PROJECT)
+    target_boxes = {
+        s2_trend._lonlat_bbox(unit.geometry, unit.crs_epsg)
+        for unit in s2_trend.project_load_units(target)
+    }
+    last: dict[str, object] = {}
+
+    def search(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+        last["bbox"], last["window"] = tuple(bbox), datetime
+        return _fake_search(collections, bbox, datetime, **kwargs)
+
+    def load(items, bands, *, crs, resolution, bbox):  # type: ignore[no-untyped-def]
+        if tuple(bbox) in target_boxes and str(last["window"]).startswith(str(FAILED_YEAR)):
+            raise RuntimeError("simulated STAC failure")
+        return _fake_load(items, bands, crs=crs, resolution=resolution, bbox=bbox)
+
+    s2_trend.run(paths, projects, FAILED_YEARS, search=search, load=load)
+    load_all(paths)
+    snapshot_all(paths)
+    build(paths)
+    return paths
+
+
+def test_a_failed_project_year_stays_in_raw_but_not_in_the_mart(failed_warehouse: Paths) -> None:
+    raw = _extent_rows(
+        failed_warehouse,
+        "select status, failure, ndvi_median from raw.vegetation_trend "
+        f"where project_id = '{FAILED_PROJECT}' and year = {FAILED_YEAR}",
+    )
+    assert len(raw) == 1
+    status, failure, median = raw[0]
+    assert status == "failed"
+    assert failure is not None and failure.endswith("=RuntimeError")
+    assert median is None
+    mart = _extent_rows(
+        failed_warehouse,
+        "select project_id, year from marts.fct_vegetation_trend "
+        f"where project_id = '{FAILED_PROJECT}' and year = {FAILED_YEAR}",
+    )
+    assert mart == []
+
+
+def test_the_mart_holds_every_other_project_year(failed_warehouse: Paths) -> None:
+    rows = _extent_rows(failed_warehouse, "select project_id, year from marts.fct_vegetation_trend")
+    projects = [CEA_PROJECT, *OTHER_PROJECTS]
+    expected = {(p, y) for p in projects for y in FAILED_YEARS} - {(FAILED_PROJECT, FAILED_YEAR)}
+    assert len(rows) == len(expected)
+    assert set(rows) == expected
+
+
+def test_the_mart_columns_do_not_gain_status_or_failure(failed_warehouse: Paths) -> None:
+    columns = {
+        name
+        for (name,) in _extent_rows(
+            failed_warehouse,
+            "select column_name from information_schema.columns "
+            "where table_schema = 'marts' and table_name = 'fct_vegetation_trend'",
+        )
+    }
+    assert "status" not in columns and "failure" not in columns
+    assert columns == {
+        "project_id", "year", "extent", "load_units", "ndvi_median", "ndvi_mean",
+        "valid_fraction", "pixel_count", "valid_pixels", "observation_count", "item_ids",
+        "crs", "resolution_m", "window_start", "window_end", "run_at", "baseline_available",
+    }  # fmt: skip
+
+
+def test_ndvi_median_not_null_test_passes_with_a_failed_row_in_raw(
+    failed_warehouse: Paths, tmp_path: Path
+) -> None:
+    copy = Paths(root=tmp_path, duckdb_override=tmp_path / "accu.duckdb")
+    shutil.copyfile(failed_warehouse.duckdb, copy.duckdb)
+    run_dbt(["test", "--select", "fct_vegetation_trend"], paths=copy)
+
+
+def test_ndvi_median_not_null_test_catches_a_null_median(
+    failed_warehouse: Paths, tmp_path: Path
+) -> None:
+    copy = Paths(root=tmp_path, duckdb_override=tmp_path / "accu.duckdb")
+    shutil.copyfile(failed_warehouse.duckdb, copy.duckdb)
+    con = duckdb.connect(str(copy.duckdb))
+    try:
+        con.execute(
+            "insert into marts.fct_vegetation_trend "
+            "select * replace (null::double as ndvi_median, 2030 as year) "
+            "from marts.fct_vegetation_trend where project_id = 'ERF101365' and year = 2018"
+        )
+    finally:
+        con.close()
+    with pytest.raises(DbtError) as failure:
+        run_dbt(["test", "--select", "fct_vegetation_trend"], paths=copy)
+    assert "not_null_fct_vegetation_trend_ndvi_median" in str(failure.value)
+
+
+def test_a_legacy_null_median_row_stays_out_of_the_mart(
+    failed_warehouse: Paths, tmp_path: Path
+) -> None:
+    """A results file from before failures were recorded: its null-median year is a failure."""
+    root = tmp_path / "root"
+    shutil.copytree(failed_warehouse.root, root)
+    paths = Paths(root=root)
+    write_vegetation_parquet(paths.vegetation_trend)
+    table = pd.read_parquet(paths.vegetation_trend)
+    no_pixels = table["year"] == 2018
+    table.loc[no_pixels, ["ndvi_median", "ndvi_mean"]] = float("nan")
+    table.loc[no_pixels, "valid_fraction"] = 0.0
+    table.to_parquet(paths.vegetation_trend, index=False)
+    load_all(paths)
+    snapshot_all(paths)
+    build(paths)  # dbt build runs the not_null test on ndvi_median
+    raw = _extent_rows(
+        paths,
+        "select status, failure from raw.vegetation_trend "
+        "where project_id = 'ERF101365' and year = 2018",
+    )
+    assert raw == [("failed", "legacy=no_valid_pixels")]
+    mart = _extent_rows(
+        paths,
+        "select year from marts.fct_vegetation_trend where project_id = 'ERF101365'",
+    )
+    assert 2018 not in {year for (year,) in mart} and 2017 in {year for (year,) in mart}

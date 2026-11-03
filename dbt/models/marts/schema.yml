@@ -74,7 +74,8 @@ models:
     description: >-
       One row per project and year: NDVI statistics over the valid pixels of all the
       project's load units, the extent they were masked to, and whether a Sentinel-2
-      year before registration exists (baseline_available).
+      year before registration exists (baseline_available). Project-years that failed in
+      `accu-tracker s2 run` (status 'failed') are excluded; they stay in raw.vegetation_trend.
     tests:
       - unique:
           column_name: "project_id || ':' || cast(year as varchar)"
@@ -92,6 +93,8 @@ models:
           - not_null
           - accepted_values:
               values: ["cea", "project_area"]
+      - name: ndvi_median
+        tests: [not_null]
       - name: load_units
         tests: [not_null]
       - name: valid_pixels

@@ -12,6 +12,12 @@ annual median is masked to its parcels, and the valid pixel values of all units 
 before one median and mean, so a project-year is still one row. ``project_year`` loads the
 whole project bounding box once and stays as the stage-1 reference.
 
+A unit-year that cannot be searched, loaded or summarised does not stop the run. The
+project-year keeps its row with ``status`` ``failed``, null statistics and ``failure`` naming
+the first failing unit and its error class (``unit_id=error_class``, entries joined by
+``;``). A normal ``run`` skips ok and failed project-years alike; ``retry_failed`` reruns the
+failed ones and replaces their rows. ``run`` ends by printing the failure counts by class.
+
 Extent: a project's vegetation geometry is the union of its CEA polygons (``curated/cea.parquet``)
 where one exists, and its project-area polygon otherwise; ``Project.extent`` and the ``extent``
 column of every row record which (``cea`` or ``project_area``).
@@ -22,7 +28,7 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, date, datetime
 
 import duckdb
@@ -33,7 +39,6 @@ import pystac
 import shapely
 import xarray as xr
 from geoframe import dea, expect_epsg
-from odc.geo.geobox import GeoBox
 from rasterio.features import geometry_mask
 from shapely.geometry.base import BaseGeometry
 
@@ -51,6 +56,11 @@ STATES = ("Western Australia",)
 FAMILIES = ("environmental plantings", "plantation forestry", "other vegetation")
 EXTENT_PROJECT_AREA = "project_area"
 EXTENT_CEA = "cea"
+STATUS_OK = "ok"
+STATUS_FAILED = "failed"
+ERROR_NO_ITEMS = "no_items"
+ERROR_NO_VALID_PIXELS = "no_valid_pixels"
+LEGACY_FAILURE = f"legacy={ERROR_NO_VALID_PIXELS}"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
@@ -92,6 +102,10 @@ class TrendRow:
     row, ``pixel_count`` the pixels inside the extent and ``valid_pixels`` those with an
     annual median, pooled over every load unit. ``observation_count`` counts distinct
     acquisition times over the loads.
+
+    ``status`` is ``ok`` or ``failed``. A failed row has null statistics, zero counts and
+    ``failure`` set to ``unit_id=error_class`` entries joined by ``;`` (the unit id is its
+    parcel ids joined by ``+``); an ok row has a non-null ``ndvi_median`` and no ``failure``.
     """
 
     project_id: str
@@ -100,7 +114,7 @@ class TrendRow:
     load_units: int
     ndvi_median: float | None
     ndvi_mean: float | None
-    valid_fraction: float
+    valid_fraction: float | None
     pixel_count: int
     valid_pixels: int
     observation_count: int
@@ -110,6 +124,8 @@ class TrendRow:
     window_start: date
     window_end: date
     run_at: datetime
+    status: str = STATUS_OK
+    failure: str | None = None
 
 
 def ndvi(ds: xr.Dataset) -> xr.DataArray:
@@ -151,16 +167,6 @@ def _inside_values(
         raise ValueError(f"expected a 2-D array of shape {inside.shape}, got {values.shape}")
     selected = values[inside]
     return int(inside.sum()), selected[np.isfinite(selected)]
-
-
-def _unit_pixel_count(geometry: BaseGeometry, crs_epsg: int) -> int:
-    """Pixels of the 10 m EPSG:3577 grid inside ``geometry`` (centre rule), with no raster load."""
-    gbox = GeoBox.from_bbox(geometry.bounds, crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M)
-    projected = gpd.GeoSeries([geometry], crs=crs_epsg).to_crs(epsg=GRID_EPSG)
-    inside = geometry_mask(
-        [projected.iloc[0]], out_shape=gbox.shape.yx, transform=gbox.affine, invert=True
-    )
-    return int(inside.sum())
 
 
 def summarise(valid: np.ndarray, pixel_count: int) -> ZonalStats:
@@ -351,6 +357,61 @@ def project_load_units(project: Project, *, buffer_m: float = LOAD_UNIT_BUFFER_M
     return group_load_units(explode_parcels(frame), buffer_m)
 
 
+@dataclass(frozen=True)
+class _UnitResult:
+    pixel_count: int
+    valid: np.ndarray
+    times: set[np.datetime64]
+    item_ids: list[str]
+    crs: str
+
+
+def _load_unit(unit: LoadUnit, year: int, search: SearchFn, load: LoadFn) -> _UnitResult | None:
+    """Search, load and mask one load unit; ``None`` when the search finds no items."""
+    bbox = _lonlat_bbox(unit.geometry, unit.crs_epsg)
+    items = search(dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER)
+    if len(items) == 0:
+        return None
+    ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
+    count, valid = _inside_values(annual_median(ndvi(ds)), unit.geometry, unit.crs_epsg)
+    ids = str(ds.attrs.get("geoframe:item_ids", ""))
+    return _UnitResult(
+        pixel_count=count,
+        valid=valid,
+        times=set(np.asarray(ds["time"].values)),
+        item_ids=[i for i in ids.split(",") if i],
+        crs=str(ds.attrs.get("geoframe:crs", "")),
+    )
+
+
+def _unit_id(unit: LoadUnit) -> str:
+    return "+".join(unit.parcel_ids)
+
+
+def failure_classes(failure: str | None) -> list[str]:
+    """The error classes in a ``failure`` string (``unit_id=error_class`` entries, ``;`` apart)."""
+    if not failure:
+        return []
+    return [entry.rsplit("=", 1)[1] for entry in failure.split(";") if entry]
+
+
+def _failed_row(
+    project: Project, year: int, units: Sequence[LoadUnit], failure: str, run_at: datetime
+) -> TrendRow:
+    row = _trend_row(
+        project.project_id,
+        year,
+        ZonalStats(None, None, 0.0, 0, 0),
+        load_units=len(units),
+        observation_count=0,
+        item_ids="",
+        crs=f"EPSG:{GRID_EPSG}",
+        run_at=run_at,
+        extent=project.extent,
+    )
+    return replace(row, valid_fraction=None, status=STATUS_FAILED, failure=failure)
+
+
 def pooled_project_year(
     project: Project,
     year: int,
@@ -366,10 +427,18 @@ def pooled_project_year(
     EPSG:3577 10 m grid for the load), and its annual median is masked to the unit's
     polygons (parts of the project's extent geometry, CEA or project area). The masked
     values of every unit are concatenated before the median and mean, so the median is
-    over pixels, not over unit medians. A unit whose search returns no items adds its
-    in-extent pixels (counted on its own 10 m grid, no load) to ``pixel_count`` and no
-    valid values, so ``valid_fraction`` falls accordingly.
-    ``units`` defaults to ``project_load_units(project)``.
+    over pixels, not over unit medians. ``units`` defaults to ``project_load_units(project)``.
+
+    A project-year with a failing unit comes back as a row with ``status`` ``failed`` instead
+    of raising. A unit fails with class ``no_items`` when its search returns nothing (it is
+    then not loaded), and otherwise with the class name of the exception its search, load,
+    NDVI or masking raised. The first failing unit ends the project-year, so later units are
+    not loaded (the connection is metered); ``failure`` names that unit. If every unit
+    succeeds but no pixel is valid (all masked, or no pixel centre inside the extent) the row
+    fails with class ``no_valid_pixels`` for every unit, because an ok row must have a
+    non-null ``ndvi_median``; ``run(retry_failed=True)`` reruns these too. Invalid arguments
+    (no units, a unit of another project, a CRS other than EPSG:3577) still raise
+    ``ValueError``.
     """
     stamp = run_at or datetime.now(UTC)
     chosen = list(project_load_units(project) if units is None else units)
@@ -385,22 +454,24 @@ def pooled_project_year(
     item_ids: dict[str, None] = {}
     crs = f"EPSG:{GRID_EPSG}"
     for unit in chosen:
-        bbox = _lonlat_bbox(unit.geometry, unit.crs_epsg)
-        items = search(
-            dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER
-        )
-        if len(items) == 0:
-            pixel_count += _unit_pixel_count(unit.geometry, unit.crs_epsg)
-            continue
-        ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
-        count, valid = _inside_values(annual_median(ndvi(ds)), unit.geometry, unit.crs_epsg)
-        pixel_count += count
-        pooled.append(valid)
-        times.update(np.asarray(ds["time"].values))
-        ids = str(ds.attrs.get("geoframe:item_ids", ""))
-        item_ids.update(dict.fromkeys(i for i in ids.split(",") if i))
-        crs = str(ds.attrs.get("geoframe:crs", crs))
-    values = np.concatenate(pooled) if pooled else np.empty(0)
+        try:
+            result = _load_unit(unit, year, search, load)
+        except Exception as exc:
+            return _failed_row(
+                project, year, chosen, f"{_unit_id(unit)}={type(exc).__name__}", stamp
+            )
+        if result is None:
+            failure = f"{_unit_id(unit)}={ERROR_NO_ITEMS}"
+            return _failed_row(project, year, chosen, failure, stamp)
+        pixel_count += result.pixel_count
+        pooled.append(result.valid)
+        times.update(result.times)
+        item_ids.update(dict.fromkeys(result.item_ids))
+        crs = result.crs or crs
+    values = np.concatenate(pooled)
+    if values.size == 0:
+        failure = ";".join(f"{_unit_id(unit)}={ERROR_NO_VALID_PIXELS}" for unit in chosen)
+        return _failed_row(project, year, chosen, failure, stamp)
     return _trend_row(
         project.project_id,
         year,
@@ -434,6 +505,12 @@ def with_trend_defaults(frame: pd.DataFrame) -> pd.DataFrame:
     Their rows came from ``project_year``, one load of the whole project area, so the
     defaults are ``project_area``, 1 and ``round(valid_fraction * pixel_count)``, which is
     exact because ``valid_fraction`` was computed as valid pixels over ``pixel_count``.
+    Results written before failures were recorded have no ``status`` or ``failure``. A row
+    with a median is a finished one (``ok``, null failure); a row with a null median was an
+    old no-items or no-valid-pixel year, so it reads as ``failed`` with failure
+    ``legacy=no_valid_pixels``, which keeps it out of the mart and lets ``--retry-failed``
+    rerun it. A failed row's null
+    ``valid_fraction`` is NaN in the float column.
     Window dates become ``datetime.date`` and ``run_at`` a UTC timestamp (naive values are
     read as UTC), so old and new rows concatenate into one parquet schema.
     ``load.load_vegetation_trend`` fills the same defaults in SQL.
@@ -444,11 +521,40 @@ def with_trend_defaults(frame: pd.DataFrame) -> pd.DataFrame:
     if "load_units" not in out.columns:
         out["load_units"] = 1
     if "valid_pixels" not in out.columns:
-        out["valid_pixels"] = (out["valid_fraction"] * out["pixel_count"]).round()
+        out["valid_pixels"] = (out["valid_fraction"] * out["pixel_count"]).round().fillna(0)
+    legacy_failed = out["ndvi_median"].isna()
+    if "status" not in out.columns:
+        out["status"] = pd.Series(
+            np.where(legacy_failed, STATUS_FAILED, STATUS_OK), index=out.index, dtype=object
+        )
+        if "failure" not in out.columns:
+            out["failure"] = pd.Series(
+                [LEGACY_FAILURE if failed else None for failed in legacy_failed],
+                index=out.index,
+                dtype=object,
+            )
+    if "failure" not in out.columns:
+        out["failure"] = pd.Series([None] * len(out), index=out.index, dtype=object)
     for column in ("window_start", "window_end"):
         out[column] = pd.to_datetime(out[column]).dt.date
     out["run_at"] = pd.to_datetime(out["run_at"], utc=True)
     return out[list(TREND_COLUMNS)].astype(_DTYPES)
+
+
+def _failure_summary(rows: Sequence[TrendRow]) -> str:
+    """``failed project-years: N (cls=count, ...)`` over ``rows``, classes sorted by name."""
+    counts: dict[str, int] = defaultdict(int)
+    failed = 0
+    for row in rows:
+        if row.status != STATUS_FAILED:
+            continue
+        failed += 1
+        for error_class in set(failure_classes(row.failure)):
+            counts[error_class] += 1
+    if not failed:
+        return "failed project-years: 0"
+    detail = ", ".join(f"{name}={counts[name]}" for name in sorted(counts))
+    return f"failed project-years: {failed} ({detail})"
 
 
 def run(
@@ -459,41 +565,67 @@ def run(
     search: SearchFn = dea.search,
     load: LoadFn = dea.load_ard,
     buffer_m: float = LOAD_UNIT_BUFFER_M,
+    retry_failed: bool = False,
 ) -> int:
-    """Append one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
+    """Write one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
     Each project is split into load units (``project_load_units``) and every pending year
-    goes through ``pooled_project_year``. Re-running skips pairs already present at the
-    project's ``extent``, so an interrupted run resumes; a file written before pooling is
-    read with ``with_trend_defaults`` (no ``extent`` column reads as ``project_area``).
-    A project's rows at any other extent are dropped before it is processed, so all its
-    years are recomputed at the new extent (for example once its CEA polygons are
-    curated); other projects' rows are kept. The file is rewritten after each project so
-    progress survives a dropped connection.
+    goes through ``pooled_project_year``. A failed unit does not stop the run: its
+    project-year is written with ``status`` ``failed`` and the next one starts.
+    A normal run skips every requested pair that already has a row, ok or failed, so an
+    interrupted run resumes and a failure is not retried (and not re-downloaded) by
+    accident. With ``retry_failed=True`` the pending pairs are instead the requested years
+    whose existing row is failed (including ``no_valid_pixels`` rows); their rows are
+    replaced by the rerun, and years with no row or an ok row are left alone.
+    A file written before pooling or before failures were recorded is read with
+    ``with_trend_defaults`` (no ``extent`` column reads as ``project_area``, no ``status``
+    as ``ok``). A project's rows at any other extent are dropped before it is processed,
+    whatever their status, so all its years are recomputed at the new extent (for example
+    once its CEA polygons are curated); other projects' rows are kept. With
+    ``retry_failed=True`` a project that has rows at another extent is skipped and its rows
+    are left untouched: a retry never drops or recomputes rows, so run without
+    ``retry_failed`` first to move the project to the new extent. The file is
+    rewritten after each project so progress survives a dropped connection.
+
+    Returns the number of rows written, failed ones included, and prints one line,
+    ``failed project-years: N (cls=count, ...)``, counting the rows written in this call by
+    error class (``failed project-years: 0`` when none failed).
     """
     out = paths.vegetation_trend
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
-    written = 0
+    written: list[TrendRow] = []
     for project in projects:
         if table is not None:
             mine = table["project_id"] == project.project_id
-            table = table[~(mine & (table["extent"] != project.extent))]
+            stale = mine & (table["extent"] != project.extent)
+            if retry_failed and stale.any():
+                # Retrying only reruns failed rows; recomputing at a new extent is a
+                # normal run's job, so leave this project's rows exactly as they are.
+                continue
+            table = table[~stale]
             mine = table["project_id"] == project.project_id
-            done = set(table.loc[mine, "year"].astype(int))
+            existing = table[mine]
+            if retry_failed:
+                failed_years = set(existing.loc[existing["status"] == STATUS_FAILED, "year"])
+                pending = [y for y in year_list if y in failed_years]
+            else:
+                pending = [y for y in year_list if y not in set(existing["year"].astype(int))]
         else:
-            done = set()
-        pending = [y for y in year_list if y not in done]
+            pending = [] if retry_failed else year_list
         if not pending:
             continue
         units = project_load_units(project, buffer_m=buffer_m)
         rows = [
-            asdict(pooled_project_year(project, y, units=units, search=search, load=load))
-            for y in pending
+            pooled_project_year(project, y, units=units, search=search, load=load) for y in pending
         ]
-        new = with_trend_defaults(pd.DataFrame(rows))
+        new = with_trend_defaults(pd.DataFrame([asdict(row) for row in rows]))
+        if table is not None:
+            replaced = (table["project_id"] == project.project_id) & table["year"].isin(pending)
+            table = table[~replaced]
         table = new if table is None else pd.concat([table, new], ignore_index=True)
         out.parent.mkdir(parents=True, exist_ok=True)
         table.to_parquet(out, index=False)
-        written += len(rows)
-    return written
+        written.extend(rows)
+    print(_failure_summary(written))
+    return len(written)

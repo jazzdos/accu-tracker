@@ -71,6 +71,7 @@ accu-tracker upload                         # uploads the export (data files fir
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
 accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026
+accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded as failed
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads
