@@ -1,28 +1,37 @@
 """Download budget for the Sentinel-2 trend run, estimated before anything is fetched.
 
-Each annual window downloads two 10 m bands plus the fmask layer over a project's
-bounding box for every observation. The estimate is coarse on purpose (bounding
-box, not polygon; a fixed observation count) so it errs high. ``accu-tracker s2
-estimate`` prints it; ``s2 run`` refuses to start over the cap.
+Each annual window downloads two 10 m bands plus the fmask layer for every
+observation. The estimate is made per load unit (a group of overlapping parcels of
+one project, see ``load_units``): the unit's EPSG:3577 bounding box is rounded out to
+whole COG blocks on a block grid aligned to the EPSG:3577 origin, because a COG read
+fetches whole blocks. A fixed observation count keeps it coarse. DEA files are
+UTM-tiled, not on the EPSG:3577 grid, so the figure is approximate. ``accu-tracker
+s2 estimate`` prints it; ``s2 run`` refuses to start over the cap.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from math import floor
+from math import ceil, floor
 
-import geopandas as gpd
-from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
-from accu_tracker.boundaries import AREA_EPSG
+from accu_tracker.load_units import LoadUnit
 
 ASSUMED_OBS_PER_WINDOW = 25
 BYTES_PER_PIXEL_OBS = 5  # two uint16 reflectance bands + one uint8 fmask
 WINDOW = ("08-01", "10-31")  # late winter to spring: low cloud, green plantings
 YEARS = range(2017, 2027)  # Sentinel-2 A+B coverage over WA
-DEFAULT_CAP_GB = 10.0
+DEFAULT_CAP_GB = 1000.0
+# Block size in pixels of the COG tiles. 512 is provisional: to be confirmed by the
+# pilot against DEA's real value.
+DEFAULT_BLOCK_PX = 512
+# Provisional grouping buffer in metres for load units; the design leaves it
+# unspecified.
+LOAD_UNIT_BUFFER_M = 100.0
 
 
 def pixels_for(area_ha: float, resolution_m: float = 10.0) -> int:
@@ -34,13 +43,65 @@ def pixels_for(area_ha: float, resolution_m: float = 10.0) -> int:
     return floor(area_ha * 10_000 / (resolution_m * resolution_m) + 0.5)
 
 
-def bbox_pixels(geometry: BaseGeometry, geometry_crs: int | str, resolution_m: float = 10.0) -> int:
-    """Grid cells in the bounding box of ``geometry`` on the EPSG:3577 grid."""
-    projected = gpd.GeoSeries([geometry], crs=geometry_crs).to_crs(epsg=AREA_EPSG)
-    minx, miny, maxx, maxy = (float(v) for v in projected.total_bounds)
-    cols = max(1, -(-round(maxx - minx) // round(resolution_m)))
-    rows = max(1, -(-round(maxy - miny) // round(resolution_m)))
-    return int(cols * rows)
+def unit_blocks(
+    bbox: tuple[float, float, float, float],
+    block_px: int = DEFAULT_BLOCK_PX,
+    resolution_m: float = 10.0,
+) -> int:
+    """COG blocks touched by an EPSG:3577 bounding box (minx, miny, maxx, maxy) in metres.
+
+    Blocks are ``block_px * resolution_m`` metres square and aligned to the grid
+    origin (0, 0). A box whose max edge lies exactly on a block boundary does not
+    touch the next block; a zero-area box still touches one.
+    """
+    if block_px < 1:
+        raise ValueError(f"block_px must be at least 1, got {block_px}")
+    edge = block_px * resolution_m
+    minx, miny, maxx, maxy = bbox
+    cols = max(1, ceil(maxx / edge) - floor(minx / edge))
+    rows = max(1, ceil(maxy / edge) - floor(miny / edge))
+    return cols * rows
+
+
+def project_blocks(
+    units: Iterable[LoadUnit],
+    block_px: int = DEFAULT_BLOCK_PX,
+    resolution_m: float = 10.0,
+) -> dict[str, int]:
+    """Blocks per project: the sum over the project's load units."""
+    totals: dict[str, int] = defaultdict(int)
+    for unit in units:
+        totals[unit.project_id] += unit_blocks(unit.bbox, block_px, resolution_m)
+    return dict(totals)
+
+
+def whole_project_units(units: Iterable[LoadUnit]) -> list[LoadUnit]:
+    """One unit per project spanning the bounding box of all its units.
+
+    ``s2_trend.project_year`` currently loads the whole project bounding box, not one
+    load unit at a time, so this is the footprint a run really fetches until it loads
+    per unit.
+    """
+    grouped: dict[str, list[LoadUnit]] = defaultdict(list)
+    for unit in units:
+        grouped[unit.project_id].append(unit)
+    merged = []
+    for project_id in sorted(grouped):
+        members = grouped[project_id]
+        merged.append(
+            LoadUnit(
+                project_id=project_id,
+                parcel_ids=tuple(sorted(p for m in members for p in m.parcel_ids)),
+                geometry=unary_union([m.geometry for m in members]),
+                bbox=(
+                    min(m.bbox[0] for m in members),
+                    min(m.bbox[1] for m in members),
+                    max(m.bbox[2] for m in members),
+                    max(m.bbox[3] for m in members),
+                ),
+            )
+        )
+    return merged
 
 
 def window(year: int) -> str:
@@ -70,11 +131,17 @@ def count_observations(stamps: Iterable[datetime | None]) -> int:
 @dataclass(frozen=True)
 class Estimate:
     project_count: int
-    pixels: int
+    unit_count: int
+    blocks: int
+    block_px: int
     years: int
     observations_per_window: int
     total_bytes: int
     cap_bytes: int
+
+    @property
+    def pixels(self) -> int:
+        return self.blocks * self.block_px**2
 
     @property
     def over_cap(self) -> bool:
@@ -83,31 +150,44 @@ class Estimate:
     def summary(self) -> str:
         cap_gb = self.cap_bytes / 1024**3
         verdict = "OVER CAP" if self.over_cap else "within cap"
+        metres = self.block_px * 10
         return "\n".join(
             [
                 f"projects: {self.project_count}",
-                f"bounding-box pixels at 10 m: {self.pixels:,}",
+                f"load units: {self.unit_count}",
+                f"blocks: {self.blocks:,}",
+                f"block size: {self.block_px} px ({metres} m) on the EPSG:3577 10 m grid",
                 f"years: {self.years}, observations per window: {self.observations_per_window}",
                 f"estimated download: {format_bytes(self.total_bytes)} "
                 f"(cap {cap_gb:.1f} GB, {verdict})",
+                "note: approximate; the estimate uses the EPSG:3577 block grid while DEA "
+                "files are UTM-tiled",
             ]
         )
 
 
 def estimate(
-    pixels_per_project: Sequence[int],
+    units: Sequence[LoadUnit],
     *,
+    block_px: int = DEFAULT_BLOCK_PX,
     years: Iterable[int] = YEARS,
     observations: int = ASSUMED_OBS_PER_WINDOW,
     cap_gb: float = DEFAULT_CAP_GB,
+    project_count: int | None = None,
 ) -> Estimate:
     year_count = len(list(years))
-    pixels = sum(pixels_per_project)
+    blocks = sum(project_blocks(units, block_px).values())
+    if project_count is None:
+        project_count = len({unit.project_id for unit in units})
     return Estimate(
-        project_count=len(pixels_per_project),
-        pixels=pixels,
+        project_count=project_count,
+        unit_count=len(units),
+        blocks=blocks,
+        block_px=block_px,
         years=year_count,
         observations_per_window=observations,
-        total_bytes=estimate_bytes(pixels, years=year_count, observations=observations),
+        total_bytes=estimate_bytes(
+            blocks * block_px**2, years=year_count, observations=observations
+        ),
         cap_bytes=int(cap_gb * 1024**3),
     )

@@ -14,18 +14,31 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import geopandas as gpd
+
 from accu_tracker import budget, preflip, s2_trend, upload
-from accu_tracker.boundaries import curate
+from accu_tracker.boundaries import STORAGE_EPSG, curate
 from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
+from accu_tracker.load_units import explode_parcels, group_load_units
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
 
 METERED_MESSAGE = "refusing to download on a metered connection without --yes"
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,6 +144,14 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--years", nargs="+", type=int, default=list(budget.YEARS))
         sub.add_argument("--cap-gb", type=float, default=budget.DEFAULT_CAP_GB)
         sub.add_argument("--observations", type=int, default=budget.ASSUMED_OBS_PER_WINDOW)
+        sub.add_argument(
+            "--block-size",
+            type=_positive_int,
+            default=budget.DEFAULT_BLOCK_PX,
+            metavar="PIXELS",
+            help="COG block edge in pixels used to round each load unit out "
+            f"(default {budget.DEFAULT_BLOCK_PX}, pending the pilot against DEA's real value)",
+        )
         if command == "run":
             sub.add_argument("--yes", action="store_true", help="allow the download")
     return parser
@@ -313,21 +334,42 @@ def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Pr
 
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     projects = _select_projects(args, paths)
-    pixels = [
-        budget.bbox_pixels(p.geometry, p.geometry_crs, s2_trend.RESOLUTION_M) for p in projects
-    ]
-    estimate = budget.estimate(
-        pixels, years=args.years, observations=args.observations, cap_gb=args.cap_gb
+    boundaries = gpd.GeoDataFrame(
+        {
+            "project_id": [p.project_id for p in projects],
+            "geometry": [
+                gpd.GeoSeries([p.geometry], crs=p.geometry_crs).to_crs(epsg=STORAGE_EPSG).iloc[0]
+                for p in projects
+            ],
+        },
+        geometry="geometry",
+        crs=STORAGE_EPSG,
     )
+    units = (
+        group_load_units(explode_parcels(boundaries), budget.LOAD_UNIT_BUFFER_M) if projects else []
+    )
+    options = {
+        "block_px": args.block_size,
+        "years": args.years,
+        "observations": args.observations,
+        "cap_gb": args.cap_gb,
+        "project_count": len(projects),
+    }
+    estimate = budget.estimate(units, **options)
+    # s2_trend.project_year loads the whole project bbox, not one unit at a time, so the
+    # run cap is checked against that larger footprint until it loads per unit.
+    loaded = budget.estimate(budget.whole_project_units(units), **options)
     print(estimate.summary())
     if args.command == "estimate":
         return 0
     if not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
-    if estimate.over_cap:
+    if estimate.over_cap or loaded.over_cap:
         print(
-            f"estimate exceeds the cap of {args.cap_gb} GB; raise --cap-gb or shrink the selection",
+            f"estimate exceeds the cap of {args.cap_gb} GB (per load unit "
+            f"{budget.format_bytes(estimate.total_bytes)}, whole project bounding boxes as loaded "
+            f"{budget.format_bytes(loaded.total_bytes)}); raise --cap-gb or shrink the selection",
             file=sys.stderr,
         )
         return 2
