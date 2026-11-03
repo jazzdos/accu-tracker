@@ -14,7 +14,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from accu_tracker import budget, s2_trend, upload
+from accu_tracker import budget, preflip, s2_trend, upload
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
@@ -89,6 +89,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="CloudFront distribution (default env ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION)",
     )
     up.add_argument("--region", default="ap-southeast-2")
+
+    pre = groups.add_parser(
+        "preflip", help="check the site bundle and export before var.public = true"
+    )
+    pre.add_argument("--site", type=Path, required=True)
+    pre.add_argument("--export", type=Path, required=True, dest="export_dir")
+    pre.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    pre.add_argument(
+        "--deny",
+        action="append",
+        default=[],
+        metavar="TERM",
+        help="owner user name or local hostname to forbid; repeatable; "
+        f"also read from comma-separated env {preflip.DENY_ENV}",
+    )
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
@@ -265,6 +280,18 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _preflip(args: argparse.Namespace, paths: Paths) -> int:
+    deny = preflip.parse_deny(args.deny, os.environ.get(preflip.DENY_ENV))
+    failures = preflip.run_preflip(args.site, args.export_dir, args.sources, deny)
+    for failure in failures:
+        print(failure.render(), file=sys.stderr)
+    if failures:
+        print(f"preflip: {len(failures)} check(s) failed", file=sys.stderr)
+        return 1
+    print(f"preflip: pass (site {args.site}, export {args.export_dir})")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     paths = Paths.from_env(root=args.data_root, duckdb=args.duckdb)
@@ -281,6 +308,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _export(args, paths)
         if args.group == "upload":
             return _upload(args, paths)
+        if args.group == "preflip":
+            return _preflip(args, paths)
         return _s2(args, paths)
     except (DbtError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)

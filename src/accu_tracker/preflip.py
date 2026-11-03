@@ -1,0 +1,171 @@
+"""Checks to run before the site's ``var.public = true`` is applied.
+
+Three checks over local files only: every exported table's source datasets are marked
+``redistribute_public`` true, the site footer carries the required attributions, and neither
+the site nor the export JSON leaks a home path, an email address or a denied term. The module
+prints nothing; callers render the returned ``Failure`` list.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from accu_tracker.export import TABLE_SOURCES, ExportRefused, check_redistributable
+
+DENY_ENV = "ACCU_TRACKER_PREFLIP_DENY"
+
+ATTRIBUTIONS: dict[str, str] = {
+    "CER": "Based on Clean Energy Regulator material",
+    "DEA": "Digital Earth Australia",
+    "Esri": "Powered by Esri",
+}
+TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}
+
+HOME_PATHS = ("/Users/", "/home/")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+EXPORT_SCAN_SUFFIXES = (".json", ".geojson")
+SKIPPED_SITE_DIRS = frozenset({".git", "node_modules", "__pycache__"})
+
+_TAG_RE = re.compile(r"<[^>]*>")
+
+
+@dataclass(frozen=True)
+class Failure:
+    check: str
+    file: str
+    detail: str
+
+    def render(self) -> str:
+        return f"FAIL {self.check}: {self.file}: {self.detail}"
+
+
+def check_sources(export_dir: Path, sources_md: Path) -> list[Failure]:
+    """Every manifest entry maps to a table whose sources are redistribute_public true."""
+    manifest_path = export_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [Failure("sources", "manifest.json", f"cannot read manifest: {exc}")]
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, dict):
+        return [Failure("sources", "manifest.json", "manifest has no 'files' mapping")]
+
+    failures: list[Failure] = []
+    for logical, entry in files.items():
+        stem = str(logical).split(".", 1)[0]
+        table = TABLE_ALIASES.get(stem, stem)
+        file = entry.get("file") if isinstance(entry, dict) else None
+        name = file if isinstance(file, str) and file else str(logical)
+        if table not in TABLE_SOURCES:
+            failures.append(
+                Failure(
+                    "sources",
+                    name,
+                    f"table '{table}' has no source mapping, so redistribute_public "
+                    "cannot be verified",
+                )
+            )
+            continue
+        try:
+            check_redistributable(sources_md, {table: TABLE_SOURCES[table]})
+        except ExportRefused as exc:
+            failures.extend(Failure("sources", name, line) for line in str(exc).splitlines())
+    return failures
+
+
+def check_attributions(site: Path) -> list[Failure]:
+    """The rendered text of ``index.html`` contains each required attribution."""
+    try:
+        raw = (site / "index.html").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [Failure("attributions", "index.html", f"cannot read index.html: {exc}")]
+    text = " ".join(html.unescape(_TAG_RE.sub("", raw)).split())
+    return [
+        Failure("attributions", "index.html", f"missing {label} attribution: {string!r}")
+        for label, string in ATTRIBUTIONS.items()
+        if string not in text
+    ]
+
+
+def parse_deny(terms: Sequence[str], env_value: str | None) -> list[str]:
+    """Union of ``terms`` and the comma-separated ``env_value``, stripped and de-duplicated."""
+    candidates = [*terms, *(env_value.split(",") if env_value else [])]
+    result: list[str] = []
+    for candidate in candidates:
+        term = candidate.strip()
+        if term and term not in result:
+            result.append(term)
+    return result
+
+
+def _scan_files(site: Path, export_dir: Path) -> list[tuple[str, Path]]:
+    found: list[tuple[str, Path]] = []
+    if site.is_dir():
+        for root, dirs, names in os.walk(site):
+            dirs[:] = [d for d in dirs if d not in SKIPPED_SITE_DIRS]
+            for name in names:
+                path = Path(root) / name
+                if path.is_file():
+                    found.append((f"site/{path.relative_to(site).as_posix()}", path))
+    if export_dir.is_dir():
+        for path in export_dir.iterdir():
+            if (
+                path.is_file()
+                and not path.name.startswith(".")
+                and path.suffix in EXPORT_SCAN_SUFFIXES
+            ):
+                found.append((f"export/{path.name}", path))
+    return found
+
+
+def check_leaks(site: Path, export_dir: Path, deny: Sequence[str]) -> list[Failure]:
+    """Home paths, email addresses and denied terms in the site and the export JSON."""
+    deny_res = [
+        (term, re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", re.IGNORECASE))
+        for term in deny
+    ]
+    hits: set[tuple[str, int, str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
+    unreadable: list[Failure] = []
+    for label, path in sorted(_scan_files(site, export_dir)):
+        try:
+            # Every file is scanned; the patterns are ASCII, so undecodable bytes are replaced.
+            text = path.read_bytes().decode("utf-8", errors="replace")
+        except OSError as exc:
+            unreadable.append(Failure("leaks", label, f"unreadable: {exc}"))
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            found: list[tuple[str, str]] = []
+            for prefix in HOME_PATHS:
+                found.extend(("home path", prefix) for _ in range(line.count(prefix)))
+            found.extend(("email address", m.group(0)) for m in EMAIL_RE.finditer(line))
+            for term, pattern in deny_res:
+                found.extend((f"denied term {term!r}", m.group(0)) for m in pattern.finditer(line))
+            for kind, match in found:
+                if (label, kind, match) in seen:
+                    continue
+                seen.add((label, kind, match))
+                hits.add((label, number, kind, match))
+    return unreadable + [
+        Failure("leaks", label, f"line {number}: {kind} {match!r}")
+        for label, number, kind, match in sorted(hits)
+    ]
+
+
+def run_preflip(
+    site: Path, export_dir: Path, sources_md: Path, deny: Sequence[str] = ()
+) -> list[Failure]:
+    for directory in (site, export_dir):
+        if not directory.is_dir():
+            raise FileNotFoundError(f"not a directory: {directory}")
+    return [
+        *check_sources(export_dir, sources_md),
+        *check_attributions(site),
+        *check_leaks(site, export_dir, deny),
+    ]

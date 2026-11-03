@@ -15,11 +15,14 @@ the last change of terms.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
 import re
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -27,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from geoframe.data import sha256sum
 
@@ -54,10 +57,55 @@ PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 Fetch = Callable[[str], tuple[bytes, dict[str, str]]]
 
 
-def http_fetch(url: str) -> tuple[bytes, dict[str, str]]:
-    """GET ``url`` and return the body with lower-cased headers. Only the CLI calls this."""
-    with urllib.request.urlopen(url, timeout=600) as response:  # noqa: S310 - fixed URLs above
-        return response.read(), {key.lower(): value for key, value in response.headers.items()}
+def http_fetch(
+    url: str,
+    *,
+    opener: Callable[..., Any] = urllib.request.urlopen,  # noqa: S310 - fixed URLs above
+    sleep: Callable[[float], None] = time.sleep,
+    attempts: int = 3,
+    backoff: float = 1.0,
+) -> tuple[bytes, dict[str, str]]:
+    """GET ``url`` and return the body with lower-cased headers. Only the CLI calls this.
+
+    Retries up to ``attempts`` times, sleeping ``backoff * 2 ** (attempt - 1)`` seconds
+    between tries, on HTTP 5xx and timeouts. HTTP 4xx and other URL errors fail at once.
+    A body whose length differs from a numeric Content-Length header, or that ends early
+    (``http.client.IncompleteRead``), raises ``OSError`` naming the URL and is not retried.
+    ``opener`` and ``sleep`` are injectable so tests open no sockets.
+    """
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with opener(url, timeout=600) as response:
+                body = response.read()
+                headers = {key.lower(): value for key, value in response.headers.items()}
+        except http.client.IncompleteRead as error:
+            expected = len(error.partial) + (error.expected or 0)
+            raise OSError(
+                f"{url}: body is {len(error.partial)} bytes but Content-Length is {expected}"
+            ) from error
+        except urllib.error.HTTPError as error:
+            if error.code < 500:
+                raise
+            last_error = error
+        except TimeoutError as error:
+            last_error = error
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, TimeoutError):
+                raise
+            last_error = error
+        else:
+            length = headers.get("content-length", "")
+            if length.isdecimal() and int(length) != len(body):
+                raise OSError(
+                    f"{url}: body is {len(body)} bytes but Content-Length is {int(length)}"
+                )
+            return body, headers
+        if attempt < attempts:
+            sleep(backoff * 2 ** (attempt - 1))
+    raise OSError(
+        f"download of {url} failed after {attempts} attempts: {last_error}"
+    ) from last_error
 
 
 @dataclass(frozen=True)

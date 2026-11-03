@@ -78,3 +78,7 @@ infra/**/.terraform/
 *.tfstate*
 *.tfvars
 !*.tfvars.example
+
+# Dashboard: a local ArcGIS key and the fixture data copied for the preview stay out of git
+site/config.local.js
+site/data/

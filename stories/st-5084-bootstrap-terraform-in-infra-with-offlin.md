@@ -8,7 +8,7 @@ depends_on: []
 touches: [.github/workflows/ci.yml, .gitignore, docs/research/framework-findings.md, infra/.terraform.lock.hcl, infra/README.md, infra/bootstrap/.terraform.lock.hcl, infra/bootstrap/main.tf, infra/bootstrap/outputs.tf, infra/bootstrap/terraform.tfvars.example, infra/bootstrap/tests/state_bucket.tftest.hcl, infra/bootstrap/variables.tf, infra/bootstrap/versions.tf, infra/versions.tf, tests/test_infra.py]
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-02
 ---
 ## Description
 
