@@ -23,6 +23,15 @@ It is written only when the CEA source row in ``data/SOURCES.md`` has ``redistri
 true. Otherwise the file is skipped with a reason printed to stdout and no manifest entry is
 added; the rest of the export proceeds. Feature properties are ``project_id`` only, because the
 source has no CEA identifier.
+
+The trend outputs follow the same gate. ``marts.fct_vegetation_trend.extent`` is ``cea`` for
+projects whose Sentinel-2 pixels were masked to Carbon Estimation Area polygons and
+``project_area`` otherwise. While the CEA source row is not true (false or missing),
+``trend.parquet``, ``trend-by-project.json`` and the recorded trend grid are built from the rows
+whose ``extent`` is not ``cea``, a line ``trend: N CEA-masked row(s) withheld`` is printed with
+the reason, and both manifest entries record ``withheld_cea_rows: N``. When the row is true
+nothing is withheld and ``withheld_cea_rows`` is 0. Each point in ``trend-by-project.json``
+carries its ``extent`` so a reader can tell which rows are CEA-masked.
 """
 
 from __future__ import annotations
@@ -73,22 +82,13 @@ REQUIRED_TABLE_SOURCES: dict[str, tuple[str, ...]] = {
 FORMAT_VERSION = 1
 DBT_HINT = "run `accu-tracker dbt build` first"
 
-TREND_QUERY = "select * from marts.fct_vegetation_trend order by project_id, year"
 ISSUANCE_QUERY = "select * from marts.fct_issuance order by project_id, unit_type, fy_start_year"
 PROJECTS_QUERY = "select * from marts.dim_project where is_current order by project_id"
 ISSUANCE_JSON_QUERY = (
     "select project_id, unit_type, financial_year, fy_start_year, units_issued "
     "from marts.fct_issuance order by project_id, unit_type, fy_start_year"
 )
-TREND_JSON_QUERY = (
-    "select project_id, year, ndvi_median, ndvi_mean, valid_fraction, observation_count, "
-    "pixel_count, crs, resolution_m, window_start, window_end "
-    "from marts.fct_vegetation_trend order by project_id, year"
-)
 CHANGES_QUERY = "select * from marts.fct_register_changes order by project_id"
-TREND_GRID_QUERY = (
-    "select distinct crs, resolution_m from marts.fct_vegetation_trend order by crs, resolution_m"
-)
 PROJECT_AREAS_QUERY = (
     "select a.project_id, p.project_name as name, a.method_family, "
     "(c.project_id is not null) as changed "
@@ -106,6 +106,37 @@ SOURCE_EPSG = 7844
 TARGET_EPSG = 4326
 COORDINATE_PRECISION = 1e-6
 NO_TRANSFORMATION = "none: no features transformed"
+
+
+CEA_EXTENT = "cea"
+CEA_WITHHELD_REASON = "the CEA source row is not redistributable"
+
+
+def _trend_filter(withhold_cea: bool) -> str:
+    """The where clause that drops CEA-masked trend rows; a fixed string, never user input."""
+    return f" where extent is distinct from '{CEA_EXTENT}'" if withhold_cea else ""
+
+
+def trend_query(withhold_cea: bool) -> str:
+    return (
+        f"select * from marts.fct_vegetation_trend{_trend_filter(withhold_cea)} "
+        "order by project_id, year"
+    )
+
+
+def trend_json_query(withhold_cea: bool) -> str:
+    return (
+        "select project_id, year, extent, ndvi_median, ndvi_mean, valid_fraction, "
+        "observation_count, pixel_count, crs, resolution_m, window_start, window_end "
+        f"from marts.fct_vegetation_trend{_trend_filter(withhold_cea)} order by project_id, year"
+    )
+
+
+def trend_grid_query(withhold_cea: bool) -> str:
+    return (
+        "select distinct crs, resolution_m "
+        f"from marts.fct_vegetation_trend{_trend_filter(withhold_cea)} order by crs, resolution_m"
+    )
 
 
 class ExportRefused(ValueError):
@@ -200,17 +231,19 @@ def _summary(con: duckdb.DuckDBPyConnection, as_of: str) -> dict[str, Any]:
     }
 
 
-def _trend_by_project(con: duckdb.DuckDBPyConnection) -> dict[str, list[dict[str, Any]]]:
+def _trend_by_project(
+    con: duckdb.DuckDBPyConnection, withhold_cea: bool
+) -> dict[str, list[dict[str, Any]]]:
     series: dict[str, list[dict[str, Any]]] = {}
-    for record in _records(con, TREND_JSON_QUERY):
+    for record in _records(con, trend_json_query(withhold_cea)):
         project_id = record.pop("project_id")
         series.setdefault(project_id, []).append(record)
     return series
 
 
-def _trend_grid(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
-    """Operation CRS and cell size behind the trend pixel counts (practice P-313)."""
-    rows = con.execute(TREND_GRID_QUERY).fetchall()
+def _trend_grid(con: duckdb.DuckDBPyConnection, withhold_cea: bool) -> dict[str, Any]:
+    """Operation CRS and cell size behind the exported trend pixel counts (practice P-313)."""
+    rows = con.execute(trend_grid_query(withhold_cea)).fetchall()
     return {
         "crs": sorted({row[0] for row in rows}),
         "resolution_m": sorted({float(row[1]) for row in rows}),
@@ -389,6 +422,8 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
     if not paths.duckdb.is_file():
         raise FileNotFoundError(f"no DuckDB file at {paths.duckdb}; {DBT_HINT}")
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+    skip_reason = cea_skip_reason(sources_md)
+    withhold_cea = skip_reason is not None
     con = duckdb.connect(str(paths.duckdb), read_only=True)
     try:
         try:
@@ -398,7 +433,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             as_of_date: date = latest[0]
             as_of = as_of_date.isoformat()
             parquet_queries = {
-                "trend": TREND_QUERY,
+                "trend": trend_query(withhold_cea),
                 "issuance": ISSUANCE_QUERY,
                 "projects": PROJECTS_QUERY,
                 "changes": CHANGES_QUERY,
@@ -406,8 +441,14 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             parquet_rows = {stem: _count(con, query) for stem, query in parquet_queries.items()}
             changes = _records(con, CHANGES_QUERY)
             issuance = _records(con, ISSUANCE_JSON_QUERY)
-            trend = _trend_by_project(con)
-            trend_grid = _trend_grid(con)
+            trend = _trend_by_project(con, withhold_cea)
+            trend_grid = _trend_grid(con, withhold_cea)
+            withheld_cea_rows = 0
+            if withhold_cea:
+                withheld_row = con.execute(
+                    f"select count(*) from marts.fct_vegetation_trend where extent = '{CEA_EXTENT}'"
+                ).fetchone()
+                withheld_cea_rows = int(withheld_row[0]) if withheld_row else 0
             summary = _summary(con, as_of)
             area_attributes = _records(con, PROJECT_AREAS_QUERY)
             boundary_row = con.execute(BOUNDARIES_AS_OF_QUERY).fetchone()
@@ -420,13 +461,14 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
         areas, transformation = _project_area_collection(
             paths.boundaries_parquet(boundaries_as_of), area_attributes
         )
-        skip_reason = cea_skip_reason(sources_md)
         cea: dict[str, Any] | None = None
         cea_transformation = ""
         cea_as_of = ""
         if skip_reason:
             print(skip_reason, flush=True)
-        else:
+        message = f"trend: {withheld_cea_rows} CEA-masked row(s) withheld"
+        print(f"{message} ({CEA_WITHHELD_REASON})" if withhold_cea else message, flush=True)
+        if not skip_reason:
             cea, cea_transformation, cea_as_of = _cea_collection(
                 paths.cea_parquet, [attrs["project_id"] for attrs in area_attributes]
             )
@@ -450,6 +492,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             }
             if logical in ("trend.parquet", "trend-by-project.json"):
                 files[logical].update(trend_grid)
+                files[logical]["withheld_cea_rows"] = withheld_cea_rows
 
         for stem, query in parquet_queries.items():
             written = _write_parquet(con, query, paths.export_dir, stem)

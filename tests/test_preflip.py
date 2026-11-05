@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from accu_tracker import cli, preflip, sources
+from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.export import AREAS_SOURCE, DEA_S2_SOURCE, REGISTER_SOURCE
 
 LOGICAL_NAMES = (
@@ -47,14 +49,38 @@ def make_site(directory: Path, *, drop: Iterable[str] = (), split: bool = True) 
     return directory
 
 
-def make_export(directory: Path) -> Path:
+def write_trend_parquet(path: Path, extents: Sequence[str], *, with_extent: bool = True) -> None:
+    if with_extent:
+        columns = "project_id, year, extent"
+        rows = ", ".join(f"('P{i}', {2020 + i}, '{extent}')" for i, extent in enumerate(extents))
+    else:
+        columns = "project_id, year"
+        rows = ", ".join(f"('P{i}', {2020 + i})" for i in range(len(extents)))
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            f"copy (select * from (values {rows}) t({columns})) to '{path}' (format parquet)"
+        )
+    finally:
+        connection.close()
+
+
+def make_export(directory: Path, trend_extents: Sequence[str] = ("project_area",)) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     files: dict[str, dict[str, object]] = {}
     for name in LOGICAL_NAMES:
         stem, _, ext = name.partition(".")
         file = f"{stem}-0123abcd.{ext}"
-        if ext == "parquet":
+        if name == "trend.parquet":
+            write_trend_parquet(directory / file, trend_extents)
+        elif ext == "parquet":
             (directory / file).write_bytes(b"PAR1\x00\x01")
+        elif name == "trend-by-project.json":
+            payload = {
+                f"P{i}": [{"year": 2020 + i, "extent": extent}]
+                for i, extent in enumerate(trend_extents)
+            }
+            (directory / file).write_text(json.dumps(payload), encoding="utf-8")
         elif ext == "geojson":
             (directory / file).write_text(
                 json.dumps({"type": "FeatureCollection", "features": []}), encoding="utf-8"
@@ -72,9 +98,13 @@ def make_export(directory: Path) -> Path:
     return directory
 
 
-def make_sources(path: Path, public: dict[str, str] | None = None) -> Path:
+def make_sources(path: Path, public: dict[str, str] | None = None, cea: str | None = None) -> Path:
     public = public or {}
-    for source in (REGISTER_SOURCE, AREAS_SOURCE, DEA_S2_SOURCE):
+    names = [REGISTER_SOURCE, AREAS_SOURCE, DEA_S2_SOURCE]
+    if cea is not None:
+        public = {**public, CEA_SOURCE: cea}
+        names.append(CEA_SOURCE)
+    for source in names:
         sources.upsert(
             path,
             sources.SourceRow(
@@ -167,6 +197,84 @@ def test_manifest_without_files_dict_fails(tmp_path: Path) -> None:
     (export / "manifest.json").write_text(json.dumps({"files": []}), encoding="utf-8")
     failures = preflip.check_sources(export, make_sources(tmp_path / "S.md"))
     assert [f.file for f in failures] == ["manifest.json"]
+
+
+# CEA-masked trend rows
+
+CEA_EXTENTS = ("project_area", "cea", "cea")
+TREND_PARQUET = "trend-0123abcd.parquet"
+TREND_JSON = "trend-by-project-0123abcd.json"
+
+
+@pytest.mark.parametrize("cea", ["false", None])
+def test_cea_rows_fail_when_cea_not_public(tmp_path: Path, cea: str | None) -> None:
+    export = make_export(tmp_path / "export", CEA_EXTENTS)
+    failures = preflip.check_sources(export, make_sources(tmp_path / "S.md", cea=cea))
+    assert [(f.check, f.file) for f in failures] == [
+        ("sources", TREND_PARQUET),
+        ("sources", TREND_JSON),
+    ]
+    for f in failures:
+        assert "2 row(s)" in f.detail
+        assert "'cea'" in f.detail
+        assert CEA_SOURCE in f.detail
+
+
+@pytest.mark.parametrize("cea", ["false", None])
+def test_no_cea_rows_pass_when_cea_not_public(tmp_path: Path, cea: str | None) -> None:
+    export = make_export(tmp_path / "export", ("project_area",))
+    assert preflip.check_sources(export, make_sources(tmp_path / "S.md", cea=cea)) == []
+
+
+def test_cea_rows_pass_when_cea_public_and_nothing_read(tmp_path: Path) -> None:
+    export = make_export(tmp_path / "export", CEA_EXTENTS)
+    (export / TREND_PARQUET).write_bytes(b"junk")
+    (export / TREND_JSON).unlink()
+    assert preflip.check_sources(export, make_sources(tmp_path / "S.md", cea="true")) == []
+
+
+def test_empty_json_object_passes_when_cea_not_public(tmp_path: Path) -> None:
+    export = make_export(tmp_path / "export")
+    (export / TREND_JSON).write_text("{}", encoding="utf-8")
+    assert preflip.check_sources(export, make_sources(tmp_path / "S.md", cea="false")) == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"P0": [{"year": 2020}]},
+        {"P0": [{"year": 2020, "extent": "project_area"}, "x"]},
+        {"P0": "nope"},
+        [{"year": 2020, "extent": "cea"}],
+        "cea",
+    ],
+)
+def test_json_not_showing_extent_fails_when_cea_not_public(tmp_path: Path, payload: object) -> None:
+    export = make_export(tmp_path / "export")
+    (export / TREND_JSON).write_text(json.dumps(payload), encoding="utf-8")
+    failures = preflip.check_sources(export, make_sources(tmp_path / "S.md", cea="false"))
+    assert [f.file for f in failures] == [TREND_JSON]
+    assert failures[0].detail.startswith("cannot check extent for CEA-masked rows: ")
+
+
+def test_unreadable_trend_files_fail_when_cea_not_public(tmp_path: Path) -> None:
+    export = make_export(tmp_path / "export")
+    (export / TREND_PARQUET).write_bytes(b"junk")
+    (export / TREND_JSON).unlink()
+    failures = preflip.check_sources(export, make_sources(tmp_path / "S.md", cea="false"))
+    assert [(f.check, f.file) for f in failures] == [
+        ("sources", TREND_PARQUET),
+        ("sources", TREND_JSON),
+    ]
+    assert all(f.detail.startswith("cannot check extent for CEA-masked rows: ") for f in failures)
+
+
+def test_parquet_without_extent_column_fails(tmp_path: Path) -> None:
+    export = make_export(tmp_path / "export")
+    write_trend_parquet(export / TREND_PARQUET, ["x"], with_extent=False)
+    failures = preflip.check_sources(export, make_sources(tmp_path / "S.md", cea="false"))
+    assert [f.file for f in failures] == [TREND_PARQUET]
+    assert failures[0].detail.startswith("cannot check extent for CEA-masked rows: ")
 
 
 # attributions
@@ -367,6 +475,16 @@ def test_cli_clean_passes(
     assert out.err == ""
     assert len(out.out.splitlines()) == 1
     assert out.out.startswith("preflip: pass")
+
+
+def test_cli_cea_rows_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    site = make_site(tmp_path / "site")
+    export = make_export(tmp_path / "export", CEA_EXTENTS)
+    sources_md = make_sources(tmp_path / "SOURCES.md", cea="false")
+    assert run_cli(cli_args(site, export, sources_md)) == 1
+    err = capsys.readouterr().err
+    assert TREND_PARQUET in err
+    assert "2 row(s)" in err
 
 
 def test_cli_dea_false_names_trend(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

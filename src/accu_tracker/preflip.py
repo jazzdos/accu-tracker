@@ -1,9 +1,10 @@
 """Checks to run before the site's ``var.public = true`` is applied.
 
 Three checks over local files only: every exported table's source datasets are marked
-``redistribute_public`` true, the site footer carries the required attributions, and neither
-the site nor the export JSON leaks a home path, an email address or a denied term. The module
-prints nothing; callers render the returned ``Failure`` list.
+``redistribute_public`` true (and trend rows masked to Carbon Estimation Areas, extent ``cea``,
+are absent unless the CEA source row is true), the site footer carries the required
+attributions, and neither the site nor the export JSON leaks a home path, an email address or a
+denied term. The module prints nothing; callers render the returned ``Failure`` list.
 """
 
 from __future__ import annotations
@@ -16,7 +17,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from accu_tracker.export import TABLE_SOURCES, ExportRefused, check_redistributable
+import duckdb
+
+from accu_tracker.cea import CEA_SOURCE
+from accu_tracker.export import (
+    TABLE_SOURCES,
+    ExportRefused,
+    cea_skip_reason,
+    check_redistributable,
+)
 
 DENY_ENV = "ACCU_TRACKER_PREFLIP_DENY"
 
@@ -26,6 +35,8 @@ ATTRIBUTIONS: dict[str, str] = {
     "Esri": "Powered by Esri",
 }
 TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}
+CEA_EXTENT = "cea"
+CEA_TREND_FILES = ("trend.parquet", "trend-by-project.json")
 
 HOME_PATHS = ("/Users/", "/home/")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
@@ -43,6 +54,50 @@ class Failure:
 
     def render(self) -> str:
         return f"FAIL {self.check}: {self.file}: {self.detail}"
+
+
+def _count_cea_rows(path: Path) -> int:
+    """Rows with extent 'cea' in an exported trend file (parquet or by-project JSON).
+
+    Raises ValueError when the JSON shape cannot be shown to carry an extent on every point.
+    """
+    if path.suffix == ".parquet":
+        connection = duckdb.connect()
+        try:
+            row = connection.execute(
+                "select count(*) from read_parquet(?) where extent = ?", [str(path), CEA_EXTENT]
+            ).fetchone()
+        finally:
+            connection.close()
+        return int(row[0]) if row else 0
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("expected a JSON object mapping project to a list of points")
+    count = 0
+    for key, points in payload.items():
+        if not isinstance(points, list):
+            raise ValueError(f"project {key!r} is not a list of points")
+        for point in points:
+            if not isinstance(point, dict) or "extent" not in point:
+                raise ValueError(f"project {key!r} has a point without an 'extent'")
+            if point["extent"] == CEA_EXTENT:
+                count += 1
+    return count
+
+
+def _check_cea_rows(export_dir: Path, name: str) -> Failure | None:
+    try:
+        count = _count_cea_rows(export_dir / name)
+    except (duckdb.Error, OSError, ValueError) as err:
+        return Failure("sources", name, f"cannot check extent for CEA-masked rows: {err}")
+    if count == 0:
+        return None
+    return Failure(
+        "sources",
+        name,
+        f"{count} row(s) with extent '{CEA_EXTENT}' while the CEA source row "
+        f"'{CEA_SOURCE}' is not redistribute_public true",
+    )
 
 
 def check_sources(export_dir: Path, sources_md: Path) -> list[Failure]:
@@ -76,6 +131,15 @@ def check_sources(export_dir: Path, sources_md: Path) -> list[Failure]:
             check_redistributable(sources_md, {table: TABLE_SOURCES[table]})
         except ExportRefused as exc:
             failures.extend(Failure("sources", name, line) for line in str(exc).splitlines())
+    if cea_skip_reason(sources_md) is not None:
+        for logical, entry in files.items():
+            if logical not in CEA_TREND_FILES:
+                continue
+            file = entry.get("file") if isinstance(entry, dict) else None
+            name = file if isinstance(file, str) and file else str(logical)
+            failure = _check_cea_rows(export_dir, name)
+            if failure is not None:
+                failures.append(failure)
     return failures
 
 

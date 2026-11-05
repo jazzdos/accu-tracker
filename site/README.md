@@ -16,7 +16,7 @@ Not committed (both are in `.gitignore`): `config.local.js` and `data/`.
 
 ## Data contract
 
-`data/manifest.json` is fetched first (`no-cache`), then the five files it names: `summary.json`, `trend-by-project.json`, `changes.json`, `issuance.json` and `project-areas.geojson`. They are served same-origin from `/data/*` and are written by `accu-tracker export` then `accu-tracker upload`, so monthly data needs no rebuild of the site.
+`data/manifest.json` is fetched first (`no-cache`), then the five files it names: `summary.json`, `trend-by-project.json`, `changes.json`, `issuance.json` and `project-areas.geojson`. They are served same-origin from `/data/*` and are written by `accu-tracker export` then `accu-tracker upload`, so monthly data needs no rebuild of the site. Each point in `trend-by-project.json` carries an `extent` field: `cea` for a trend measured inside Carbon Estimation Area polygons, `project_area` otherwise.
 
 ## ArcGIS Maps SDK pin
 
@@ -56,7 +56,11 @@ The default attribution widget is kept (Powered by Esri and the data providers).
 
 ## Pre-flip check
 
-Before `var.public = true`, run `accu-tracker preflip --site site/ --export <export dir> [--sources data/SOURCES.md] [--deny TERM]`. It runs three checks: every source behind a table in the export manifest has `redistribute_public` true in `data/SOURCES.md`; `index.html` carries the CER, DEA and Esri attribution strings; and no site file or export JSON/GeoJSON holds a home path, an email address or a `--deny` term (owner user name or local hostname; repeatable, also read from the comma-separated env var `ACCU_TRACKER_PREFLIP_DENY`). Exit code 0 means every check passed, 1 means at least one failed (each failure is printed to stderr with its file) or an input directory or the manifest is missing. On real data check 1 fails for the trend table until the DEA row exists in `data/SOURCES.md` (story st-236f).
+Before `var.public = true`, run `accu-tracker preflip --site site/ --export <export dir> [--sources data/SOURCES.md] [--deny TERM]`. It runs three checks: every source behind a table in the export manifest has `redistribute_public` true in `data/SOURCES.md`; `index.html` carries the CER, DEA and Esri attribution strings; and no site file or export JSON/GeoJSON holds a home path, an email address or a `--deny` term (owner user name or local hostname; repeatable, also read from the comma-separated env var `ACCU_TRACKER_PREFLIP_DENY`). The sources check also fails when `trend.parquet` or `trend-by-project.json` holds rows with `extent` `cea` while the CEA source row is not true; the failure names the file and the row count. Exit code 0 means every check passed, 1 means at least one failed (each failure is printed to stderr with its file) or an input directory or the manifest is missing. On real data check 1 fails for the trend table until the DEA row exists in `data/SOURCES.md` (story st-236f).
+
+### CEA-masked trend rows
+
+CEA-masked trend rows (`extent` `cea`) are withheld from `trend.parquet` and `trend-by-project.json` while the CEA source row in `data/SOURCES.md` is false or missing. The export prints the withheld count and records it as `withheld_cea_rows` in `manifest.json` (0 when nothing is withheld). Projects whose trend is CEA-masked therefore show the no-trend message ('No NDVI trend for this project.') on the page until CER confirms in writing and the row becomes true. The local analysis still uses the CEA, and `redistribute_public` is unchanged.
 
 ## Browser check before the first deploy
 
