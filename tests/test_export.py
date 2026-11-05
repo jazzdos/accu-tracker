@@ -30,6 +30,7 @@ from accu_tracker.export import (
     SIMPLIFY_TOLERANCE,
     _cea_collection,
     _project_area_collection,
+    cea_skip_reason,
     run_export,
 )
 
@@ -631,3 +632,106 @@ def test_preflip_checks_cea_entry(paths: Paths, tmp_path: Path) -> None:
     failures = preflip.check_sources(paths.export_dir, sources_md)
     assert failures
     assert "cea-" in "\n".join(f.render() for f in failures)
+
+
+CEA_MASKED_PROJECTS = ("EOP100754", "ERF101309")
+
+
+def mark_cea_extent(paths: Paths, tmp_path: Path) -> tuple[Paths, int]:
+    """Paths over a warehouse copy where some, not all, projects are CEA-masked, and that count."""
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        placeholders = ", ".join("?" for _ in CEA_MASKED_PROJECTS)
+        con.execute(
+            "update marts.fct_vegetation_trend set extent = 'cea' "
+            f"where project_id in ({placeholders})",
+            list(CEA_MASKED_PROJECTS),
+        )
+        row = con.execute(
+            "select count(*) from marts.fct_vegetation_trend where extent = 'cea'"
+        ).fetchone()
+        remaining = con.execute(
+            "select count(*) from marts.fct_vegetation_trend where extent <> 'cea'"
+        ).fetchone()
+    finally:
+        con.close()
+    assert row is not None and remaining is not None
+    assert row[0] > 0 and remaining[0] > 0
+    return Paths(root=paths.root, duckdb_override=copy), int(row[0])
+
+
+def exported_trend(paths: Paths) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    files = manifest_of(paths)["files"]
+    rows = parquet_rows(paths.export_dir / files["trend.parquet"]["file"])
+    by_project: dict[str, Any] = json.loads(
+        (paths.export_dir / files["trend-by-project.json"]["file"]).read_text("utf-8")
+    )
+    return rows, by_project
+
+
+@pytest.mark.parametrize("cea", ["false", None])
+def test_trend_withholds_cea_rows_when_cea_not_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str], cea: str | None
+) -> None:
+    masked, cea_rows = mark_cea_extent(paths, tmp_path)
+    sources_md = write_sources(tmp_path / "SOURCES.md", cea=cea)
+    assert cli(masked, sources_md) == 0
+    out = capsys.readouterr().out
+    rows, by_project = exported_trend(masked)
+    files = manifest_of(masked)["files"]
+    assert rows
+    assert {row["extent"] for row in rows} == {"project_area"}
+    assert set(by_project) == {row["project_id"] for row in rows}
+    assert not set(by_project) & set(CEA_MASKED_PROJECTS)
+    assert all(
+        point["extent"] == "project_area" for series in by_project.values() for point in series
+    )
+    assert f"trend: {cea_rows} CEA-masked row(s) withheld" in out
+    assert str(cea_skip_reason(sources_md)) in out
+    for logical in ("trend.parquet", "trend-by-project.json"):
+        assert files[logical]["withheld_cea_rows"] == cea_rows
+        assert files[logical]["crs"] == ["EPSG:3577"]
+        assert files[logical]["resolution_m"] == [10.0]
+        assert files[logical]["resolution_unit"] == "metre"
+    assert files["trend.parquet"]["rows"] == len(rows)
+    assert files["trend-by-project.json"]["rows"] == len(by_project)
+    assert "cea.geojson" not in files
+    assert preflip.check_sources(masked.export_dir, sources_md) == []
+
+
+def test_trend_keeps_cea_rows_when_cea_redistributable(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    masked, cea_rows = mark_cea_extent(paths, tmp_path)
+    seed_cea(masked)
+    assert cli(masked, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    out = capsys.readouterr().out
+    rows, by_project = exported_trend(masked)
+    files = manifest_of(masked)["files"]
+    con = duckdb.connect(str(masked.duckdb), read_only=True)
+    try:
+        row = con.execute("select count(*) from marts.fct_vegetation_trend").fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    assert len(rows) == files["trend.parquet"]["rows"] == row[0]
+    assert sum(1 for r in rows if r["extent"] == "cea") == cea_rows
+    extents = {point["extent"] for series in by_project.values() for point in series}
+    assert extents == {"cea", "project_area"}
+    assert set(CEA_MASKED_PROJECTS) <= set(by_project)
+    for logical in ("trend.parquet", "trend-by-project.json"):
+        assert files[logical]["withheld_cea_rows"] == 0
+    assert "trend: 0 CEA-masked row(s) withheld" in out
+    assert "cea.geojson" in files
+
+
+def test_trend_withheld_count_is_zero_without_cea_rows(
+    paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md", cea="false")) == 0
+    out = capsys.readouterr().out
+    files = manifest_of(paths)["files"]
+    assert "trend: 0 CEA-masked row(s) withheld" in out
+    assert files["trend.parquet"]["withheld_cea_rows"] == 0
+    assert files["trend-by-project.json"]["withheld_cea_rows"] == 0
