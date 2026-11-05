@@ -113,6 +113,32 @@ def snapshot_all(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
     return as_ofs
 
 
-def build(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> None:
-    """``dbt build``: models, the snapshot at the latest ``as_of``, and every test."""
+def warned_tests(project_dir: Path = PROJECT_DIR) -> list[str]:
+    """Names of tests that warned in the last dbt run, in file order and without duplicates.
+
+    Reads ``target/run_results.json``; a missing or unreadable file means no warnings.
+    """
+    try:
+        data = json.loads((project_dir / "target" / "run_results.json").read_text())
+    except (OSError, ValueError):
+        return []
+    results = data.get("results", []) if isinstance(data, dict) else []
+    names: dict[str, None] = {}
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        unique_id = str(result.get("unique_id", ""))
+        if result.get("status") == "warn" and unique_id.startswith("test."):
+            names[unique_id.split(".")[2]] = None
+    return list(names)
+
+
+def build(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
+    """``dbt build``: models, the snapshot at the latest ``as_of``, and every test.
+
+    Returns the names of tests that warned. dbt runs ``--quiet``, so warnings are read from
+    ``run_results.json``, which is deleted first so a stale file is never reported.
+    """
+    (project_dir / "target" / "run_results.json").unlink(missing_ok=True)
     run_dbt(["build"], paths=paths, project_dir=project_dir)
+    return warned_tests(project_dir)

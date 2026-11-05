@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -108,13 +108,17 @@ def make_steps(
     def simple(name: str) -> Callable[[], None]:
         return lambda: record(name)
 
+    def build_step() -> Sequence[str]:
+        record("dbt build")
+        return ()
+
     return MonthlySteps(
         ingest_register=ingest_register,
         ingest_boundaries=ingest_boundaries,
         curate_boundaries=curate_boundaries,
         load=simple("load"),
         dbt_snapshot_all=simple("dbt snapshot-all"),
-        dbt_build=simple("dbt build"),
+        dbt_build=build_step,
         post_build=post_build,
     )
 
@@ -583,3 +587,54 @@ def test_cli_publish_flag_wires_post_build(tmp_path: Path, monkeypatch: pytest.M
     assert seen[1].post_build == ()
     assert cli.main([*root, "monthly", "--publish"]) == 2
     assert len(seen) == 2
+
+
+def run_with_warned_build(
+    tmp_path: Path,
+    warned: list[str],
+    post_build: tuple[tuple[str, Callable[[], None]], ...] = (),
+) -> tuple[int, list[str]]:
+    """Run a full monthly flow with a fake ``dbt_build`` that returns ``warned``."""
+    make_latest_boundaries(tmp_path)
+    lines: list[str] = []
+    steps = dataclasses.replace(
+        make_steps(tmp_path, [], post_build=post_build), dbt_build=lambda: warned
+    )
+    code = run_monthly(Paths(root=tmp_path), fetch=make_fetch([]), steps=steps, out=lines.append)
+    return code, lines
+
+
+def test_run_monthly_lists_warned_dbt_tests_between_build_and_done(tmp_path: Path) -> None:
+    code, lines = run_with_warned_build(tmp_path, ["warn_a", "warn_b"])
+    assert code == 0
+    build_at = lines.index("monthly: dbt build")
+    first = lines.index("monthly: dbt test warned: warn_a")
+    second = lines.index("monthly: dbt test warned: warn_b")
+    assert build_at < first < second < lines.index("monthly: done")
+
+
+def test_run_monthly_prints_no_warned_line_when_the_build_returns_nothing(tmp_path: Path) -> None:
+    code, lines = run_with_warned_build(tmp_path, [])
+    assert code == 0
+    assert not any("warned" in line for line in lines)
+
+
+def test_run_monthly_lists_warned_dbt_tests_before_post_build_steps(tmp_path: Path) -> None:
+    code, lines = run_with_warned_build(tmp_path, ["warn_a"], (("export", lambda: None),))
+    assert code == 0
+    assert lines.index("monthly: dbt test warned: warn_a") < lines.index("monthly: export")
+
+
+def test_default_steps_dbt_build_reports_warnings_from_snapshots_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real wiring: ``default_steps`` hands ``snapshots.build``'s result to ``run_monthly``."""
+    make_latest_boundaries(tmp_path)
+    monkeypatch.setattr(monthly, "build", lambda paths, *, project_dir: ["warn_real"])
+    steps = dataclasses.replace(
+        make_steps(tmp_path, []), dbt_build=default_steps(Paths(root=tmp_path)).dbt_build
+    )
+    lines: list[str] = []
+    code = run_monthly(Paths(root=tmp_path), fetch=make_fetch([]), steps=steps, out=lines.append)
+    assert code == 0
+    assert "monthly: dbt test warned: warn_real" in lines

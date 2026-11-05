@@ -277,7 +277,8 @@ def _dbt(args: argparse.Namespace, paths: Paths) -> int:
         as_ofs = snapshot_all(paths, project_dir=args.project_dir)
         print(f"snapshotted {len(as_ofs)} register dates: {', '.join(as_ofs)}")
     else:
-        build(paths, project_dir=args.project_dir)
+        for name in build(paths, project_dir=args.project_dir):
+            print(f"dbt test warned: {name}")
         print("dbt build passed")
     return 0
 
