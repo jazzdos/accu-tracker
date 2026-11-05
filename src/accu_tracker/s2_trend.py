@@ -32,6 +32,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import json
+import os
 import random
 import sys
 from collections import defaultdict
@@ -730,6 +731,25 @@ def _failure_summary(rows: Sequence[TrendRow]) -> str:
     return f"failed project-years: {failed} ({detail})"
 
 
+def _temp_path(out: Path) -> Path:
+    """Fixed sibling of the results file, so the rename stays on one filesystem and a temp
+    left by a kill is overwritten by the next write."""
+    return out.with_name(out.name + ".tmp")
+
+
+def _write_results(table: pd.DataFrame, out: Path) -> None:
+    """Write the results file through a temp sibling and ``os.replace``, so a kill mid-write
+    leaves the previous file whole."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _temp_path(out)
+    try:
+        table.to_parquet(tmp, index=False)
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def run(
     paths: Paths,
     projects: Sequence[Project],
@@ -759,7 +779,9 @@ def run(
     ``retry_failed=True`` a project that has rows at another extent is skipped and its rows
     are left untouched: a retry never drops or recomputes rows, so run without
     ``retry_failed`` first to move the project to the new extent. The file is
-    rewritten after each project so progress survives a dropped connection.
+    rewritten after each project so progress survives a dropped connection. The rewrite goes
+    through a temp sibling file and an atomic rename, so a kill mid-write leaves the
+    previous file whole.
 
     Returns the number of rows written, failed ones included, and prints one line,
     ``failed project-years: N (cls=count, ...)``, counting the rows written in this call by
@@ -812,8 +834,7 @@ def run(
             replaced = (table["project_id"] == project.project_id) & table["year"].isin(pending)
             table = table[~replaced]
         table = new if table is None else pd.concat([table, new], ignore_index=True)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        table.to_parquet(out, index=False)
+        _write_results(table, out)
         written.extend(rows)
         if report is not None:
             report.finish(project, units, len(pending), start)
