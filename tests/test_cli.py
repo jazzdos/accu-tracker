@@ -251,3 +251,17 @@ def test_monthly_failure_exits_nonzero(
     err = capsys.readouterr().err
     assert "error:" in err
     assert "load" in err
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_s2_help_states_the_limits_of_the_cap(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", command, "--help"])
+    assert exc.value.code == 0
+    # argparse wraps at any space and after a hyphen, so compare without whitespace.
+    text = "".join(capsys.readouterr().out.split()).lower()
+    assert "perinvocation" in text
+    assert "gdalrasterbytes" in text
+    assert "overshootbyoneproject-year" in text

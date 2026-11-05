@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import geopandas as gpd
@@ -1644,3 +1645,315 @@ def test_cli_s2_estimate_and_a_refused_run_never_start_the_counter(
     base = ["--data-root", str(warehouse.root), "s2"]
     assert main([*base, "estimate", "--only", "EOP100754"]) == 0
     assert main([*base, "run", "--only", "EOP100754"]) == 2
+
+
+# --- the cap on measured bytes ---
+
+
+class _CapFakes(_ByteFakes):
+    """``_ByteFakes`` with a chosen load size that also records each loaded (side, year)."""
+
+    def __init__(self, load_bytes: int = LOAD_BYTES) -> None:
+        super().__init__()
+        self.load_bytes = load_bytes
+        self.east = _east_lon(_project_3577("TEST000030", UNIT_B))
+        self.current: tuple[str, int] = ("", 0)
+        self.loaded: list[tuple[str, int]] = []
+
+    def search(self, *args: object, **kwargs: object) -> pystac.ItemCollection:
+        bbox, when = args[1], args[2]
+        assert isinstance(bbox, tuple) and isinstance(when, str)
+        self.current = ("east" if bbox[0] >= self.east - 1e-6 else "west", int(when[:4]))
+        return super().search(*args, **kwargs)
+
+    def load(self, *args: object, **kwargs: object) -> xr.Dataset:
+        self.loaded.append(self.current)
+        self.total += self.load_bytes
+        return _two_unit_dataset()
+
+    def metering(self, report: Path, cap_bytes: int | None) -> s2_trend.Metering:
+        return s2_trend.Metering(self.counter, lambda item: (512, 512), report, cap_bytes=cap_bytes)
+
+
+# One load unit each, so one load per project-year; the fake tells them apart by longitude.
+WEST = _project_3577("TEST000031", UNIT_A)
+EAST = _project_3577("TEST000032", UNIT_B)
+CAP_YEARS = [2020, 2021, 2022]
+
+
+def _capped_run(
+    paths: Paths,
+    fakes: _CapFakes,
+    *,
+    cap_bytes: int | None,
+    projects: Sequence[s2_trend.Project] = (WEST, EAST),
+    years: Sequence[int] = CAP_YEARS,
+    report: str = "bytes.csv",
+    retry_failed: bool = False,
+) -> int:
+    return s2_trend.run(
+        paths,
+        projects,
+        years,
+        search=fakes.search,
+        load=fakes.load,
+        retry_failed=retry_failed,
+        metering=fakes.metering(paths.reports / report, cap_bytes),
+    )
+
+
+def _capped_stop(paths: Paths, fakes: _CapFakes, **kwargs: Any) -> s2_trend.CapReached:
+    with pytest.raises(s2_trend.CapReached) as stopped:
+        _capped_run(paths, fakes, **kwargs)
+    return stopped.value
+
+
+def _result_keys(paths: Paths) -> list[tuple[str, int]]:
+    table = pd.read_parquet(paths.vegetation_trend)
+    return sorted(zip(table["project_id"], table["year"].astype(int), strict=True))
+
+
+def test_run_stops_before_the_next_project_year_when_the_cap_is_reached(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    stop = _capped_stop(paths, fakes, cap_bytes=2 * LOAD_BYTES)
+    assert fakes.loaded == [("west", 2020), ("west", 2021)]
+    assert stop.measured_bytes == 2 * LOAD_BYTES
+    assert stop.cap_bytes == 2 * LOAD_BYTES
+    assert stop.written == 2
+    assert stop.not_started == 4  # 2022 of the partly finished project, three years of the next
+
+
+def test_one_byte_under_the_cap_starts_the_next_project_year(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    stop = _capped_stop(paths, fakes, cap_bytes=2 * LOAD_BYTES + 1)
+    assert len(fakes.loaded) == 3  # the third project-year in flight finishes: the overshoot
+    assert stop.measured_bytes == 3 * LOAD_BYTES
+
+
+def test_a_project_year_in_flight_finishes_all_its_units(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    two_units = _project_3577("TEST000033", TWO_UNITS)
+    stop = _capped_stop(paths, fakes, cap_bytes=LOAD_BYTES, projects=[two_units])
+    assert fakes.loaded == [("west", 2020), ("east", 2020)]
+    assert stop.measured_bytes == 2 * LOAD_BYTES
+    assert stop.not_started == 2
+    row = pd.read_parquet(paths.vegetation_trend).iloc[0]
+    assert row["status"] == "ok" and row["load_units"] == 2
+
+
+def test_a_cap_stop_keeps_the_years_of_the_partly_finished_project(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    _capped_stop(paths, _CapFakes(), cap_bytes=2 * LOAD_BYTES)
+    assert _result_keys(paths) == [("TEST000031", 2020), ("TEST000031", 2021)]
+
+
+def test_a_rerun_after_a_cap_stop_loads_only_what_is_not_finished(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    _capped_stop(paths, fakes, cap_bytes=2 * LOAD_BYTES)
+    before = pd.read_parquet(paths.vegetation_trend).set_index(["project_id", "year"])["run_at"]
+    fakes.loaded = []
+    written = _capped_run(paths, fakes, cap_bytes=100 * LOAD_BYTES, report="second.csv")
+    assert written == 4
+    assert fakes.loaded == [("west", 2022), ("east", 2020), ("east", 2021), ("east", 2022)]
+    after = pd.read_parquet(paths.vegetation_trend).set_index(["project_id", "year"])["run_at"]
+    assert len(after) == 6 and after.index.is_unique
+    assert (after.loc[before.index] == before).all()
+
+
+def test_a_rerun_starts_a_fresh_count(tmp_path: Path) -> None:
+    """The counter is cumulative in this fake, so only a baseline per run lets the rerun load."""
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    _capped_stop(paths, fakes, cap_bytes=2 * LOAD_BYTES)
+    fakes.loaded = []
+    stop = _capped_stop(paths, fakes, cap_bytes=2 * LOAD_BYTES, report="second.csv")
+    assert fakes.loaded == [("west", 2022), ("east", 2020)]
+    assert stop.measured_bytes == 2 * LOAD_BYTES
+    assert stop.not_started == 2
+
+
+def test_a_cap_stop_writes_the_report_with_the_years_finished(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _results_paths(tmp_path)
+    _capped_stop(paths, _CapFakes(), cap_bytes=2 * LOAD_BYTES)
+    row = budget.MeasuredBytes("TEST000031", 2, _estimated(WEST, 2), 2 * LOAD_BYTES)
+    written = _read_report(paths.reports / "bytes.csv")
+    assert [
+        (r["project_id"], int(r["years"]), int(r["estimated_bytes"]), int(r["measured_bytes"]))
+        for r in written
+    ] == [("TEST000031", 2, row.estimated_bytes, 2 * LOAD_BYTES)]
+    lines = capsys.readouterr().out.splitlines()
+    assert row.line() in lines
+    assert budget.measured_total_line([row]) in lines
+    assert f"measured bytes report: {paths.reports / 'bytes.csv'}" in lines
+    assert "failed project-years: 0" in lines
+
+
+def test_a_cap_reached_at_a_project_boundary_leaves_the_next_project_alone(
+    tmp_path: Path,
+) -> None:
+    """The next project is not started, so it gets no report row and keeps its stale rows."""
+    paths = _results_paths(tmp_path)
+    old = replace(EAST, extent=s2_trend.EXTENT_CEA)
+    bootstrap = _CapFakes()
+    _capped_run(paths, bootstrap, cap_bytes=None, projects=[old], years=[2020])
+    fakes = _CapFakes()
+    stop = _capped_stop(paths, fakes, cap_bytes=3 * LOAD_BYTES, projects=[WEST, EAST])
+    assert fakes.loaded == [("west", 2020), ("west", 2021), ("west", 2022)]
+    assert stop.not_started == 3
+    assert [r["project_id"] for r in _read_report(paths.reports / "bytes.csv")] == ["TEST000031"]
+    table = pd.read_parquet(paths.vegetation_trend)
+    kept = table[table["project_id"] == "TEST000032"]
+    assert kept["extent"].tolist() == [s2_trend.EXTENT_CEA]
+
+
+def test_a_cap_reached_by_the_last_project_year_is_not_a_stop(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes()
+    written = _capped_run(paths, fakes, cap_bytes=6 * LOAD_BYTES)
+    assert written == 6 and len(fakes.loaded) == 6
+
+
+def test_a_run_under_the_cap_writes_the_same_rows_as_an_uncapped_run(tmp_path: Path) -> None:
+    capped_paths = _results_paths(tmp_path / "capped")
+    plain_paths = _results_paths(tmp_path / "plain")
+    capped = _capped_run(capped_paths, _CapFakes(), cap_bytes=100 * LOAD_BYTES)
+    fakes = _CapFakes()
+    plain = s2_trend.run(plain_paths, [WEST, EAST], CAP_YEARS, search=fakes.search, load=fakes.load)
+    assert capped == plain == 6
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(capped_paths.vegetation_trend).drop(columns="run_at"),
+        pd.read_parquet(plain_paths.vegetation_trend).drop(columns="run_at"),
+    )
+
+
+def test_a_metering_without_a_cap_never_stops(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    fakes = _CapFakes(load_bytes=10**15)
+    assert _capped_run(paths, fakes, cap_bytes=None) == 6
+
+
+def test_retry_failed_obeys_the_cap_and_keeps_the_unfinished_failed_rows(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    broken = Fakes(EAST, load_fails=set(CAP_YEARS))
+    s2_trend.run(paths, [EAST], CAP_YEARS, search=broken.search, load=broken.load)
+    fakes = _CapFakes()
+    stop = _capped_stop(paths, fakes, cap_bytes=LOAD_BYTES, projects=[EAST], retry_failed=True)
+    assert fakes.loaded == [("east", 2020)]
+    assert stop.not_started == 2
+    table = pd.read_parquet(paths.vegetation_trend).set_index("year").sort_index()
+    assert table["status"].to_dict() == {2020: "ok", 2021: "failed", 2022: "failed"}
+    fakes.loaded = []
+    written = _capped_run(
+        paths, fakes, cap_bytes=None, projects=[EAST], retry_failed=True, report="second.csv"
+    )
+    assert written == 2
+    assert fakes.loaded == [("east", 2021), ("east", 2022)]
+    assert set(pd.read_parquet(paths.vegetation_trend)["status"]) == {"ok"}
+
+
+def test_not_started_leaves_out_a_project_a_retry_would_skip(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    moved = _project_3577("TEST000034", UNIT_B)
+    broken = Fakes(EAST, load_fails=set(CAP_YEARS))
+    s2_trend.run(paths, [EAST, moved], CAP_YEARS, search=broken.search, load=broken.load)
+    fakes = _CapFakes()
+    stop = _capped_stop(
+        paths,
+        fakes,
+        cap_bytes=LOAD_BYTES,
+        projects=[EAST, replace(moved, extent=s2_trend.EXTENT_CEA)],
+        retry_failed=True,
+    )
+    assert fakes.loaded == [("east", 2020)]
+    assert stop.not_started == 2  # the moved project's three failed rows are not pending
+
+
+def _cli_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, load_bytes: int
+) -> tuple[int, _CapFakes]:
+    fakes = _CapFakes(load_bytes)
+    real_run = s2_trend.run
+    monkeypatch.setattr(s2_trend, "load_subset", lambda paths: [WEST, EAST])
+    monkeypatch.setattr(
+        s2_trend, "run", functools.partial(real_run, search=fakes.search, load=fakes.load)
+    )
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: fakes.counter)
+    monkeypatch.setattr(s2_trend, "read_cog_block_size", lambda item: (512, 512))
+    argv = ["--data-root", str(tmp_path), "s2", "run", "--yes", "--full", "--years", "2021", "2022"]
+    return main([*argv, "--cap-gb", "1"]), fakes
+
+
+def test_cli_s2_run_exits_3_at_the_cap_and_prints_the_measured_bytes_and_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, fakes = _cli_capped(tmp_path, monkeypatch, load_bytes=1024**3)
+    assert code == 3
+    assert fakes.loaded == [("west", 2021)]
+    captured = capsys.readouterr()
+    assert "wrote 1 project-year rows" in captured.out
+    assert "total: 1 projects" in captured.out
+    assert (
+        "stopped: measured 1.0 GB reached the cap of 1.0 GB; 3 project-years not started"
+        in captured.err
+    )
+    files = list((tmp_path / "reports").glob("s2_bytes_*.csv"))
+    assert len(files) == 1
+    assert [r["project_id"] for r in _read_report(files[0])] == ["TEST000031"]
+    assert _result_keys(Paths(root=tmp_path)) == [("TEST000031", 2021)]
+
+
+def test_cli_s2_run_under_the_cap_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, fakes = _cli_capped(tmp_path, monkeypatch, load_bytes=LOAD_BYTES)
+    assert code == 0
+    assert len(fakes.loaded) == 4
+    captured = capsys.readouterr()
+    assert "wrote 4 project-year rows" in captured.out
+    assert "stopped" not in captured.err
+    assert _result_keys(Paths(root=tmp_path)) == [
+        ("TEST000031", 2021),
+        ("TEST000031", 2022),
+        ("TEST000032", 2021),
+        ("TEST000032", 2022),
+    ]
+
+
+@pytest.mark.parametrize("extra", [(), ("--retry-failed",)], ids=["normal", "retry-failed"])
+def test_cli_s2_run_exits_3_on_either_runner_call(
+    warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: tuple[str, ...],
+) -> None:
+    def stopping_run(*args: object, **kwargs: object) -> int:
+        raise s2_trend.CapReached(5 * 1024**3, 1000 * 1024**3, 7, 2)
+
+    monkeypatch.setattr(s2_trend, "run", stopping_run)
+    assert main(_s2_run_args(warehouse, "--yes", *extra)) == 3
+    assert "7 project-years not started" in capsys.readouterr().err
+
+
+def test_cli_s2_run_passes_the_cap_the_estimate_used(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    assert main([*_s2_run_args(warehouse, "--yes"), "--cap-gb", "100.5"]) == 0
+    metering = seen["metering"]
+    assert isinstance(metering, s2_trend.Metering)
+    assert metering.cap_bytes == budget.estimate([], cap_gb=100.5).cap_bytes
+    assert metering.cap_bytes == int(100.5 * 1024**3)
