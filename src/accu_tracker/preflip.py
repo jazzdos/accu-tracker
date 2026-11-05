@@ -21,11 +21,13 @@ import duckdb
 
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.export import (
+    CEA_TREND_FILES,
     TABLE_SOURCES,
     ExportRefused,
-    cea_skip_reason,
+    cea_redistributable,
     check_redistributable,
 )
+from accu_tracker.s2_trend import EXTENT_CEA
 
 DENY_ENV = "ACCU_TRACKER_PREFLIP_DENY"
 
@@ -35,8 +37,6 @@ ATTRIBUTIONS: dict[str, str] = {
     "Esri": "Powered by Esri",
 }
 TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}
-CEA_EXTENT = "cea"
-CEA_TREND_FILES = ("trend.parquet", "trend-by-project.json")
 
 HOME_PATHS = ("/Users/", "/home/")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
@@ -65,7 +65,7 @@ def _count_cea_rows(path: Path) -> int:
         connection = duckdb.connect()
         try:
             row = connection.execute(
-                "select count(*) from read_parquet(?) where extent = ?", [str(path), CEA_EXTENT]
+                "select count(*) from read_parquet(?) where extent = ?", [str(path), EXTENT_CEA]
             ).fetchone()
         finally:
             connection.close()
@@ -80,7 +80,7 @@ def _count_cea_rows(path: Path) -> int:
         for point in points:
             if not isinstance(point, dict) or "extent" not in point:
                 raise ValueError(f"project {key!r} has a point without an 'extent'")
-            if point["extent"] == CEA_EXTENT:
+            if point["extent"] == EXTENT_CEA:
                 count += 1
     return count
 
@@ -95,7 +95,7 @@ def _check_cea_rows(export_dir: Path, name: str) -> Failure | None:
     return Failure(
         "sources",
         name,
-        f"{count} row(s) with extent '{CEA_EXTENT}' while the CEA source row "
+        f"{count} row(s) with extent '{EXTENT_CEA}' while the CEA source row "
         f"'{CEA_SOURCE}' is not redistribute_public true",
     )
 
@@ -131,7 +131,7 @@ def check_sources(export_dir: Path, sources_md: Path) -> list[Failure]:
             check_redistributable(sources_md, {table: TABLE_SOURCES[table]})
         except ExportRefused as exc:
             failures.extend(Failure("sources", name, line) for line in str(exc).splitlines())
-    if cea_skip_reason(sources_md) is not None:
+    if not cea_redistributable(sources_md):
         for logical, entry in files.items():
             if logical not in CEA_TREND_FILES:
                 continue

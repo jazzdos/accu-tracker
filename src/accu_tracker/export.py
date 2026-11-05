@@ -58,6 +58,7 @@ from shapely.geometry import mapping
 from accu_tracker import sources
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.config import Paths
+from accu_tracker.s2_trend import EXTENT_CEA
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,9 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "issuance": (REGISTER_SOURCE,),
     "changes": (REGISTER_SOURCE,),
     "summary": (REGISTER_SOURCE,),
+    # Trend rows with extent EXTENT_CEA also derive from CEA_SOURCE. That source is conditional and
+    # deliberately not listed, so a false or missing CEA row withholds those rows (see
+    # cea_redistributable and REQUIRED_TABLE_SOURCES) instead of refusing the export.
     "trend": (AREAS_SOURCE, DEA_S2_SOURCE),
     "project-areas": (AREAS_SOURCE, REGISTER_SOURCE),
     "cea": (CEA_SOURCE,),
@@ -108,13 +112,14 @@ COORDINATE_PRECISION = 1e-6
 NO_TRANSFORMATION = "none: no features transformed"
 
 
-CEA_EXTENT = "cea"
 CEA_WITHHELD_REASON = "the CEA source row is not redistributable"
+# Exported trend files that carry the extent column.
+CEA_TREND_FILES = ("trend.parquet", "trend-by-project.json")
 
 
 def _trend_filter(withhold_cea: bool) -> str:
     """The where clause that drops CEA-masked trend rows; a fixed string, never user input."""
-    return f" where extent is distinct from '{CEA_EXTENT}'" if withhold_cea else ""
+    return f" where extent is distinct from '{EXTENT_CEA}'" if withhold_cea else ""
 
 
 def trend_query(withhold_cea: bool) -> str:
@@ -143,6 +148,10 @@ class ExportRefused(ValueError):
     """A table's source dataset is not marked ``redistribute_public`` true."""
 
 
+def _redistributable(row: sources.SourceRow) -> bool:
+    return row.redistribute_public.strip().lower() == "true"
+
+
 def check_redistributable(
     sources_md: Path, tables: dict[str, tuple[str, ...]] = REQUIRED_TABLE_SOURCES
 ) -> None:
@@ -154,7 +163,7 @@ def check_redistributable(
             row = by_source.get(source)
             if row is None:
                 lines.append(f"table '{table}': source '{source}' has no row in {sources_md}")
-            elif row.redistribute_public.strip().lower() != "true":
+            elif not _redistributable(row):
                 lines.append(
                     f"table '{table}': source '{source}' has redistribute_public "
                     f"'{row.redistribute_public}'"
@@ -163,8 +172,17 @@ def check_redistributable(
         raise ExportRefused("\n".join(lines))
 
 
+def cea_redistributable(sources_md: Path) -> bool:
+    """True when the CEA source row exists and is redistribute_public true."""
+    by_source = {row.source: row for row in sources.read_rows(sources_md)}
+    row = by_source.get(CEA_SOURCE)
+    return row is not None and _redistributable(row)
+
+
 def cea_skip_reason(sources_md: Path) -> str | None:
     """Why ``cea.geojson`` must not be written, or None when its source is redistributable."""
+    if cea_redistributable(sources_md):
+        return None
     try:
         check_redistributable(sources_md, {"cea": TABLE_SOURCES["cea"]})
     except ExportRefused as exc:
@@ -422,8 +440,8 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
     if not paths.duckdb.is_file():
         raise FileNotFoundError(f"no DuckDB file at {paths.duckdb}; {DBT_HINT}")
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
-    skip_reason = cea_skip_reason(sources_md)
-    withhold_cea = skip_reason is not None
+    withhold_cea = not cea_redistributable(sources_md)
+    skip_reason = cea_skip_reason(sources_md) if withhold_cea else None
     con = duckdb.connect(str(paths.duckdb), read_only=True)
     try:
         try:
@@ -446,7 +464,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             withheld_cea_rows = 0
             if withhold_cea:
                 withheld_row = con.execute(
-                    f"select count(*) from marts.fct_vegetation_trend where extent = '{CEA_EXTENT}'"
+                    f"select count(*) from marts.fct_vegetation_trend where extent = '{EXTENT_CEA}'"
                 ).fetchone()
                 withheld_cea_rows = int(withheld_row[0]) if withheld_row else 0
             summary = _summary(con, as_of)
@@ -490,7 +508,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
                 "as_of": as_of,
                 "generated_at": stamp,
             }
-            if logical in ("trend.parquet", "trend-by-project.json"):
+            if logical in CEA_TREND_FILES:
                 files[logical].update(trend_grid)
                 files[logical]["withheld_cea_rows"] = withheld_cea_rows
 
