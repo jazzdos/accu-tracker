@@ -216,7 +216,35 @@ def ingest_cea(
 
 
 CEA_PROJECT_FIELD = "PROJ_ID"
-"""The only attribute in a CEA zip; it carries no per-feature identifier."""
+"""The project attribute in a CEA zip; it carries no per-feature identifier."""
+
+CEA_IGNORED_FIELDS = frozenset({"Shape_Leng", "Shape_Area"})
+"""Shapefile length and area fields some zips carry. Their values are never used, because every
+area is computed in EPSG:3577, and they never reach the output."""
+
+
+@dataclass(frozen=True)
+class CeaException:
+    """A tolerated difference in one project's zip; ``None`` means no difference of that kind.
+
+    ``fields`` is the non-geometry field set the zip may hold in place of ``{PROJ_ID}``, and
+    ``proj_id`` is a ``PROJ_ID`` value the zip may hold in place of its own project id.
+    """
+
+    fields: frozenset[str] | None = None
+    proj_id: str | None = None
+
+
+CEA_EXCEPTIONS: dict[str, CeaException] = {
+    # CER's zip has a single FID field (value 0, one feature) and no PROJ_ID. Its geometry lies
+    # in the project area (0.82 of 732.40 ha outside the 771.49 ha project area), so it is
+    # accepted as EOP101147.
+    "EOP101147": CeaException(fields=frozenset({"FID"})),
+    # The zip's PROJ_ID holds ERF270453, which is not in the register and has no boundary.
+    # 0.00 of 1,147.94 ha lies outside the 2,001.58 ha project area, so it is accepted as
+    # ERF170453.
+    "ERF170453": CeaException(proj_id="ERF270453"),
+}
 
 
 def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
@@ -225,15 +253,39 @@ def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
     The ``.prj`` is ``GCS_GDA2020`` without an EPSG authority, so the CRS is accepted by
     content and then declared as EPSG:7844. Any other CRS is an error: no transform is
     attempted, because pyproj could fetch grids over the network.
+
+    The non-geometry fields must be exactly ``PROJ_ID`` with the project's own id, apart from
+    ``CEA_IGNORED_FIELDS``, which may be present or absent independently. The only other
+    differences allowed are the named ones in ``CEA_EXCEPTIONS``. No attribute column is
+    returned; ``project_id`` is the zip's project id.
     """
     layers = pyogrio.list_layers(f"zip://{zip_path}")
     if len(layers) != 1:
         raise ValueError(f"{zip_path.name}: expected exactly one layer, found {len(layers)}")
     gdf = pyogrio.read_dataframe(f"zip://{zip_path}", layer=str(layers[0][0]))
-    columns = {column for column in gdf.columns if column != "geometry"}
-    if columns != {CEA_PROJECT_FIELD}:
-        missing = sorted({CEA_PROJECT_FIELD} - columns)
-        extra = sorted(columns - {CEA_PROJECT_FIELD})
+    if not isinstance(gdf, gpd.GeoDataFrame):
+        raise ValueError(f"{zip_path.name}: layer has no geometry (non-spatial table)")
+    columns = {column for column in gdf.columns if column != gdf.geometry.name}
+    core = columns - CEA_IGNORED_FIELDS
+    exception = CEA_EXCEPTIONS.get(project_id)
+    if core == {CEA_PROJECT_FIELD}:
+        found = gdf[CEA_PROJECT_FIELD].astype("string").str.strip()
+        allowed = {project_id}
+        if exception is not None and exception.proj_id is not None:
+            allowed.add(exception.proj_id)
+        if not found.isin(allowed).all():
+            tolerated = (
+                f" (or the tolerated {exception.proj_id})"
+                if exception is not None and exception.proj_id is not None
+                else ""
+            )
+            raise ValueError(
+                f"{zip_path.name}: PROJ_ID {sorted(set(found.dropna()))} does not match "
+                f"{project_id}{tolerated}"
+            )
+    elif exception is None or exception.fields is None or core != exception.fields:
+        missing = sorted({CEA_PROJECT_FIELD} - core)
+        extra = sorted(core - {CEA_PROJECT_FIELD})
         raise ValueError(f"{zip_path.name}: CEA schema drifted: missing {missing}, extra {extra}")
     if gdf.crs is None:
         raise ValueError(f"{zip_path.name}: no CRS (.prj missing or unreadable)")
@@ -246,12 +298,7 @@ def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
     gdf = gdf.set_crs(STORAGE_EPSG, allow_override=True)
     expect_epsg(gdf.crs, STORAGE_EPSG)
     gdf.attrs["source_crs"] = source_crs
-    found = gdf[CEA_PROJECT_FIELD].astype("string").str.strip()
-    if not (found == project_id).all():
-        raise ValueError(
-            f"{zip_path.name}: PROJ_ID {sorted(set(found.dropna()))} does not match {project_id}"
-        )
-    gdf = gdf.drop(columns=CEA_PROJECT_FIELD)
+    gdf = gdf.drop(columns=[column for column in gdf.columns if column != gdf.geometry.name])
     gdf.insert(0, "project_id", project_id)
     if gdf.geometry.isna().any() or gdf.geometry.is_empty.any():
         raise ValueError(f"{zip_path.name}: null or empty geometry")

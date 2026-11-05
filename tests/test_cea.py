@@ -10,11 +10,12 @@ import shutil
 import tempfile
 import urllib.error
 import zipfile
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from email.message import Message
 from pathlib import Path
 
 import geopandas as gpd
+import pyogrio
 import pyproj
 import pytest
 from shapely.geometry import LineString, Polygon, box
@@ -23,6 +24,7 @@ from shapely.geometry.base import BaseGeometry
 from accu_tracker import s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import (
+    CEA_EXCEPTIONS,
     CEA_LICENCE,
     CEA_SOURCE,
     CEA_URL_TEMPLATE,
@@ -576,10 +578,19 @@ def write_cea_zip(
     proj_ids: list[str] | None = None,
     extra: dict[str, list[str]] | None = None,
     keep_gdal_prj: bool = False,
+    fields: dict[str, Sequence[object]] | None = None,
 ) -> Path:
-    """Write a CEA-style zip: GDAL shapefile, then ``.prj`` replaced, zipped with zipfile."""
-    columns: dict[str, list[str]] = {"PROJ_ID": proj_ids or [project_id] * len(geometries)}
-    columns.update(extra or {})
+    """Write a CEA-style zip: GDAL shapefile, then ``.prj`` replaced, zipped with zipfile.
+
+    ``fields``, when given, is the complete non-geometry column set (one value per geometry);
+    ``proj_ids`` and ``extra`` are then ignored and no ``PROJ_ID`` is added.
+    """
+    columns: dict[str, Sequence[object]]
+    if fields is not None:
+        columns = dict(fields)
+    else:
+        columns = {"PROJ_ID": proj_ids or [project_id] * len(geometries)}
+        columns.update(extra or {})
     gdf = gpd.GeoDataFrame(columns, geometry=geometries, crs=crs)
     layer = f"{project_id}_CEA"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -704,6 +715,119 @@ def test_read_cea_extra_field_is_an_error(tmp_path: Path) -> None:
     zip_path = write_cea_zip(tmp_path / "ERF9.zip", "ERF9", [SQUARE], extra={"NOTE": ["x"]})
     with pytest.raises(ValueError, match="NOTE"):
         read_cea(zip_path, "ERF9")
+
+
+def test_read_cea_non_spatial_layer_is_a_value_error_naming_the_zip(tmp_path: Path) -> None:
+    zip_path = tmp_path / "ERF9.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("ERF9.csv", "NOTE\nx\n")
+    with pytest.raises(ValueError, match=r"ERF9\.zip"):
+        read_cea(zip_path, "ERF9")
+
+
+SHAPE_FIELDS: dict[str, Sequence[object]] = {"Shape_Leng": [0.5], "Shape_Area": [0.25]}
+
+
+def test_write_cea_zip_round_trips_fid(tmp_path: Path) -> None:
+    zip_path = write_cea_zip(tmp_path / "EOP9.zip", "EOP9", [SQUARE], fields={"FID": [0]})
+    info = pyogrio.read_info(f"zip://{zip_path}")
+    assert list(info["fields"]) == ["FID"]
+
+
+@pytest.mark.parametrize(
+    "shape_names", [("Shape_Leng", "Shape_Area"), ("Shape_Leng",), ("Shape_Area",)]
+)
+def test_read_cea_ignores_shape_fields(tmp_path: Path, shape_names: tuple[str, ...]) -> None:
+    plain = write_cea_zip(tmp_path / "plain" / "ERF9.zip", "ERF9", [SQUARE])
+    shaped = write_cea_zip(
+        tmp_path / "shaped" / "ERF9.zip",
+        "ERF9",
+        [SQUARE],
+        fields={"PROJ_ID": ["ERF9"], **{name: SHAPE_FIELDS[name] for name in shape_names}},
+    )
+    a = read_cea(plain, "ERF9")
+    b = read_cea(shaped, "ERF9")
+    assert list(a.columns) == list(b.columns)
+    for name in shape_names:
+        assert name not in b.columns
+    assert b["project_id"].tolist() == ["ERF9"]
+
+
+@pytest.mark.parametrize("with_shape", [False, True])
+def test_read_cea_eop101147_fid_only_is_accepted(tmp_path: Path, with_shape: bool) -> None:
+    fields: dict[str, Sequence[object]] = {"FID": [0], **(SHAPE_FIELDS if with_shape else {})}
+    zip_path = write_cea_zip(tmp_path / "EOP101147.zip", "EOP101147", [SQUARE], fields=fields)
+    gdf = read_cea(zip_path, "EOP101147")
+    assert gdf["project_id"].tolist() == ["EOP101147"]
+    assert not {"FID", "PROJ_ID", "Shape_Leng", "Shape_Area"} & set(gdf.columns)
+
+
+@pytest.mark.parametrize("with_shape", [False, True])
+def test_read_cea_erf170453_alternate_proj_id_is_accepted(tmp_path: Path, with_shape: bool) -> None:
+    fields: dict[str, Sequence[object]] = {
+        "PROJ_ID": ["ERF270453"],
+        **(SHAPE_FIELDS if with_shape else {}),
+    }
+    zip_path = write_cea_zip(tmp_path / "ERF170453.zip", "ERF170453", [SQUARE], fields=fields)
+    gdf = read_cea(zip_path, "ERF170453")
+    assert gdf["project_id"].tolist() == ["ERF170453"]
+    assert not {"FID", "PROJ_ID", "Shape_Leng", "Shape_Area"} & set(gdf.columns)
+
+
+@pytest.mark.parametrize("pid", ["EOP101147", "ERF170453"])
+def test_read_cea_exception_projects_accept_the_normal_schema(tmp_path: Path, pid: str) -> None:
+    zip_path = write_cea_zip(tmp_path / f"{pid}.zip", pid, [SQUARE])
+    gdf = read_cea(zip_path, pid)
+    assert gdf["project_id"].tolist() == [pid]
+    assert "PROJ_ID" not in gdf.columns
+
+
+@pytest.mark.parametrize(
+    ("pid", "fields"),
+    [
+        ("ERF9", {"FID": [0]}),
+        ("ERF9", {"PROJ_ID": ["ERF270453"]}),
+        ("ERF170453", {"PROJ_ID": ["ERF999999"]}),
+        ("EOP101147", {"FID": [0], "NOTE": ["x"]}),
+        ("EOP101147", {"FID": [0], "PROJ_ID": ["EOP101147"]}),
+        ("ERF9", {"PROJ_ID": ["ERF9"], "NOTE": ["x"], **SHAPE_FIELDS}),
+        ("ERF9", dict(SHAPE_FIELDS)),
+    ],
+)
+def test_read_cea_rejects_other_differences(
+    tmp_path: Path, pid: str, fields: dict[str, Sequence[object]]
+) -> None:
+    zip_path = write_cea_zip(tmp_path / f"{pid}.zip", pid, [SQUARE], fields=fields)
+    with pytest.raises(ValueError, match=zip_path.name):
+        read_cea(zip_path, pid)
+
+
+def test_cea_exceptions_table_has_exactly_two_projects() -> None:
+    assert set(CEA_EXCEPTIONS) == {"EOP101147", "ERF170453"}
+
+
+def test_curate_cea_drops_every_attribute_column(tmp_path: Path) -> None:
+    write_cea_zip(raw_zip(tmp_path, "2026-11-01", "ERF9"), "ERF9", [SQUARE])
+    write_cea_zip(
+        raw_zip(tmp_path, "2026-11-01", "ERF10"),
+        "ERF10",
+        [SQUARE],
+        fields={"PROJ_ID": ["ERF10"], **SHAPE_FIELDS},
+    )
+    write_cea_zip(
+        raw_zip(tmp_path, "2026-11-01", "EOP101147"), "EOP101147", [SQUARE], fields={"FID": [0]}
+    )
+    write_cea_zip(
+        raw_zip(tmp_path, "2026-11-01", "ERF170453"),
+        "ERF170453",
+        [SQUARE],
+        fields={"PROJ_ID": ["ERF270453"]},
+    )
+    paths = Paths.from_env(root=tmp_path)
+    curate_cea(paths)
+    gdf = gpd.read_parquet(paths.cea_parquet)
+    assert sorted(set(gdf["project_id"])) == ["EOP101147", "ERF10", "ERF170453", "ERF9"]
+    assert not {"PROJ_ID", "FID", "Shape_Leng", "Shape_Area"} & set(gdf.columns)
 
 
 def test_curate_uses_the_latest_snapshot(tmp_path: Path) -> None:

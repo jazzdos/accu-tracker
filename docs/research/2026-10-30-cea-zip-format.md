@@ -149,3 +149,24 @@ What `src/accu_tracker/cea.py` must do, based on this one zip:
 - Only 625 of 3088 register rows (47 of 191 WA subset projects) have a CEA URL; the rest hold `n/a` and need no fetch.
 - Licence: `data/SOURCES.md` records `redistribute_public` false for this source, so any CEA-derived export must stay blocked until CER confirms.
 - Keep the downloaded zip untrusted: read with `zip://`, never extract unsanitised members into the repo.
+
+## Field sets across the 47 stored zips (2026-11-05)
+
+The figures below come from a read-only check of every stored CEA zip on luminosity on 2026-11-05 (story st-8fe5), run after `accu-tracker curate cea` failed on `EOP100636.zip` with `CEA schema drifted: missing [], extra ['Shape_Area', 'Shape_Leng']`. All 47 zips pass the CRS content check and have no null or empty geometry.
+
+| Non-geometry fields | Zips | Projects |
+|---|---|---|
+| PROJ_ID | 18 | PROJ_ID equals the project id |
+| PROJ_ID, Shape_Leng, Shape_Area | 27 | EOP100636, ERF101339, ERF101451, ERF120020, ERF121725, ERF121778, ERF157719, ERF165496, ERF168893, ERF169869, ERF173114, ERF177658, ERF181641, ERF183261, ERF183414, ERF183466, ERF184544, ERF185649, ERF185768, ERF186132, ERF188559, ERF188666, ERF191482, ERF191814, ERF193298, ERF195170, ERF200500 (PROJ_ID equals the project id in each) |
+| FID only | 1 | EOP101147 |
+| PROJ_ID with the value ERF270453 | 1 | ERF170453 |
+| Total | 47 | |
+
+Two zips differ from the rest in their id field, and both are accepted as belonging to the project named by the zip:
+
+- EOP101147 (Biodiverse Carbon Conservation) holds FID only, with value 0 and one feature, and no PROJ_ID. 0.82 ha of its 732.40 ha lie outside the project area of 771.49 ha.
+- ERF170453 (Jarrega Environmental Planting Project) holds PROJ_ID alone with the value ERF270453, which is not in the latest register and has no boundary. 0.00 ha of its 1,147.94 ha lie outside the project area of 2,001.58 ha.
+
+Shape_Leng and Shape_Area are ignored and never used, because every area is computed in EPSG:3577. The earlier statement that the zip holds a single field PROJ_ID holds for the first zip only.
+
+The two exceptions are recorded in the named-exception table in `src/accu_tracker/cea.py`. Every other difference from the expected field set still raises a ValueError naming the zip. The real-data proof is pending: `curate cea` on luminosity during the pilot after merge has not been run for this story.
