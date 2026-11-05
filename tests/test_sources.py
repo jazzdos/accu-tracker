@@ -133,7 +133,16 @@ def test_repo_sources_has_the_dea_sentinel2_row() -> None:
     assert "3577" in row.crs
     assert "Creative Commons Attribution 4.0" in row.licence
     assert "Commonwealth of Australia (Geoscience Australia)" in row.notes
-    assert "2B (ga_s2bm_ard_3) and 2C (ga_s2cm_ard_3) product pages were not fetched" in row.notes
+    assert "were not fetched" not in row.notes
+    assert "Released under Creative Commons Attribution 4.0 International Licence." in row.notes
+    assert "Contains modified Copernicus Sentinel data 2015-present." in row.notes
+
+
+@pytest.mark.parametrize("product", ["2a", "2b", "2c"])
+def test_repo_sources_dea_row_cites_both_product_pages(product: str) -> None:
+    notes = next(r for r in read_rows(REPO_SOURCES) if r.source == export.DEA_S2_SOURCE).notes
+    assert f"dea-surface-reflectance-nbart-sentinel-{product}-msi/" in notes
+    assert f"dea-surface-reflectance-sentinel-{product}-msi/" in notes
 
 
 def test_repo_sources_lets_the_trend_table_export() -> None:
