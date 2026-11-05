@@ -256,7 +256,9 @@ def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
 
     The non-geometry fields must be exactly ``PROJ_ID`` with the project's own id, apart from
     ``CEA_IGNORED_FIELDS``, which may be present or absent independently. The only other
-    differences allowed are the named ones in ``CEA_EXCEPTIONS``. No attribute column is
+    differences allowed are the named ones in ``CEA_EXCEPTIONS``. ``PROJ_ID`` must be a single
+    value throughout the zip, so a zip mixing the project id with its tolerated alternate is
+    an error. No attribute column is
     returned; ``project_id`` is the zip's project id.
     """
     layers = pyogrio.list_layers(f"zip://{zip_path}")
@@ -282,6 +284,11 @@ def read_cea(zip_path: Path, project_id: str) -> gpd.GeoDataFrame:
             raise ValueError(
                 f"{zip_path.name}: PROJ_ID {sorted(set(found.dropna()))} does not match "
                 f"{project_id}{tolerated}"
+            )
+        if found.nunique() > 1:
+            raise ValueError(
+                f"{zip_path.name}: PROJ_ID {sorted(set(found))} mixes values; an exception "
+                "zip must use one PROJ_ID throughout"
             )
     elif exception is None or exception.fields is None or core != exception.fields:
         missing = sorted({CEA_PROJECT_FIELD} - core)

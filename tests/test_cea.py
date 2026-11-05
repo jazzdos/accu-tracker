@@ -796,10 +796,6 @@ def test_read_cea_blank_proj_id_in_a_normal_zip_is_an_error(
         read_cea(zip_path, "ERF9")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="read_cea accepts a mix of ERF170453 and ERF270453 in one exception zip",
-)
 def test_read_cea_erf170453_mixed_proj_ids_are_an_error(tmp_path: Path) -> None:
     zip_path = write_cea_zip(
         tmp_path / "ERF170453.zip",
