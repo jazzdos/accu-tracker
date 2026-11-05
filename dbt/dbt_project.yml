@@ -15,6 +15,10 @@ vars:
   as_of: null
   # Clear observations an annual NDVI median needs to count towards a trend.
   min_observations: 3
+  # tests/warn_mass_change_on_one_column.sql warns when a tracked column differs between the last
+  # two captures for more than this share of projects and at least this many projects.
+  mass_change_min_share: 0.05
+  mass_change_min_projects: 25
   # Register attributes that open a new history row. Read by snapshots/snap_project.sql
   # (check_cols), models/staging/stg_register_tracked.sql and
   # models/marts/fct_register_changes.sql (changed_columns).
