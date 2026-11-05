@@ -6,7 +6,7 @@ priority: P2
 complexity: hard
 depends_on: []
 discovered_from: st-4803
-touches: [dbt/models/staging/stg_register_tracked.sql, dbt/macros/history_keys.sql, dbt/tests/warn_mass_change_on_one_column.sql, dbt/dbt_project.yml, tests/test_dbt_format_noise.py, README.md, docs/research/framework-findings.md]
+touches: [README.md, data/SOURCES.md, dbt/dbt_project.yml, dbt/macros/history_keys.sql, dbt/models/staging/schema.yml, dbt/models/staging/stg_register_tracked.sql, dbt/tests/warn_mass_change_on_one_column.sql, docs/research/2026-10-30-cea-zip-format.md, docs/research/framework-findings.md, site/README.md, src/accu_tracker/cea.py, src/accu_tracker/export.py, src/accu_tracker/preflip.py, stories/st-2b96-stop-format-only-method-name-and-savanna.md, stories/st-5986-keep-cea-masked-trend-rows-out-of-the-ex.md, stories/st-8fe5-accept-the-field-sets-the-47-real-cea-zi.md, stories/st-cc44-milestone-4-public-flip.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, stories/st-f227-stop-format-only-method-name-and-savanna.md, tests/test_cea.py, tests/test_dbt_format_noise.py, tests/test_export.py, tests/test_preflip.py, tests/test_sources.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-05
@@ -190,5 +190,20 @@ What each test proves (AC11):
 Source-correction rules, a `change_kind` classification, entity renames that change words, dropping compilation number changes, surfacing dbt warnings from `run_dbt`, export and site code, luminosity, pushing. `stg_register`, `raw.*`, the raw snapshot files and `dim_method` keep source text. `snap_project.sql` and `dim_project.sql` are not edited.
 
 ## Implementation Notes
+
+- 2026-11-05T11:38:45.986Z: Measurements on 2026-11-05 with the worktree code (PYTHONPATH set to the worktree src), on copies of the lux DuckDB (sha256 36c258b4da792611...).
+
+(a) Fresh copy after `dbt snapshot-all` then `dbt build`, both exit 0: snap_project 4,332 rows, 3,088 projects. Reopened rows by capture: 2024-05-26 13, 2024-10-24 85, 2025-03-16 50, 2025-03-17 12, 2025-04-17 16, 2025-07-01 132, 2025-11-11 295, 2025-12-05 100, 2026-03-13 150, 2026-07-10 234, 2026-09-27 122, 2026-10-20 35. dbt statuses: pass 63, success 17, nothing else.
+
+(b) Same copy: fct_register_changes 35 changed and 14 new; 9 changed in Western Australia; dim_method 117 rows; current rows differing from the latest capture in any tracked column: 0 in snapshots.snap_project and 0 in marts.dim_project. warn_mass_change_on_one_column: pass, 0 failures, so it did not warn.
+
+(c) Fresh copy still holding the old history, plain `dbt build` with the new code: exit 0, PASS=80 (pass 63, success 17), WARN=0, no test failed or warned. snap_project 6,692 rows, 3,088 projects; fct_register_changes 44 changed and 14 new (11 changed in Western Australia); dim_method 117; 0 current rows differing; mass-change test pass. Old rows stay in place until a replay, so fct_register_changes keeps counting the old format-only rows on that copy (6,692 vs 4,332 rows; 2024-10-24 alone has 2,027 reopened rows there vs 85 after replay).
+
+(d) Planner check on a fixture root: a plain build on a newly loaded capture with a format-only change opened a row, and the next snapshot-all removed it.
+
+(e) sha256 of ~/data/accu-tracker/curated/accu.duckdb before and after is identical (36c258b4da792611f391f0c3876f8b83a63aa15ca757157088d15ca6d806e725); only copies were written. The lux and luminosity DuckDBs are not changed by this story and keep their history until their next snapshot-all. `accu-tracker monthly` runs snapshot-all only on a run with downstream work.
+
+(f) Points for Jarrod: the mass-change warning does not reach stdout, because run_dbt passes --quiet, so `accu-tracker dbt build` and `accu-tracker monthly` print `dbt build passed` on a warned build and the status is only in dbt/target/run_results.json; filed as discovered work st-e9a0. Story st-f227 in the backlog is a superseded stub of this story, filed first with its acceptance criteria split on commas by `story create --ac`; it can be deleted. dbt/models/staging/schema.yml is changed although not in the story's touches, to keep the model description true. README has no section called pipeline, so the paragraph is in Architecture.
+- 2026-11-05T11:38:55.107Z: Real-name scan of added diff lines, new files and story notes: 1625 names checked, 0 hits.
 
 ## Questions
