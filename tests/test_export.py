@@ -30,6 +30,7 @@ from accu_tracker.export import (
     SIMPLIFY_TOLERANCE,
     _cea_collection,
     _project_area_collection,
+    cea_redistributable,
     cea_skip_reason,
     run_export,
 )
@@ -72,6 +73,30 @@ def write_sources(
         )
         sources.upsert(path, row)
     return path
+
+
+@pytest.mark.parametrize(
+    ("cea", "expected"), [("true", True), ("false", False), (None, False)], ids=str
+)
+def test_cea_redistributable_and_skip_reason_agree(
+    tmp_path: Path, cea: str | None, expected: bool
+) -> None:
+    sources_md = write_sources(tmp_path / "SOURCES.md", cea=cea)
+    result = cea_redistributable(sources_md)
+    assert isinstance(result, bool)
+    assert result is expected
+    reason = cea_skip_reason(sources_md)
+    if expected:
+        assert reason is None
+    else:
+        assert isinstance(reason, str)
+        assert reason.startswith("cea.geojson skipped: ")
+
+
+def test_cea_trend_files_constant() -> None:
+    from accu_tracker.export import CEA_TREND_FILES
+
+    assert CEA_TREND_FILES == ("trend.parquet", "trend-by-project.json")
 
 
 @pytest.fixture
