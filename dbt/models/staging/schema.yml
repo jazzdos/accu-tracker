@@ -13,8 +13,9 @@ models:
   - name: stg_register_tracked
     description: >-
       The tracked columns snap_project replays. For a capture whose layout lacks a tracked column,
-      the column holds a value written back from the project's earliest capture that has it; see
-      the comment in the model.
+      the column holds a value written back from the project's earliest capture that has it. The
+      method, proponent, agent and method_type columns hold the last spelling of a run of captures
+      with one change-detection key, not the text at that capture. See the comment in the model.
     tests:
       - unique:
           column_name: "project_id || ':' || cast(as_of as varchar)"

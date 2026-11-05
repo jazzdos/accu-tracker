@@ -31,6 +31,16 @@ Every layer is reproducible from the raw snapshots with no network. `dbt build` 
 tests (key uniqueness, one current row per project, no overlapping validity, issuance cells
 summing to the register totals, measured area within 1% of the published area).
 
+`stg_register_tracked` decides what opens a history row. A change of text format in `method`,
+`proponent`, `agent` or `method_type` opens none, so a `snap_project` or `dim_project` history row
+shows the last spelling of its run of captures, not the text at that capture; `stg_register`,
+`raw.*`, the raw snapshot files and `dim_method` keep the source text. These rules reach existing
+history only through `accu-tracker dbt snapshot-all`, which rebuilds `snap_project` from empty and
+which `accu-tracker monthly` runs whenever it has downstream work. A plain `dbt build` snapshots
+only the latest capture: it opens nothing for a capture already in the history and leaves old rows
+in place, and if it is the first build to see a newly loaded capture, a format-only change there
+opens a row until the next replay.
+
 ## The trade-off: project areas, not carbon estimation areas
 
 The register publishes two geometries per area-based project: the whole project area
