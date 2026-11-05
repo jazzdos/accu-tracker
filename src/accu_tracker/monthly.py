@@ -5,13 +5,14 @@ the remote date differs from the latest local snapshot, and stops at the first f
 Steps are injected through ``MonthlySteps`` so tests run the flow without network or dbt.
 With ``publish`` the run also exports and uploads after ``dbt build``; a run with nothing to
 build publishes nothing, and a failed export or upload fails the run before the build marker.
+Warned dbt tests are listed in the output after ``dbt build``; they do not fail the run or alert.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,7 +54,7 @@ class MonthlySteps:
     curate_boundaries: Callable[[Snapshot], None]
     load: Callable[[], None]
     dbt_snapshot_all: Callable[[], None]
-    dbt_build: Callable[[], None]
+    dbt_build: Callable[[], Sequence[str]]
     # Holds export and upload when ``--publish`` is given; empty otherwise.
     post_build: tuple[tuple[str, Callable[[], None]], ...] = ()
 
@@ -124,8 +125,8 @@ def default_steps(
     def snapshot_step() -> None:
         snapshot_all(paths, project_dir=project_dir)
 
-    def build_step() -> None:
-        build(paths, project_dir=project_dir)
+    def build_step() -> Sequence[str]:
+        return build(paths, project_dir=project_dir)
 
     return MonthlySteps(
         ingest_register=register_step,
@@ -226,7 +227,9 @@ def run_monthly(
         _step("curate boundaries", lambda: steps.curate_boundaries(snap), out)
     _step("load", steps.load, out)
     _step("dbt snapshot-all", steps.dbt_snapshot_all, out)
-    _step("dbt build", steps.dbt_build, out)
+    warned = _step("dbt build", steps.dbt_build, out)
+    for name in warned:
+        out(f"monthly: dbt test warned: {name}")
     for name, fn in steps.post_build:
         _step(name, fn, out)
     _step("record build", lambda: _write_marker(marker, state), out)
