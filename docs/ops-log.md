@@ -9,3 +9,11 @@ what: Install accu-tracker.service and accu-tracker.timer as user units with sys
 why: The monthly run was never installed, so the register history and the site data on luminosity would not refresh on their own. Jarrod asked for the install on 2026-11-03.
 backup path: none; neither unit existed on the host before this change, checked in ~/.config/systemd/user on 2026-11-03.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: Remove " --publish" from ExecStart= in ~/.config/systemd/user/accu-tracker.service, edited in place, then systemctl --user daemon-reload. Every other line stays, including the bucket and distribution Environment= lines and the credentials, so publishing comes back by re-running system/install.sh with --upload-bucket and --distribution-id. The timer is not changed.
+why: Jarrod chose no publish on 2026-11-05 and asked for the removal on 2026-11-06. With --publish, the 2 Dec run would export and upload the project_area vegetation trend rows if the register or boundaries changed.
+backup path: ~/.config/systemd/user/accu-tracker.service.bak-20261106 on luminosity.
+```
