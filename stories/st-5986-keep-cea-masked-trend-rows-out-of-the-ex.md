@@ -5,7 +5,7 @@ type: bug
 priority: P2
 depends_on: []
 discovered_from: st-cc44
-touches: [src/accu_tracker/export.py, src/accu_tracker/preflip.py, tests/test_export.py, tests/test_preflip.py, site/README.md]
+touches: [docs/research/2026-10-30-cea-zip-format.md, docs/research/framework-findings.md, site/README.md, src/accu_tracker/cea.py, src/accu_tracker/export.py, src/accu_tracker/preflip.py, stories/st-2b96-stop-format-only-method-name-and-savanna.md, stories/st-5986-keep-cea-masked-trend-rows-out-of-the-ex.md, stories/st-8fe5-accept-the-field-sets-the-47-real-cea-zi.md, stories/st-cc44-milestone-4-public-flip.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, stories/st-f227-stop-format-only-method-name-and-savanna.md, tests/test_cea.py, tests/test_export.py, tests/test_preflip.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-05
