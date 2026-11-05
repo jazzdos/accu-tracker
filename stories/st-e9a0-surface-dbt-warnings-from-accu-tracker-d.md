@@ -5,7 +5,7 @@ type: bug
 priority: P2
 depends_on: []
 discovered_from: st-2b96
-touches: []
+touches: [README.md, dbt/dbt_project.yml, dbt/macros/history_keys.sql, dbt/models/staging/schema.yml, dbt/models/staging/stg_register_tracked.sql, dbt/tests/warn_mass_change_on_one_column.sql, docs/research/framework-findings.md, src/accu_tracker/cli.py, src/accu_tracker/monthly.py, src/accu_tracker/snapshots.py, stories/st-2b96-stop-format-only-method-name-and-savanna.md, stories/st-e9a0-surface-dbt-warnings-from-accu-tracker-d.md, tests/test_dbt_format_noise.py, tests/test_dbt_warnings.py, tests/test_monthly.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-05
