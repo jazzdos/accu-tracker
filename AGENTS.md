@@ -48,3 +48,4 @@ Data root is `~/data/accu-tracker/{raw,external,interim,curated,reports}` plus `
 - conda with `environment.yml`, not uv; one environment per project (geospatial-framework ADR 0001).
 - dbt-duckdb owns transforms, history and data tests; Python owns ingest, curation and rasters (design 2026-10-29).
 - Stage 1 subset for rasters: WA environmental plantings and plantation forestry projects with a polygon; tables hold every project (design 2026-10-29).
+- Format-only changes in method, proponent, agent and method_type open no history row in history rebuilt by `accu-tracker dbt snapshot-all`, which the monthly run does (Option 2, st-2b96, decided 2026-11-05); a history row shows the last spelling of its run. A plain `dbt build` on a new capture opens a row until the next rebuild. Compilation-number changes and source corrections still open rows.

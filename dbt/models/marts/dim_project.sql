@@ -4,6 +4,10 @@
 -- dbt's own validity columns; a singular test checks the two agree.
 -- History rows from before the capture that added a tracked column hold values written back by
 -- stg_register_tracked; see the comment there.
+-- For method, proponent, agent and method_type a format-only change opens no history row in history
+-- rebuilt by `accu-tracker dbt snapshot-all` (the monthly run does this), and a history row shows
+-- the last spelling of its run, not the text the register had at that capture (st-2b96, Option 2).
+-- A plain `dbt build` on a new capture opens a row until the next rebuild; see stg_register_tracked.
 with history as (
 
     select
