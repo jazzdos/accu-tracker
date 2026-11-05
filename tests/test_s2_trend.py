@@ -650,6 +650,139 @@ def test_a_failed_year_does_not_stop_the_next_project_in_the_same_call(tmp_path:
     )
 
 
+def _tear_parquet_writes(monkeypatch: pytest.MonkeyPatch, *, pass_first: int = 0) -> None:
+    """Make ``DataFrame.to_parquet`` leave a torn file and raise, after ``pass_first`` calls."""
+    real = pd.DataFrame.to_parquet
+    calls = {"n": 0}
+
+    def torn(self, path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] <= pass_first:
+            return real(self, path, *args, **kwargs)
+        Path(path).write_bytes(b"PAR1-truncated")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", torn)
+
+
+def test_a_failed_parquet_write_leaves_the_previous_results_file_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _results_paths(tmp_path)
+    first = _project_3577("TEST000011", TWO_UNITS)
+    second = _project_3577("TEST000012", TWO_UNITS)
+    fakes = Fakes(first)
+    s2_trend.run(paths, [first], [2020], search=fakes.search, load=fakes.load)
+    before = paths.vegetation_trend.read_bytes()
+    _tear_parquet_writes(monkeypatch)
+    with pytest.raises(OSError, match="disk full"):
+        s2_trend.run(paths, [second], [2020], search=fakes.search, load=fakes.load)
+    assert paths.vegetation_trend.read_bytes() == before
+    assert pd.read_parquet(paths.vegetation_trend)["project_id"].tolist() == ["TEST000011"]
+
+
+def test_no_temp_file_remains_after_a_good_run_or_a_torn_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _results_paths(tmp_path)
+    first = _project_3577("TEST000011", TWO_UNITS)
+    second = _project_3577("TEST000012", TWO_UNITS)
+    fakes = Fakes(first)
+    s2_trend.run(paths, [first], [2020], search=fakes.search, load=fakes.load)
+    assert {p.name for p in paths.curated.iterdir()} == {"vegetation_trend.parquet"}
+    _tear_parquet_writes(monkeypatch)
+    with pytest.raises(OSError, match="disk full"):
+        s2_trend.run(paths, [second], [2020], search=fakes.search, load=fakes.load)
+    assert {p.name for p in paths.curated.iterdir()} == {"vegetation_trend.parquet"}
+
+
+def test_resume_after_a_torn_write_loads_only_the_pending_project_years(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p1 = _project_3577("TEST000011", TWO_UNITS)
+    p2 = _project_3577("TEST000012", TWO_UNITS)
+    baseline = Fakes(p2)
+    s2_trend.run(
+        _results_paths(tmp_path / "baseline"),
+        [p2],
+        [2020],
+        search=baseline.search,
+        load=baseline.load,
+    )
+    paths = _results_paths(tmp_path / "torn")
+    interrupted = Fakes(p1)
+    with monkeypatch.context() as patch:
+        _tear_parquet_writes(patch, pass_first=1)
+        with pytest.raises(OSError, match="disk full"):
+            s2_trend.run(paths, [p1, p2], [2020], search=interrupted.search, load=interrupted.load)
+    resumed = Fakes(p1)
+    written = s2_trend.run(paths, [p1, p2], [2020], search=resumed.search, load=resumed.load)
+    assert written == 1
+    assert resumed.loads == baseline.loads
+    table = pd.read_parquet(paths.vegetation_trend)
+    assert sorted(table["project_id"]) == ["TEST000011", "TEST000012"]
+
+
+def test_a_stale_temp_file_is_neither_read_nor_a_problem(tmp_path: Path) -> None:
+    paths = _results_paths(tmp_path)
+    project = _project_3577("TEST000011", TWO_UNITS)
+    fakes = Fakes(project)
+    stale = s2_trend._temp_path(paths.vegetation_trend)
+    stale.write_bytes(b"garbage from a killed run")
+    assert s2_trend.run(paths, [project], [2020], search=fakes.search, load=fakes.load) == 1
+    table = pd.read_parquet(paths.vegetation_trend)
+    assert table["project_id"].tolist() == ["TEST000011"]
+    assert table["year"].tolist() == [2020]
+    assert not stale.exists()
+
+
+def test_a_stale_temp_file_beside_a_real_results_file_resumes_from_the_real_file(
+    tmp_path: Path,
+) -> None:
+    paths = _results_paths(tmp_path)
+    project = _project_3577("TEST000011", TWO_UNITS)
+    fakes = Fakes(project)
+    s2_trend.run(paths, [project], [2020], search=fakes.search, load=fakes.load)
+    stale = s2_trend._temp_path(paths.vegetation_trend)
+    stale.write_bytes(b"garbage from a killed run")
+    again = Fakes(project)
+    written = s2_trend.run(paths, [project], [2020, 2021], search=again.search, load=again.load)
+    assert written == 1
+    baseline = Fakes(project)
+    s2_trend.run(
+        _results_paths(tmp_path / "baseline"),
+        [project],
+        [2021],
+        search=baseline.search,
+        load=baseline.load,
+    )
+    assert again.loads == baseline.loads
+    assert sorted(pd.read_parquet(paths.vegetation_trend)["year"]) == [2020, 2021]
+    assert not stale.exists()
+
+
+def test_the_temp_file_is_a_sibling_and_the_swap_is_os_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _results_paths(tmp_path)
+    out = paths.vegetation_trend
+    temp = s2_trend._temp_path(out)
+    assert temp.parent == out.parent
+    assert temp.name != out.name
+    calls: list[tuple[Path, Path]] = []
+    real_replace = s2_trend.os.replace
+
+    def recorder(src, dst):  # type: ignore[no-untyped-def]
+        calls.append((Path(src), Path(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(s2_trend.os, "replace", recorder)
+    project = _project_3577("TEST000011", TWO_UNITS)
+    fakes = Fakes(project)
+    s2_trend.run(paths, [project], [2020], search=fakes.search, load=fakes.load)
+    assert calls == [(temp, out)]
+
+
 def _mixed_run(paths: Paths) -> tuple[Fakes, list[s2_trend.Project]]:
     projects = [
         _project_3577("TEST000010", TWO_UNITS),
