@@ -49,3 +49,9 @@ def test_readme_has_the_expected_sections() -> None:
     lines = README.read_text().splitlines()
     headings = {line.lstrip("#").strip() for line in lines if line.startswith("#")}
     assert {"Files", "Human steps", "Behaviour", "Tests"} <= headings
+
+
+def test_readme_states_the_limits_of_the_s2_cap() -> None:
+    text = README.read_text().lower()
+    for phrase in ("--cap-gb", "per invocation", "gdal raster bytes", "one project-year", "exit 3"):
+        assert phrase in text, f"system/README.md does not state: {phrase}"

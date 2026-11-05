@@ -82,6 +82,7 @@ accu-tracker upload                         # uploads the export (data files fir
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
 accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026; also prints estimated and measured bytes per project with their ratio, a total, the first item's COG block size beside --block-size, and writes reports/s2_bytes_<UTC>.csv
 accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded as failed
+accu-tracker s2 run --yes --cap-gb 500      # refuses to start (exit 2) if the estimate is over the cap, stops (exit 3) once measured GDAL raster bytes reach it; per invocation, may overshoot by one project-year; see system/README.md
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads

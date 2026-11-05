@@ -109,6 +109,21 @@ accu-tracker export && accu-tracker upload
 
 Without `ACCU_TRACKER_DATA`, the command reads `~/data/accu-tracker` and finds no DuckDB.
 
+## Sentinel-2 download cap
+
+`accu-tracker s2 run` is a manual command; the monthly unit does not run it. `--cap-gb` (default 1000, converted as `cap_gb * 1024**3`) is checked twice, and `--retry-failed` runs obey both checks:
+
+- Before the run, an estimate over the cap refuses to start (exit 2).
+- During the run, the measured bytes are read before each project-year. Once they reach the cap, no further project-year starts. The rows already finished are written, including those of a partly finished project, that project is recorded in the byte report with the years it finished, the report and its total line are written, and the command prints the measured bytes, the cap and the count of project-years not started and stops with exit 3. Rerun the command to continue: finished project-years are skipped.
+- A run whose last pending project-year reaches the cap has nothing left to stop and exits 0.
+
+Limits of the measured check:
+
+- The cap applies per invocation. A rerun starts a fresh count, so two runs can together download up to twice the cap.
+- It counts GDAL raster bytes only, not STAC searches and not other traffic on the host.
+- A project-year in flight finishes, so a run may overshoot by one project-year.
+- A library call to `s2_trend.run` with no metering has no cap.
+
 ## Behaviour
 
 - `timer_guard.sh` takes a lock with flock and retries a bounded number of times. When a previous run still holds the lock it exits 0, so an overlapping start does nothing and does not alert.

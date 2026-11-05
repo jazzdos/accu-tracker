@@ -3,7 +3,8 @@
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
 applies to ``ingest`` without ``--from-file`` (``ingest cea`` always downloads), to
 ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate`` prints the
-download budget first so the decision is informed.
+download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
+start and 3 when measured downloads reach ``--cap-gb``.
 """
 
 from __future__ import annotations
@@ -149,7 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
         selection.add_argument("--full", action="store_true", help="every project in the subset")
         selection.add_argument("--only", nargs="+", default=None, metavar="PROJECT_ID")
         sub.add_argument("--years", nargs="+", type=int, default=list(budget.YEARS))
-        sub.add_argument("--cap-gb", type=float, default=budget.DEFAULT_CAP_GB)
+        sub.add_argument(
+            "--cap-gb",
+            type=float,
+            default=budget.DEFAULT_CAP_GB,
+            help="download cap in GB (default %(default)s). s2 run refuses to start when the "
+            "estimate is over it (exit 2) and stops when measured downloads reach it (exit 3). "
+            "The measured check is per invocation, so a rerun starts a fresh count; it counts "
+            "GDAL raster bytes, not STAC searches; a project-year in flight finishes, so a run "
+            "may overshoot by one project-year",
+        )
         sub.add_argument("--observations", type=int, default=budget.ASSUMED_OBS_PER_WINDOW)
         sub.add_argument(
             "--block-size",
@@ -383,11 +393,23 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         report=paths.reports / f"s2_bytes_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv",
         block_px=args.block_size,
         observations=args.observations,
+        cap_bytes=estimate.cap_bytes,
     )
-    if args.retry_failed:
-        written = s2_trend.run(paths, projects, args.years, retry_failed=True, metering=metering)
-    else:
-        written = s2_trend.run(paths, projects, args.years, metering=metering)
+    try:
+        if args.retry_failed:
+            written = s2_trend.run(
+                paths, projects, args.years, retry_failed=True, metering=metering
+            )
+        else:
+            written = s2_trend.run(paths, projects, args.years, metering=metering)
+    except s2_trend.CapReached as stop:
+        print(f"wrote {stop.written} project-year rows to {paths.vegetation_trend}")
+        print(
+            f"stopped: measured {budget.format_bytes(stop.measured_bytes)} reached the cap of "
+            f"{args.cap_gb} GB; {stop.not_started} project-years not started; rerun to continue",
+            file=sys.stderr,
+        )
+        return 3
     print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
     return 0
 

@@ -11,7 +11,8 @@ s2 estimate`` prints it; ``s2 run`` refuses to start over the cap.
 During ``s2 run`` the estimate is compared per project with the bytes actually
 downloaded (``MeasuredBytes``, printed and written as CSV under ``<data root>/reports/``),
 and the block size read from the first item's COG header is printed beside the
-configured one (``block_size_line``).
+configured one (``block_size_line``). The cap also stops the run once the measured bytes
+reach it (``s2_trend.Metering.cap_bytes``, the same ``cap_gb * 1024**3`` as ``estimate``).
 """
 
 from __future__ import annotations

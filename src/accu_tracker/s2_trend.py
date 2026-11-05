@@ -24,7 +24,8 @@ column of every row record which (``cea`` or ``project_area``).
 
 ``gdal_network_counter`` and ``read_cog_block_size`` are what ``s2 run`` uses to print measured
 bytes beside the estimate and the first item's block size; the GDAL statistics are read through
-the C API because the osgeo bindings are not in environment.yml.
+the C API because the osgeo bindings are not in environment.yml. The same counter stops the run
+at ``Metering.cap_bytes`` (``CapReached``).
 """
 
 from __future__ import annotations
@@ -656,7 +657,8 @@ class Metering:
     ``counter`` reads cumulative downloaded bytes and ``block_size`` reads an item's COG
     block shape. ``block_px`` and ``observations`` are the values the estimate used
     (``--block-size`` and ``--observations``), so estimated and measured compare like with
-    like. ``report`` is the CSV written under ``<data root>/reports/``.
+    like. ``report`` is the CSV written under ``<data root>/reports/``. ``cap_bytes`` stops
+    ``run`` once it has measured that many bytes (see ``CapReached``); ``None`` means no cap.
     """
 
     counter: ByteCounter
@@ -664,6 +666,26 @@ class Metering:
     report: Path
     block_px: int = DEFAULT_BLOCK_PX
     observations: int = ASSUMED_OBS_PER_WINDOW
+    cap_bytes: int | None = None
+
+
+class CapReached(Exception):
+    """``run`` stopped because the bytes it measured reached ``Metering.cap_bytes``.
+
+    Raised after the finished rows are on disk and the byte report is closed. ``measured_bytes``
+    counts from the start of that ``run``, ``not_started`` the project-years it left pending and
+    ``written`` the rows it wrote, failed ones included.
+    """
+
+    def __init__(self, measured_bytes: int, cap_bytes: int, not_started: int, written: int) -> None:
+        super().__init__(
+            f"measured {measured_bytes} bytes reached the cap of {cap_bytes} bytes; "
+            f"{not_started} project-years not started"
+        )
+        self.measured_bytes = measured_bytes
+        self.cap_bytes = cap_bytes
+        self.not_started = not_started
+        self.written = written
 
 
 class _ByteReport:
@@ -673,6 +695,7 @@ class _ByteReport:
         self.metering = metering
         self._search = search
         self._block_size_reported = False
+        self._run_start = metering.counter()
         self.rows: list[budget.MeasuredBytes] = []
 
     def search(self, *args: Any, **kwargs: Any) -> pystac.ItemCollection:
@@ -691,6 +714,10 @@ class _ByteReport:
 
     def start(self) -> int:
         return self.metering.counter()
+
+    def measured(self) -> int:
+        """Bytes downloaded since this run started."""
+        return self.metering.counter() - self._run_start
 
     def finish(self, project: Project, units: Sequence[LoadUnit], years: int, start: int) -> None:
         estimated = budget.project_bytes(
@@ -750,6 +777,27 @@ def _write_results(table: pd.DataFrame, out: Path) -> None:
         raise
 
 
+def _pending_years(
+    table: pd.DataFrame | None, project: Project, years: Sequence[int], *, retry_failed: bool
+) -> list[int]:
+    """The years of ``years`` that ``run`` would load for ``project`` given the rows in ``table``.
+
+    Rows at another extent do not count as done. With ``retry_failed`` only failed rows are
+    pending, and a project with rows at another extent has nothing pending.
+    """
+    if table is None:
+        return [] if retry_failed else list(years)
+    mine = table[table["project_id"] == project.project_id]
+    current = mine[mine["extent"] == project.extent]
+    if retry_failed:
+        if len(current) < len(mine):
+            return []
+        failed_years = set(current.loc[current["status"] == STATUS_FAILED, "year"])
+        return [y for y in years if y in failed_years]
+    done = set(current["year"].astype(int))
+    return [y for y in years if y not in done]
+
+
 def run(
     paths: Paths,
     projects: Sequence[Project],
@@ -796,6 +844,17 @@ def run(
     nothing pending get no row. The block-size probe's header read counts toward the first
     project on purpose: the load that follows reuses GDAL's cached header, so those are
     bytes the load would read anyway. Without ``metering`` nothing extra is printed.
+
+    With ``metering.cap_bytes``, the counter is read before each project-year, and once the
+    bytes measured since this call started reach the cap no further project-year starts. The
+    rows already finished are written, those of a partly finished project included, that
+    project gets its byte report row for the years it finished (a project with no finished
+    year gets none and its rows are left alone), the report is closed, and ``CapReached`` is
+    raised. A rerun skips the finished rows and counts from zero again. The check runs
+    between project-years, so one in flight finishes and a run can overshoot by up to one
+    project-year; it counts GDAL raster bytes only, not STAC searches. A cap first reached by
+    the last pending project-year stops nothing, so ``run`` returns as usual. Without
+    ``metering`` or ``cap_bytes`` there is no cap.
     """
     out = paths.vegetation_trend
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
@@ -803,7 +862,9 @@ def run(
     written: list[TrendRow] = []
     report = _ByteReport(metering, search) if metering is not None else None
     pooled_search = report.search if report is not None else search
-    for project in projects:
+    cap = metering.cap_bytes if metering is not None else None
+    not_started = 0
+    for index, project in enumerate(projects):
         if table is not None:
             mine = table["project_id"] == project.project_id
             stale = mine & (table["extent"] != project.extent)
@@ -812,33 +873,41 @@ def run(
                 # normal run's job, so leave this project's rows exactly as they are.
                 continue
             table = table[~stale]
-            mine = table["project_id"] == project.project_id
-            existing = table[mine]
-            if retry_failed:
-                failed_years = set(existing.loc[existing["status"] == STATUS_FAILED, "year"])
-                pending = [y for y in year_list if y in failed_years]
-            else:
-                pending = [y for y in year_list if y not in set(existing["year"].astype(int))]
-        else:
-            pending = [] if retry_failed else year_list
+        pending = _pending_years(table, project, year_list, retry_failed=retry_failed)
         if not pending:
             continue
         units = project_load_units(project, buffer_m=buffer_m)
         start = report.start() if report is not None else 0
-        rows = [
-            pooled_project_year(project, y, units=units, search=pooled_search, load=load)
-            for y in pending
-        ]
-        new = with_trend_defaults(pd.DataFrame([asdict(row) for row in rows]))
-        if table is not None:
-            replaced = (table["project_id"] == project.project_id) & table["year"].isin(pending)
-            table = table[~replaced]
-        table = new if table is None else pd.concat([table, new], ignore_index=True)
-        _write_results(table, out)
-        written.extend(rows)
-        if report is not None:
-            report.finish(project, units, len(pending), start)
+        rows: list[TrendRow] = []
+        for y in pending:
+            if report is not None and cap is not None and report.measured() >= cap:
+                not_started = len(pending) - len(rows)
+                break
+            rows.append(
+                pooled_project_year(project, y, units=units, search=pooled_search, load=load)
+            )
+        if rows:
+            new = with_trend_defaults(pd.DataFrame([asdict(row) for row in rows]))
+            if table is not None:
+                finished = [row.year for row in rows]
+                replaced = (table["project_id"] == project.project_id) & table["year"].isin(
+                    finished
+                )
+                table = table[~replaced]
+            table = new if table is None else pd.concat([table, new], ignore_index=True)
+            _write_results(table, out)
+            written.extend(rows)
+            if report is not None:
+                report.finish(project, units, len(rows), start)
+        if not_started:
+            not_started += sum(
+                len(_pending_years(table, later, year_list, retry_failed=retry_failed))
+                for later in projects[index + 1 :]
+            )
+            break
     print(_failure_summary(written))
     if report is not None:
         report.close()
+        if cap is not None and not_started:
+            raise CapReached(report.measured(), cap, not_started, len(written))
     return len(written)
