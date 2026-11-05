@@ -5,7 +5,7 @@ type: chore
 priority: P2
 depends_on: []
 discovered_from: st-2b96
-touches: [tests/test_dbt_format_noise.py, tests/test_cea.py, dbt/models/marts/dim_project.sql, dbt/snapshots/snap_project.sql, dbt/models/marts/schema.yml, AGENTS.md]
+touches: [AGENTS.md, README.md, dbt/models/marts/dim_project.sql, dbt/models/marts/schema.yml, dbt/snapshots/snap_project.sql, docs/research/framework-findings.md, src/accu_tracker/budget.py, src/accu_tracker/cli.py, src/accu_tracker/s2_trend.py, stories/st-0ffb-name-key-treats-names-differing-only-in.md, stories/st-2a4a-stop-ingest-cea-resetting-a-cea-row-that.md, stories/st-34ff-define-the-cea-extent-and-trend-file-nam.md, stories/st-37fb-keep-warned-mass-change-detail-and-decid.md, stories/st-9358-stop-s2-run-when-measured-downloads-reac.md, stories/st-d0ab-read-cea-accepts-mixed-proj-id-values-in.md, stories/st-f45d-pin-history-key-and-cea-id-edge-cases-an.md, system/README.md, tests/test_cea.py, tests/test_cli.py, tests/test_dbt_format_noise.py, tests/test_s2_trend.py, tests/test_system_readme.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-05
