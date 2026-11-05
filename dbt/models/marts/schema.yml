@@ -2,7 +2,13 @@ version: 2
 
 models:
   - name: dim_project
-    description: Type-2 project history; one row per project per tracked change.
+    description: >-
+      Type-2 project history; one row per project per tracked change. For method, proponent,
+      agent and method_type a format-only change opens no row in history rebuilt by
+      `accu-tracker dbt snapshot-all` (the monthly run does this), and a history row shows the last
+      spelling of its run, not the text the register had at that capture (st-2b96, Option 2; see
+      stg_register_tracked). A plain `dbt build` on a new capture opens a row until the next
+      rebuild. Compilation-number changes and source corrections still open rows.
     columns:
       - name: project_sk
         tests: [unique, not_null]

@@ -774,6 +774,55 @@ def test_read_cea_erf170453_alternate_proj_id_is_accepted(tmp_path: Path, with_s
     assert not {"FID", "PROJ_ID", "Shape_Leng", "Shape_Area"} & set(gdf.columns)
 
 
+SECOND_SQUARE = box(119.01, -31.0, 119.012, -30.998)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([None], id="single-null"),
+        pytest.param([""], id="single-empty"),
+        pytest.param(["   "], id="single-whitespace"),
+        pytest.param(["ERF9", None], id="two-features-second-null"),
+        pytest.param(["ERF9", ""], id="two-features-second-empty"),
+    ],
+)
+def test_read_cea_blank_proj_id_in_a_normal_zip_is_an_error(
+    tmp_path: Path, values: list[str | None]
+) -> None:
+    geometries = [SQUARE, SECOND_SQUARE][: len(values)]
+    zip_path = write_cea_zip(tmp_path / "ERF9.zip", "ERF9", geometries, fields={"PROJ_ID": values})
+    with pytest.raises(ValueError, match=zip_path.name):
+        read_cea(zip_path, "ERF9")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="read_cea accepts a mix of ERF170453 and ERF270453 in one exception zip",
+)
+def test_read_cea_erf170453_mixed_proj_ids_are_an_error(tmp_path: Path) -> None:
+    zip_path = write_cea_zip(
+        tmp_path / "ERF170453.zip",
+        "ERF170453",
+        [SQUARE, SECOND_SQUARE],
+        fields={"PROJ_ID": ["ERF170453", "ERF270453"]},
+    )
+    with pytest.raises(ValueError, match=zip_path.name):
+        read_cea(zip_path, "ERF170453")
+
+
+@pytest.mark.parametrize("proj_id", ["ERF270453", "ERF170453"])
+def test_read_cea_erf170453_uniform_proj_ids_are_accepted(tmp_path: Path, proj_id: str) -> None:
+    zip_path = write_cea_zip(
+        tmp_path / "ERF170453.zip",
+        "ERF170453",
+        [SQUARE, SECOND_SQUARE],
+        fields={"PROJ_ID": [proj_id, proj_id]},
+    )
+    gdf = read_cea(zip_path, "ERF170453")
+    assert gdf["project_id"].tolist() == ["ERF170453", "ERF170453"]
+
+
 @pytest.mark.parametrize("pid", ["EOP101147", "ERF170453"])
 def test_read_cea_exception_projects_accept_the_normal_schema(tmp_path: Path, pid: str) -> None:
     zip_path = write_cea_zip(tmp_path / f"{pid}.zip", pid, [SQUARE])
