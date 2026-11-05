@@ -9,6 +9,7 @@
     )
 }}
 
+{#- stg_register_tracked writes values back into captures whose layout lacks a tracked column; see the comment there. -#}
 {#- Replay one register snapshot at a time: `--vars '{"as_of": "YYYY-MM-DD"}'`; default latest. -#}
 {%- set as_of = var('as_of', none) %}
 
@@ -28,7 +29,7 @@ select
     permanence_start,
     permanence_finish,
     project_suppressors
-from {{ ref('stg_register') }}
-where as_of = {% if as_of is not none %}cast('{{ as_of }}' as date){% else %}(select max(as_of) from {{ ref('stg_register') }}){% endif %}
+from {{ ref('stg_register_tracked') }}
+where as_of = {% if as_of is not none %}cast('{{ as_of }}' as date){% else %}(select max(as_of) from {{ ref('stg_register_tracked') }}){% endif %}
 
 {% endsnapshot %}

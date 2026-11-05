@@ -1,15 +1,16 @@
 """Load raw snapshots into DuckDB schema ``raw`` for dbt to transform.
 
 The register is read all-varchar and every snapshot loads under the 73 canonical snake case
-column names plus ``as_of`` and ``source_file``; typing happens in dbt staging so a format change
-in the CSV fails a dbt test, not a Python cast. Each snapshot's header must be a known layout in
-``schema.REGISTER_LAYOUTS``: renamed columns load under their canonical names and columns absent
-from a layout load as null. A cp1252 file is decoded in Python to a temporary UTF-8 copy, because
-DuckDB's reader has no cp1252 without an extension and its latin-1 option corrupts 0x80 to 0x9f.
-Raw files are never changed. Curated boundaries and CEA polygons are loaded without geometry (DuckDB
-spatial is not loaded); ``raw.cea`` is empty until ``accu-tracker curate cea`` has run.
-Extension auto-install and auto-load are switched off so nothing reaches the network (metered
-connection).
+column names plus ``as_of``, ``source_file`` and ``absent_columns``; typing happens in dbt staging
+so a format change in the CSV fails a dbt test, not a Python cast. Each snapshot's header must be a
+known layout in ``schema.REGISTER_LAYOUTS``: renamed columns load under their canonical names, and
+columns absent from a layout load as null and are named in ``absent_columns``, so dbt can tell a
+column a capture lacks from a blank cell. A cp1252 file is decoded in Python to a temporary UTF-8
+copy, because DuckDB's reader has no cp1252 without an extension and its latin-1 option corrupts
+0x80 to 0x9f. Raw files are never changed. Curated boundaries and CEA polygons are loaded without
+geometry (DuckDB spatial is not loaded); ``raw.cea`` is empty until ``accu-tracker curate cea``
+has run. Extension auto-install and auto-load are switched off so nothing reaches the network
+(metered connection).
 """
 
 from __future__ import annotations
@@ -119,9 +120,13 @@ def _register_select(as_of: str, csv_path: Path, utf8_path: Path) -> str:
         f'"{sources[header]}" as {column}' if header in sources else f"null::varchar as {column}"
         for header, column in REGISTER_COLUMNS.items()
     )
+    absent = ", ".join(
+        f"'{column}'" for header, column in REGISTER_COLUMNS.items() if header not in sources
+    )
     return (
         f"select {renames}, {_as_of_literal(as_of)} as as_of, "
-        f"'{csv_path.name}' as source_file "
+        f"'{csv_path.name}' as source_file, "
+        f"[{absent}]::varchar[] as absent_columns "
         f"from read_csv({_literal(utf8_path)}, header = true, all_varchar = true)"
     )
 

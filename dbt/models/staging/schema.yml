@@ -10,6 +10,19 @@ models:
         tests: [not_null]
       - name: date_registered
         tests: [not_null]
+  - name: stg_register_tracked
+    description: >-
+      The tracked columns snap_project replays. For a capture whose layout lacks a tracked column,
+      the column holds a value written back from the project's earliest capture that has it; see
+      the comment in the model.
+    tests:
+      - unique:
+          column_name: "project_id || ':' || cast(as_of as varchar)"
+    columns:
+      - name: project_id
+        tests: [not_null]
+      - name: as_of
+        tests: [not_null]
   - name: stg_register_current
     description: The latest snapshot only.
     columns:

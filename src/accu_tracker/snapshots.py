@@ -95,13 +95,13 @@ def reset_snapshot_history(paths: Paths) -> None:
 
 
 def snapshot_all(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
-    """Rebuild history: build ``stg_register``, empty the snapshot, replay each ``as_of``.
+    """Rebuild history: build ``stg_register_tracked``, empty the snapshot, replay each ``as_of``.
 
     The snapshot table is dropped first and every ``as_of`` is replayed oldest first, so
     any set of register snapshots, added in any order, yields the same history and a
     second call leaves it unchanged.
     """
-    run_dbt(["run", "--select", "stg_register"], paths=paths, project_dir=project_dir)
+    run_dbt(["run", "--select", "+stg_register_tracked"], paths=paths, project_dir=project_dir)
     as_ofs = register_as_ofs(paths)
     reset_snapshot_history(paths)
     for as_of in as_ofs:

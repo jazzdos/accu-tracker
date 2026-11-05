@@ -15,7 +15,7 @@ from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import VEGETATION_TREND_DDL, load_all
-from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS, check_header
+from accu_tracker.schema import REGISTER_COLUMNS, REGISTER_LAYOUTS, check_header, source_columns
 from tests.fixture_root import build_fixture_root
 
 
@@ -234,7 +234,7 @@ def test_historical_layout_loads_under_canonical_names(paths: Paths) -> None:
         names = [row[0] for row in con.execute("describe raw.register_snapshots").fetchall()]
     finally:
         con.close()
-    assert names == [*REGISTER_COLUMNS.values(), "as_of", "source_file"]
+    assert names == [*REGISTER_COLUMNS.values(), "as_of", "source_file", "absent_columns"]
     rows = _snapshot_rows(
         paths,
         "2024-04-12",
@@ -353,3 +353,25 @@ def test_load_keeps_the_pooling_columns_of_a_pooled_file(paths: Paths) -> None:
     table.to_parquet(paths.vegetation_trend, index=False)
     load_all(paths)
     assert {row[2:] for row in _trend_rows(paths)} == {("project_area", 3, 7)}
+
+
+def test_absent_columns_name_what_each_layout_lacks(paths: Paths) -> None:
+    _write_register(paths, "2024-04-12", HISTORICAL_FIXTURE.read_bytes())
+    load_all(paths)
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        absent = dict(
+            con.execute(
+                "select distinct as_of::varchar, absent_columns from raw.register_snapshots"
+            ).fetchall()
+        )
+    finally:
+        con.close()
+    lacked = source_columns(list(REGISTER_LAYOUTS["2024-04"]))
+    assert absent["2024-04-12"] == [
+        column for header, column in REGISTER_COLUMNS.items() if header not in lacked
+    ]
+    assert {"agent", "crediting_period_end", "permanence_start", "project_suppressors"} <= set(
+        absent["2024-04-12"]
+    )
+    assert absent["2026-10-20"] == []
