@@ -2,6 +2,8 @@
 -- that never open a history row (name, dates, URLs, notes) come from the latest register.
 -- valid_from/valid_to are derived from snapshot_at so the dimension does not depend on
 -- dbt's own validity columns; a singular test checks the two agree.
+-- History rows from before the capture that added a tracked column hold values written back by
+-- stg_register_tracked; see the comment there.
 with history as (
 
     select

@@ -6,7 +6,9 @@ sources:
     schema: raw
     tables:
       - name: register_snapshots
-        description: Every register CSV snapshot, all varchar, with as_of and source_file.
+        description: >-
+          Every register CSV snapshot, all varchar, with as_of, source_file and absent_columns
+          (canonical names of the columns that snapshot's header layout lacks, which load as null).
       - name: boundaries
         description: Curated project areas without geometry (area_ha_3577 measured in EPSG:3577).
       - name: cea
