@@ -33,25 +33,25 @@
 {%- endmacro %}
 
 {# The words of a name as a sorted multiset, with one spelling of the legal form. No dedupe, so a
-   repeated word is a change of words. Null stays null. #}
+   repeated word is a change of words. Letters and digits of any script are kept and accents are
+   not stripped, so names that differ only in a non-ASCII letter stay distinct. The legal-form and
+   'and' rules act on whole words after the split, since regex \b is ASCII-only. Null stays null. #}
 {% macro name_key(col) -%}
     array_to_string(
         list_sort(
             list_filter(
-                string_split_regex(
-                    regexp_replace(
-                        regexp_replace(
-                            regexp_replace(
-                                regexp_replace(lower({{ col }}), '[^a-z0-9]+', ' ', 'g'),
-                                '\bproprietary\b', 'pty', 'g'
-                            ),
-                            '\blimited\b', 'ltd', 'g'
-                        ),
-                        '\band\b', ' ', 'g'
+                list_transform(
+                    string_split_regex(
+                        regexp_replace(lower({{ col }}), '[^\p{L}\p{N}]+', ' ', 'g'),
+                        '\s+'
                     ),
-                    '\s+'
+                    lambda word: case word
+                        when 'proprietary' then 'pty'
+                        when 'limited' then 'ltd'
+                        else word
+                    end
                 ),
-                lambda word: word <> ''
+                lambda word: word not in ('', 'and')
             )
         ),
         ' '
