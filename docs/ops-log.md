@@ -25,3 +25,11 @@ what: Stop the Milestone 2 full Sentinel-2 run (transient scope m2-full-s2, tmux
 why: The run read serially (odc-stac given no pool) at about 1.7 MB/s, a projected 46 hours. geoframe c4ea4d0 adds a pool parameter to load_ard and accu-tracker st-57e1 adds s2 run --threads. Jarrod approved on 2026-11-06. Fall back to --threads 4 if memory nears 4 GB, or to --threads 1 if the rate does not rise.
 backup path: /mnt/data/accu-tracker/logs/m2-full/guard.sh.bak-20261106 and /mnt/data/accu-tracker/logs/m2-full/vegetation_trend.pre-threads.parquet on luminosity.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: Switch the Milestone 2 full run from --threads 8 to --threads 16. logs/m2-full/switch.sh stops m2-full-s2 at the next project boundary (stop_at_boundary.sh), waits for the m2-full and m2-full-watch sessions to end, then runs restart.sh 16 with --cap-gb 600 less the GiB measured since full-start.marker. Clones, guard.sh, scope limits (MemoryMax=4G, MemorySwapMax=0) and watcher limits are unchanged. No unit file, crontab, compose file or .env changes.
+why: At 8 threads the run held 4 to 7 MB/s at 60 to 69% of one core and 1.85 GiB memory, so it still waits on round trips. Jarrod approved 16 threads on 2026-11-06. Fall back to --threads 8 if memory nears 4 GB or the rate does not rise.
+backup path: none needed; restart.sh copies the results file to logs/m2-full/vegetation_trend.pre-threads-16.parquet before the run.
+```
