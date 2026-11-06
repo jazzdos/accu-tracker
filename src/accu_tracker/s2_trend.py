@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import inspect
 import json
 import os
 import random
@@ -84,6 +85,34 @@ LEGACY_FAILURE = f"legacy={ERROR_NO_VALID_PIXELS}"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
+
+
+class PoolUnsupported(ValueError):
+    """``--threads`` above 1 was asked for but the load function takes no ``pool``."""
+
+
+def require_pool(load: LoadFn) -> None:
+    """Raise ``PoolUnsupported`` unless ``load`` accepts a ``pool`` keyword.
+
+    A function with a ``pool`` parameter or a ``**kwargs`` parameter accepts it. A function
+    whose signature cannot be read counts as unsupported.
+    """
+    try:
+        parameters = inspect.signature(load).parameters
+    except (ValueError, TypeError):
+        parameters = None
+    if parameters is not None and (
+        "pool" in parameters
+        or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    ):
+        return
+    raise PoolUnsupported(
+        "--threads above 1 needs geoframe load_ard with a pool parameter "
+        "(geospatial-framework branch feature/load-ard-pool, commit 75070d3); "
+        "the installed load function has none"
+    )
+
+
 # Bytes downloaded over the network so far in this process: cumulative and non-decreasing.
 ByteCounter = Callable[[], int]
 # Block shape (rows, columns) of an item's COG.
@@ -475,13 +504,28 @@ class _UnitResult:
     crs: str
 
 
-def _load_unit(unit: LoadUnit, year: int, search: SearchFn, load: LoadFn) -> _UnitResult | None:
-    """Search, load and mask one load unit; ``None`` when the search finds no items."""
+def _load_unit(
+    unit: LoadUnit, year: int, search: SearchFn, load: LoadFn, threads: int = 1
+) -> _UnitResult | None:
+    """Search, load and mask one load unit; ``None`` when the search finds no items.
+
+    ``threads`` above 1 is passed to ``load`` as ``pool``; at 1 ``load`` gets no ``pool``.
+    """
     bbox = _lonlat_bbox(unit.geometry, unit.crs_epsg)
     items = search(dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER)
     if len(items) == 0:
         return None
-    ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
+    options: dict[str, Any] = {}
+    if threads > 1:
+        options["pool"] = threads
+    ds = load(
+        items,
+        list(BANDS),
+        crs=f"EPSG:{GRID_EPSG}",
+        resolution=RESOLUTION_M,
+        bbox=bbox,
+        **options,
+    )
     count, valid = _inside_values(annual_median(ndvi(ds)), unit.geometry, unit.crs_epsg)
     ids = str(ds.attrs.get("geoframe:item_ids", ""))
     return _UnitResult(
@@ -529,6 +573,7 @@ def pooled_project_year(
     search: SearchFn = dea.search,
     load: LoadFn = dea.load_ard,
     run_at: datetime | None = None,
+    threads: int = 1,
 ) -> TrendRow:
     """The stage-1 chain once per load unit, with valid pixels pooled over the project.
 
@@ -547,8 +592,11 @@ def pooled_project_year(
     fails with class ``no_valid_pixels`` for every unit, because an ok row must have a
     non-null ``ndvi_median``; ``run(retry_failed=True)`` reruns these too. Invalid arguments
     (no units, a unit of another project, a CRS other than EPSG:3577) still raise
-    ``ValueError``.
+    ``ValueError``, as does ``threads`` below 1; ``threads`` above 1 is passed to ``load``
+    as ``pool`` (read threads per load), and at 1 ``load`` is called without ``pool``.
     """
+    if threads < 1:
+        raise ValueError(f"threads must be at least 1, got {threads}")
     stamp = run_at or datetime.now(UTC)
     chosen = list(project_load_units(project) if units is None else units)
     if not chosen:
@@ -564,7 +612,7 @@ def pooled_project_year(
     crs = f"EPSG:{GRID_EPSG}"
     for unit in chosen:
         try:
-            result = _load_unit(unit, year, search, load)
+            result = _load_unit(unit, year, search, load, threads)
         except Exception as exc:
             return _failed_row(
                 project, year, chosen, f"{_unit_id(unit)}={type(exc).__name__}", stamp
@@ -804,10 +852,11 @@ def run(
     years: Iterable[int] = YEARS,
     *,
     search: SearchFn = dea.search,
-    load: LoadFn = dea.load_ard,
+    load: LoadFn | None = None,
     buffer_m: float = LOAD_UNIT_BUFFER_M,
     retry_failed: bool = False,
     metering: Metering | None = None,
+    threads: int = 1,
 ) -> int:
     """Write one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
@@ -855,7 +904,18 @@ def run(
     project-year; it counts GDAL raster bytes only, not STAC searches. A cap first reached by
     the last pending project-year stops nothing, so ``run`` returns as usual. Without
     ``metering`` or ``cap_bytes`` there is no cap.
+
+    ``load`` defaults to ``geoframe.dea.load_ard``, looked up at call time. ``threads`` sets
+    the read threads per load and is passed to ``load`` as ``pool``; it leaves the cap, the
+    bytes report and the results unchanged. The default 1 calls ``load`` without ``pool``.
+    With ``threads`` above 1, ``run`` raises ``PoolUnsupported`` before any search when
+    ``load`` has no ``pool`` parameter (``ValueError`` for ``threads`` below 1).
     """
+    if threads < 1:
+        raise ValueError(f"threads must be at least 1, got {threads}")
+    load_fn = load if load is not None else dea.load_ard
+    if threads > 1:
+        require_pool(load_fn)
     out = paths.vegetation_trend
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
@@ -884,7 +944,14 @@ def run(
                 not_started = len(pending) - len(rows)
                 break
             rows.append(
-                pooled_project_year(project, y, units=units, search=pooled_search, load=load)
+                pooled_project_year(
+                    project,
+                    y,
+                    units=units,
+                    search=pooled_search,
+                    load=load_fn,
+                    threads=threads,
+                )
             )
         if rows:
             new = with_trend_defaults(pd.DataFrame([asdict(row) for row in rows]))

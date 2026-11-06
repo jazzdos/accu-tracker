@@ -265,3 +265,102 @@ def test_s2_help_states_the_limits_of_the_cap(
     assert "perinvocation" in text
     assert "gdalrasterbytes" in text
     assert "overshootbyoneproject-year" in text
+
+
+# --- s2 run --threads --------------------------------------------------------------------
+
+
+def _threads_args(warehouse: Paths, *extra: str) -> list[str]:
+    return [
+        "--data-root", str(warehouse.root), "s2", "run", *extra,
+        "--only", "EOP100754", "--cap-gb", "1000",
+    ]  # fmt: skip
+
+
+def _recording_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, object]:
+    seen: dict[str, object] = {}
+
+    def fake_run(
+        paths: Paths, projects: Sequence[s2_trend.Project], years: Sequence[int], **kwargs: object
+    ) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    return seen
+
+
+def _load_with_pool(items, bands, *, pool=1, **kwargs):  # type: ignore[no-untyped-def]
+    raise NotImplementedError
+
+
+def _load_lacking_pool(items, bands, *, crs, resolution, bbox):  # type: ignore[no-untyped-def]
+    raise NotImplementedError
+
+
+def test_s2_threads_option_is_on_run_only(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "run", "--help"])
+    assert exc.value.code == 0
+    assert "--threads" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "estimate", "--help"])
+    assert exc.value.code == 0
+    assert "--threads" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["s2", "estimate", "--threads", "2"],
+        ["s2", "run", "--yes", "--threads", "0"],
+        ["s2", "run", "--yes", "--threads", "x"],
+    ],
+    ids=["estimate", "zero", "text"],
+)
+def test_s2_threads_rejects_bad_use(args: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+
+
+def test_s2_run_passes_threads_to_the_runner(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(s2_trend.dea, "load_ard", _load_with_pool)
+    seen = _recording_run(monkeypatch)
+    assert main(_threads_args(warehouse, "--yes", "--threads", "4")) == 0
+    assert seen["threads"] == 4
+    seen.clear()
+    assert main(_threads_args(warehouse, "--yes")) == 0
+    assert seen["threads"] == 1
+
+
+def test_s2_run_refuses_threads_when_load_ard_has_no_pool(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(s2_trend.dea, "load_ard", _load_lacking_pool)
+
+    def fail_run(*args: object, **kwargs: object) -> int:
+        raise AssertionError("the runner must not start without pool support")
+
+    monkeypatch.setattr(s2_trend, "run", fail_run)
+    assert main(_threads_args(warehouse, "--yes", "--threads", "4")) == 2
+    err = capsys.readouterr().err
+    assert "load_ard" in err and "pool" in err
+
+    seen = _recording_run(monkeypatch)
+    assert main(_threads_args(warehouse, "--yes")) == 0
+    assert seen["threads"] == 1
+
+
+def test_s2_run_help_states_what_threads_changes(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "run", "--help"])
+    assert exc.value.code == 0
+    text = "".join(capsys.readouterr().out.split()).lower()
+    assert "readthreadsperload" in text
+    assert "thecap,thebytesreportandtheresultsareunchanged" in text
+    assert "haspoolparameter" in text or "nopoolparameter" in text
