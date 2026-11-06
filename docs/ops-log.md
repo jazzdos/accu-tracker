@@ -17,3 +17,11 @@ what: Remove " --publish" from ExecStart= in ~/.config/systemd/user/accu-tracker
 why: Jarrod chose no publish on 2026-11-05 and asked for the removal on 2026-11-06. With --publish, the 2 Dec run would export and upload the project_area vegetation trend rows if the register or boundaries changed.
 backup path: ~/.config/systemd/user/accu-tracker.service.bak-20261106 on luminosity.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: Stop the Milestone 2 full Sentinel-2 run (transient scope m2-full-s2, tmux m2-full) once a project's results and bytes-report row are written (logs/m2-full/stop_at_boundary.sh). Fast-forward ~/projects/geospatial-framework from bbf62e5 to c4ea4d0 and ~/projects/accu-tracker from d537b2b to the commit carrying this entry. Set EXPECTED_HEAD in /mnt/data/accu-tracker/logs/m2-full/guard.sh to the new accu head. Restart the same 190 ids with accu-tracker s2 run --threads 8 in the same scope (MemoryMax=4G, MemorySwapMax=0) with --cap-gb 600 less the GiB measured before the stop. The watcher restarts with the same full-start.marker and full-rx-baseline, so its 450e9 B measured and 500e9 B received limits cover both stretches. No unit file, crontab, compose file or .env changes.
+why: The run read serially (odc-stac given no pool) at about 1.7 MB/s, a projected 46 hours. geoframe c4ea4d0 adds a pool parameter to load_ard and accu-tracker st-57e1 adds s2 run --threads. Jarrod approved on 2026-11-06. Fall back to --threads 4 if memory nears 4 GB, or to --threads 1 if the rate does not rise.
+backup path: /mnt/data/accu-tracker/logs/m2-full/guard.sh.bak-20261106 and /mnt/data/accu-tracker/logs/m2-full/vegetation_trend.pre-threads.parquet on luminosity.
+```
