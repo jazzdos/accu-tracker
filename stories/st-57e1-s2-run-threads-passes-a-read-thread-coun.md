@@ -4,7 +4,7 @@ title: s2 run --threads passes a read thread count to load_ard
 type: feature
 priority: P1
 depends_on: []
-touches: [src/accu_tracker/cli.py, src/accu_tracker/s2_trend.py, tests/test_cli.py, tests/test_s2_trend.py, README.md, docs/research/framework-findings.md]
+touches: [README.md, dbt/macros/history_keys.sql, docs/research/framework-findings.md, src/accu_tracker/cli.py, src/accu_tracker/s2_trend.py, stories/st-0ffb-name-key-treats-names-differing-only-in.md, stories/st-57e1-s2-run-threads-passes-a-read-thread-coun.md, stories/st-674b-milestone-2-per-parcel-sentinel-2-and-ce.md, stories/st-82cd-milestone-1-monthly-ingest-and-backfill.md, stories/st-ff39-load-sentinel-2-units-in-dask-chunks-so.md, tests/test_cli.py, tests/test_dbt_format_noise.py, tests/test_s2_trend.py]
 exclusive: false
 created: 2026-11-06
 updated: 2026-11-06
