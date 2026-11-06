@@ -4,7 +4,8 @@ Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
 applies to ``ingest`` without ``--from-file`` (``ingest cea`` always downloads), to
 ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate`` prints the
 download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
-start and 3 when measured downloads reach ``--cap-gb``.
+start (no ``--yes``, estimate over the cap, or ``--threads`` above 1 with a ``load_ard`` that
+has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+
+from geoframe import dea
 
 from accu_tracker import budget, preflip, s2_trend, upload
 from accu_tracker.boundaries import curate
@@ -176,6 +179,16 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="rerun only the project-years recorded as failed, replacing their rows, "
                 "and skip everything else; still needs --yes",
+            )
+            sub.add_argument(
+                "--threads",
+                type=_positive_int,
+                default=1,
+                metavar="N",
+                help="read threads per load (default %(default)s); passed to geoframe load_ard "
+                "as pool. It sets the read threads per load only: the cap, the bytes report "
+                "and the results are unchanged. A value above 1 makes s2 run refuse to start "
+                "(exit 2) when load_ard has no pool parameter",
             )
     return parser
 
@@ -387,6 +400,12 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.threads > 1:
+        try:
+            s2_trend.require_pool(dea.load_ard)
+        except s2_trend.PoolUnsupported as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     metering = s2_trend.Metering(
         counter=s2_trend.gdal_network_counter(),
         block_size=s2_trend.read_cog_block_size,
@@ -398,10 +417,17 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     try:
         if args.retry_failed:
             written = s2_trend.run(
-                paths, projects, args.years, retry_failed=True, metering=metering
+                paths,
+                projects,
+                args.years,
+                retry_failed=True,
+                metering=metering,
+                threads=args.threads,
             )
         else:
-            written = s2_trend.run(paths, projects, args.years, metering=metering)
+            written = s2_trend.run(
+                paths, projects, args.years, metering=metering, threads=args.threads
+            )
     except s2_trend.CapReached as stop:
         print(f"wrote {stop.written} project-year rows to {paths.vegetation_trend}")
         print(

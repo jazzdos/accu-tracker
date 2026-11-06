@@ -1042,7 +1042,7 @@ def test_cli_without_retry_failed_passes_no_retry_keyword(
     assert main(_s2_run_args(warehouse, "--yes")) == 0
     assert seen["called"] is True
     assert isinstance(seen["kwargs"], dict)
-    assert set(seen["kwargs"]) == {"metering"}
+    assert set(seen["kwargs"]) == {"metering", "threads"}
 
 
 def test_cli_retry_failed_still_needs_yes(
@@ -1957,3 +1957,87 @@ def test_cli_s2_run_passes_the_cap_the_estimate_used(
     assert isinstance(metering, s2_trend.Metering)
     assert metering.cap_bytes == budget.estimate([], cap_gb=100.5).cap_bytes
     assert metering.cap_bytes == int(100.5 * 1024**3)
+
+
+# --- read threads (pool) -----------------------------------------------------------------
+
+
+def _load_without_pool(items, bands, *, crs, resolution, bbox):  # type: ignore[no-untyped-def]
+    """Explicit signature like the installed geoframe load_ard: a pool keyword is a TypeError."""
+    return _two_unit_dataset()
+
+
+def test_default_threads_call_load_without_a_pool_keyword(tmp_path: Path) -> None:
+    project = _project_3577("TEST000004", MultiPolygon([UNIT_A, UNIT_B]))
+    row = s2_trend.pooled_project_year(project, 2021, search=_fake_search, load=_load_without_pool)
+    assert row.status == s2_trend.STATUS_OK
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    assert s2_trend.run(paths, [project], [2021], search=_fake_search, load=_load_without_pool) == 1
+    assert set(pd.read_parquet(paths.vegetation_trend)["status"]) == {s2_trend.STATUS_OK}
+
+
+def test_threads_are_passed_to_every_load_as_pool(tmp_path: Path) -> None:
+    project = _project_3577("TEST000004", MultiPolygon([UNIT_A, UNIT_B]))
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    calls: list[dict[str, object]] = []
+
+    def recording_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(kwargs)
+        return _two_unit_dataset()
+
+    years = [2020, 2021]
+    units = s2_trend.project_load_units(project)
+    assert len(units) == 2
+    written = s2_trend.run(
+        paths, [project], years, search=_fake_search, load=recording_load, threads=4
+    )
+    assert written == len(years)
+    assert len(calls) == len(units) * len(years)
+    assert all(call["pool"] == 4 for call in calls)
+
+
+def test_threads_above_one_refuse_a_load_without_pool_before_any_search(tmp_path: Path) -> None:
+    project = _project_3577("TEST000004", MultiPolygon([UNIT_A, UNIT_B]))
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+
+    def forbidden_search(*args: object, **kwargs: object) -> pystac.ItemCollection:
+        raise AssertionError("no search may start when the load has no pool")
+
+    with pytest.raises(s2_trend.PoolUnsupported) as exc:
+        s2_trend.run(
+            paths, [project], [2021], search=forbidden_search, load=_load_without_pool, threads=2
+        )
+    assert "load_ard" in str(exc.value) and "pool" in str(exc.value)
+    assert not paths.vegetation_trend.exists()
+
+
+def test_require_pool_accepts_kwargs_and_pool_and_rejects_explicit_arguments() -> None:
+    def with_kwargs(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        raise NotImplementedError
+
+    def with_pool(items, bands, *, pool=1):  # type: ignore[no-untyped-def]
+        raise NotImplementedError
+
+    s2_trend.require_pool(with_kwargs)
+    s2_trend.require_pool(with_pool)
+    with pytest.raises(s2_trend.PoolUnsupported, match="pool"):
+        s2_trend.require_pool(_load_without_pool)
+    with pytest.raises(s2_trend.PoolUnsupported):
+        s2_trend.require_pool(print)  # no inspectable signature counts as unsupported
+
+
+def test_threads_below_one_are_rejected(tmp_path: Path) -> None:
+    project = _project_3577("TEST000004", MultiPolygon([UNIT_A, UNIT_B]))
+    with pytest.raises(ValueError, match="threads"):
+        s2_trend.pooled_project_year(
+            project, 2021, search=_fake_search, load=_fake_two_unit_load, threads=0
+        )
+    paths = Paths(root=tmp_path)
+    paths.ensure_layout()
+    with pytest.raises(ValueError, match="threads"):
+        s2_trend.run(
+            paths, [project], [2021], search=_fake_search, load=_fake_two_unit_load, threads=0
+        )
