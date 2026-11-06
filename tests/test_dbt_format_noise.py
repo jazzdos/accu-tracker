@@ -101,7 +101,7 @@ NAME_ONE_ROW_MORE = {
     "repeated_word": ("Bilby Fixture Pty Ltd", "Bilby Bilby Fixture Pty Ltd"),
     "null_to_name": ("n/a", "Bilby Fixture Pty Ltd"),
 }
-# Names that clean to an empty key (name_key strips everything outside a-z0-9)
+# Names that clean to an empty key (name_key keeps only letters and digits)
 NAME_EMPTY_KEY_NO_ROW = {
     "empty_both": ("!!!", "???"),
 }
@@ -109,12 +109,14 @@ NAME_EMPTY_KEY_ONE_ROW_MORE = {
     "empty_to_name": ("!!!", "Bilby Fixture Pty Ltd"),
     "empty_to_na": ("!!!", "n/a"),
 }
-# Names that differ only in characters outside a-z0-9
+# Names that differ only in a character outside a-z0-9
 NAME_NON_ASCII_ONE_ROW_MORE = {
     "accent_letter": ("Cafe Fixture Pty Ltd", "Café Fixture Pty Ltd"),
 }
-NAME_NON_ASCII_SAME_KEY = {
+NAME_NON_ASCII_LETTER_SWAP = {
     "tilde_to_umlaut": ("Bilby Ñ Fixture Pty Ltd", "Bilby Ö Fixture Pty Ltd"),
+    # 'and' inside a word next to a kept non-ASCII letter is not the word 'and'
+    "and_inside_word": ("Andésite Pty Ltd", "Ésite Pty Ltd"),
 }
 METHOD_TYPE_ONE_ROW_MORE = {
     "other_label": ("Vegetation", "Agriculture"),
@@ -202,7 +204,7 @@ SCENARIOS: dict[str, dict[str, tuple[str, ...]]] = {
             NAME_EMPTY_KEY_NO_ROW,
             NAME_EMPTY_KEY_ONE_ROW_MORE,
             NAME_NON_ASCII_ONE_ROW_MORE,
-            NAME_NON_ASCII_SAME_KEY,
+            NAME_NON_ASCII_LETTER_SWAP,
         )
         for k, v in group.items()
     },
@@ -210,8 +212,7 @@ SCENARIOS: dict[str, dict[str, tuple[str, ...]]] = {
 PROJECT_IDS = {name: f"ERF9{index:05d}" for index, name in enumerate(SCENARIOS)}
 # Rows above one per project: the method, name and type scenarios that keep a real change, the
 # compilation chain, two-runs, latest-mixed, agent-real-after-boundary, method-suffix-dropped, and
-# the empty-key and accent-splits-a-word name scenarios. The non-ASCII same-key scenarios add none
-# today (xfail, st-0ffb).
+# the empty-key, accent-splits-a-word and non-ASCII-letter-swap name scenarios.
 EXTRA_ROWS = (
     len(METHOD_ONE_ROW_MORE)
     + len(NAME_COLUMNS) * len(NAME_ONE_ROW_MORE)
@@ -219,6 +220,7 @@ EXTRA_ROWS = (
     + 4
     + 1
     + len(NAME_COLUMNS) * (len(NAME_EMPTY_KEY_ONE_ROW_MORE) + len(NAME_NON_ASCII_ONE_ROW_MORE))
+    + len(NAME_COLUMNS) * len(NAME_NON_ASCII_LETTER_SWAP)
 )
 
 
@@ -357,13 +359,8 @@ def test_accent_that_splits_a_word_opens_one_row(built: Paths, column: str, name
     assert _row_count(built, f"{column}-key-{name}") == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="name_key strips every non-ASCII letter, so names that differ only in them share one "
-    "key and open no row (story st-0ffb)",
-)
 @pytest.mark.parametrize("column", NAME_COLUMNS)
-@pytest.mark.parametrize("name", NAME_NON_ASCII_SAME_KEY)
+@pytest.mark.parametrize("name", NAME_NON_ASCII_LETTER_SWAP)
 def test_names_differing_only_in_non_ascii_letters_open_one_row(
     built: Paths, column: str, name: str
 ) -> None:
