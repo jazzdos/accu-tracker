@@ -22,8 +22,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from math import ceil, floor
+from math import ceil, floor, isqrt
 from pathlib import Path
+
+from geoframe import dea
 
 from accu_tracker.load_units import LoadUnit
 
@@ -38,6 +40,16 @@ DEFAULT_BLOCK_PX = 512
 # Provisional grouping buffer in metres for load units; the design leaves it
 # unspecified.
 LOAD_UNIT_BUFFER_M = 100.0
+# Memory model for chunking (see ``plan_unit``). Every figure derived from these is an
+# estimate, not a measurement of a running process.
+# Peak bytes per pixel-observation of an unchunked two-band ``load_ard``, measured with
+# tracemalloc on synthetic data (geoframe.dea.estimate_bytes: 15, 23, 29 for 1, 2, 3 bands).
+MEMORY_BYTES_PER_PIXEL_OBS = 23
+# Interpreter, libraries and the results held while a unit loads.
+BASE_MEMORY_BYTES = 1024**3
+# Per unit pixel: float32 valid values (4 B) plus the 1 B boolean parcel mask, an upper bound.
+RESULT_BYTES_PER_PIXEL = 5
+DEFAULT_MEMORY_GB = 4.0
 
 
 def pixels_for(area_ha: float, resolution_m: float = 10.0) -> int:
@@ -262,3 +274,200 @@ def block_size_line(
         f"{prefix}, first item COG {rows}x{cols} px, MISMATCH: "
         f"rerun s2 estimate with --block-size {max(rows, cols)}"
     )
+
+
+def format_gib(n: int | float) -> str:
+    """Binary gibibytes with one decimal, for example ``4.0 GiB``."""
+    return f"{n / 1024**3:.1f} GiB"
+
+
+@dataclass(frozen=True)
+class MemoryBudget:
+    """Memory available to one ``s2 run`` process: the limit, a fixed base and the COG block."""
+
+    limit_bytes: int = int(DEFAULT_MEMORY_GB * 1024**3)
+    base_bytes: int = BASE_MEMORY_BYTES
+    block_px: int = DEFAULT_BLOCK_PX
+
+    def __post_init__(self) -> None:
+        if self.limit_bytes <= 0:
+            raise ValueError(f"limit_bytes must be positive, got {self.limit_bytes}")
+        if self.base_bytes < 0:
+            raise ValueError(f"base_bytes must not be negative, got {self.base_bytes}")
+        if self.block_px < 1:
+            raise ValueError(f"block_px must be at least 1, got {self.block_px}")
+
+    @classmethod
+    def from_gb(cls, gb: float, block_px: int = DEFAULT_BLOCK_PX) -> MemoryBudget:
+        """Budget of ``gb`` binary gigabytes (the same ``1024**3`` as the download cap)."""
+        return cls(limit_bytes=int(gb * 1024**3), block_px=block_px)
+
+
+DEFAULT_MEMORY = MemoryBudget()
+
+
+def extra_read_factor(edge_px: int, block_px: int) -> float:
+    """Read amplification of chunks ``edge_px`` square: ``(1 + block_px / edge_px) ** 2``.
+
+    Arithmetic, not measured. A chunk whose edge is not block-aligned with the grid can
+    straddle up to one extra block per axis, so reads are at most this multiple of the
+    unchunked read.
+    """
+    return (1 + block_px / edge_px) ** 2
+
+
+@dataclass(frozen=True)
+class UnitMemoryPlan:
+    """How one load unit will be loaded, from the memory model. All byte figures are estimates.
+
+    ``peak_bytes`` is the peak of the path that will run: the unchunked peak when the unit
+    fits, the chunked peak when it is chunked, and for a refused unit the chunked peak at
+    one ``block_px`` chunk and one worker (the smallest possible).
+    """
+
+    pixels: int
+    observations: int
+    unchunked_peak_bytes: int
+    limit_bytes: int
+    chunked: bool
+    refused: bool
+    chunk_edge_px: int | None
+    workers: int | None
+    peak_bytes: int
+    extra_read_factor: float | None
+    block_px: int
+
+    @property
+    def fits(self) -> bool:
+        """True when the unit loads unchunked inside the budget."""
+        return not self.chunked and not self.refused
+
+    def describe(self) -> str:
+        """One line stating the plan; every figure is labelled as an estimate."""
+        budget_text = f"{format_gib(self.limit_bytes)} budget"
+        unchunked = f"unchunked peak {format_gib(self.unchunked_peak_bytes)} (estimate)"
+        if self.fits:
+            return f"{unchunked} fits the {budget_text}: loaded unchunked"
+        if self.refused:
+            return (
+                f"{unchunked} over the {budget_text}: cannot fit one {self.block_px} px chunk "
+                f"at one worker (peak {format_gib(self.peak_bytes)} (estimate)), "
+                "so s2 run refuses it"
+            )
+        return (
+            f"{unchunked} over the {budget_text}: chunked at {self.chunk_edge_px} px "
+            f"with {self.workers} workers, peak {format_gib(self.peak_bytes)} (estimate), "
+            f"extra reads about {self.extra_read_factor:.2f}x (arithmetic, not measured)"
+        )
+
+
+def plan_unit(
+    bbox: tuple[float, float, float, float],
+    *,
+    observations: int,
+    threads: int,
+    memory: MemoryBudget = DEFAULT_MEMORY,
+    resolution_m: float = 10.0,
+) -> UnitMemoryPlan:
+    """Decide from the memory model whether a unit loads unchunked, chunked or not at all.
+
+    ``bbox`` is the unit's projected box in metres. The unchunked peak is the base plus
+    ``geoframe.dea.estimate_bytes`` grid bytes at ``MEMORY_BYTES_PER_PIXEL_OBS``; a peak
+    equal to the limit fits. Otherwise the results (``RESULT_BYTES_PER_PIXEL`` per unit
+    pixel) are held throughout and each of ``workers`` dask workers holds one chunk of
+    ``edge_px`` square at ``observations * MEMORY_BYTES_PER_PIXEL_OBS`` bytes per pixel.
+    Workers are tried from ``threads`` down to one, taking the first count whose largest
+    block-multiple edge is at least ``memory.block_px``, so workers shrink before the edge
+    drops below one block. When none works the unit is refused. These are estimates from
+    the model, not measurements.
+    """
+    if observations < 1:
+        raise ValueError(f"observations must be at least 1, got {observations}")
+    if threads < 1:
+        raise ValueError(f"threads must be at least 1, got {threads}")
+    block = memory.block_px
+    feature = dea.estimate_bytes(
+        {"unit": bbox},
+        windows=1,
+        observations_per_window=observations,
+        bytes_per_pixel_observation=BYTES_PER_PIXEL_OBS,
+        memory_bytes_per_pixel_observation=MEMORY_BYTES_PER_PIXEL_OBS,
+        block_px=block,
+        resolution_m=resolution_m,
+    ).features[0]
+    pixels = feature.grid_pixels
+    unchunked_peak = memory.base_bytes + feature.grid_bytes
+
+    def plan(
+        *, chunked: bool, refused: bool, edge: int | None, workers: int | None, peak: int
+    ) -> UnitMemoryPlan:
+        return UnitMemoryPlan(
+            pixels=pixels,
+            observations=observations,
+            unchunked_peak_bytes=unchunked_peak,
+            limit_bytes=memory.limit_bytes,
+            chunked=chunked,
+            refused=refused,
+            chunk_edge_px=edge,
+            workers=workers,
+            peak_bytes=peak,
+            extra_read_factor=extra_read_factor(edge, block) if chunked and edge else None,
+            block_px=block,
+        )
+
+    if unchunked_peak <= memory.limit_bytes:
+        return plan(chunked=False, refused=False, edge=None, workers=None, peak=unchunked_peak)
+
+    results = RESULT_BYTES_PER_PIXEL * pixels
+    cost = observations * MEMORY_BYTES_PER_PIXEL_OBS
+    available = memory.limit_bytes - memory.base_bytes - results
+    if available > 0:
+        for workers in range(threads, 0, -1):
+            edge = isqrt(available // (workers * cost)) // block * block
+            if edge >= block:
+                peak = memory.base_bytes + results + workers * edge**2 * cost
+                return plan(chunked=True, refused=False, edge=edge, workers=workers, peak=peak)
+    refused_peak = memory.base_bytes + results + block**2 * cost
+    return plan(chunked=False, refused=True, edge=None, workers=None, peak=refused_peak)
+
+
+def memory_summary_lines(
+    plans: Sequence[tuple[str, UnitMemoryPlan]],
+    memory: MemoryBudget,
+    *,
+    observations_note: str,
+) -> list[str]:
+    """Lines for ``s2 estimate``: the budget, the largest unit and counts by outcome.
+
+    ``plans`` pairs a unit name with its plan. Pure: returns the lines, prints nothing.
+    Every byte figure is an estimate from the memory model.
+    """
+    lines = [
+        f"memory budget: {format_gib(memory.limit_bytes)} with a base of "
+        f"{format_gib(memory.base_bytes)} (estimate), block {memory.block_px} px"
+    ]
+    if not plans:
+        lines.append("load units: 0")
+        return lines
+    name, largest = max(plans, key=lambda item: item[1].pixels)
+    lines.append(
+        f"largest unit: {name}, {largest.pixels / 1e6:.1f} Mpx, {largest.observations} "
+        f"observations ({observations_note}; the estimate runs without network and "
+        "s2 run uses the searched count)"
+    )
+    lines.append(f"largest unit memory: {largest.describe()}")
+    fit = sum(1 for _, p in plans if p.fits)
+    chunked = [p for _, p in plans if p.chunked]
+    refused = sum(1 for _, p in plans if p.refused)
+    lines.append(
+        f"load units: {len(plans)}, fit unchunked: {fit}, chunked: {len(chunked)}, "
+        f"refused by s2 run: {refused}"
+    )
+    if chunked:
+        smallest = min(p.chunk_edge_px or 0 for p in chunked)
+        factors = [p.extra_read_factor for p in chunked if p.extra_read_factor is not None]
+        lines.append(
+            f"smallest chunk edge: {smallest} px, largest extra-read factor: "
+            f"{max(factors):.2f}x (estimates, arithmetic not measured)"
+        )
+    return lines
