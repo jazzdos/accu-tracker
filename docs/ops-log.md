@@ -57,3 +57,11 @@ what: The boundary stop in the previous entry worked (17:19:59 AEDT, after ERF10
 why: Complete the approved fallback to --threads 8, and keep switch.sh usable for a later boundary stop.
 backup path: switch.sh.bak-20261106 in /mnt/data/accu-tracker/logs/m2-full on luminosity (before both switch.sh changes).
 ```
+
+```text
+date: 2026-11-07
+host: luminosity
+what: The Milestone 2 full run's last stretch (restart.sh 8 548 full-ids-185.txt 185) ended at 01:39:11 AEDT, exit 0: 153 projects, estimated 311.9 GB, measured 176.6 GB, ratio 0.566, failed project-years 2 (APIError: ERF185455, ERF193380). Its scope memory.peak was 4,006,834,176 B under MemoryMax=4G, with no OOM kill. logs/m2-full/retry.sh reran the two with accu-tracker s2 run --only ERF185455 ERF193380 --retry-failed --cap-gb 10 --threads 8 in a transient scope m2-retry-s2 (MemoryMax=4G, MemorySwapMax=0): both ok, estimated 312.5 MB, measured 386.9 MB, ratio 1.238, exit 0 at 02:03:09. curated/vegetation_trend.parquet then held 1850 rows for 185 projects, all ok, with no duplicate project-years. logs/m2-full/after.sh (tmux m2-after) checked guard.sh, copied accu.duckdb, then ran accu-tracker load (vegetation_trend 1850, register_snapshots 37057, boundaries 2557, cea 47), accu-tracker dbt snapshot-all (14 register dates) and accu-tracker dbt build (16 models, 1 snapshot, 63 tests pass, 0 warnings), each exit 0, finished 02:07:50. marts.fct_vegetation_trend has 1850 rows (2017 to 2026) and marts.fct_vegetation_summary 185. Since full-start.marker the watcher counted 244.7 GB measured and 264.8 GB received by the host. No export or upload. The clone stays at 200c06d. No unit file, crontab, compose file or .env changes.
+why: Finish Milestone 2 for the 185 projects whose load units fit 4 GiB unchunked, under the after-run plan Jarrod approved on 2026-11-06 (retry the failed rows, then load, snapshot-all and build, with no export or upload). The other six subset projects (ERF103442, ERF204079, EOP101137, EOP101139, EOP101138, ERF200644) need st-ff39 on luminosity and a download decision from Jarrod.
+backup path: /mnt/data/accu-tracker/logs/m2-full/vegetation_trend.pre-retry.parquet and /mnt/data/accu-tracker/logs/m2-full/accu.pre-m2-load.duckdb on luminosity.
+```
