@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-05
+updated: 2026-11-06
 parked_complexity: routine
 ---
 ## Description
@@ -35,3 +35,4 @@ Human steps (Jarrod, not stories):
 
 - 2026-11-05T16:55:47.924Z: M2 pilot on luminosity at 5534ae6, 19 projects without ERF103442, ended 2026-11-06 03:50 AEDT, exit 0. block size: configured 512 px, first item COG 512x512 px, match. ERF176116: estimated 327,680,000 B, measured 99,713,024 B, ratio 0.304. Total: estimated 55,377,920,000 B, measured 30,522,178,128 B, ratio 0.551. Failed project-years: 1 of 190 (ERF195602 2023, APIError). Cross-check on ERF176116: 10 of 10 years identical. Logs: /mnt/data/accu-tracker/logs/m2-pilot/ on luminosity.
 - 2026-11-05T23:45:19.026Z: 2026-11-06: ERF195602 2023 retried on luminosity at d537b2b: ok, NDVI median 0.679, 307.6 MB measured (ratio 1.640 on 187.5 MB estimated). Full run started 10:44 AEDT on all subset projects but ERF103442 (190; 19 pilot projects already have rows and are skipped), MemoryMax=4G, --cap-gb 600 so the 558.5 GB estimate can start, watcher stop at 450e9 B measured or 500e9 B host received. Logs /mnt/data/accu-tracker/logs/m2-full.
+- 2026-11-06T15:11:49.949Z: 2026-11-07 AEDT: M2 full run finished on luminosity at 200c06d. Last stretch (--threads 8, 153 projects) exit 0 at 01:39: estimated 311.9 GB, measured 176.6 GB, ratio 0.566; failed project-years 2 (APIError: ERF185455, ERF193380). One --retry-failed pass cleared both: estimated 312.5 MB, measured 386.9 MB, ratio 1.238. curated/vegetation_trend.parquet: 1850 ok rows, 185 projects, 2017 to 2026, no duplicates. Since the full run started (2026-11-06 10:44 AEDT): GDAL meter 244.7 GB, host received 264.8 GB. Last-stretch cgroup memory.peak 4,006,834,176 B under MemoryMax=4G, no OOM kill. accu-tracker load, dbt snapshot-all (14 register dates) and dbt build (16 models, 1 snapshot, 63 tests pass, 0 warnings) all exit 0; marts.fct_vegetation_trend 1850 rows, fct_vegetation_summary 185. No export or upload. Open against the done condition: 6 of 191 projects (ERF103442, ERF204079, EOP101137, EOP101139, EOP101138, ERF200644) need st-ff39 on luminosity and a download decision from Jarrod. Logs: /mnt/data/accu-tracker/logs/m2-full on luminosity.
