@@ -41,3 +41,11 @@ what: The 16-thread switch in the previous entry did not run: the run had alread
 why: Jarrod approved on 2026-11-06 leaving the five projects out until st-ff39 (dask-chunked loads) lands, as with ERF103442.
 backup path: /mnt/data/accu-tracker/logs/m2-full/restart.sh.bak-20261106 on luminosity; full-ids.txt is unchanged.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: Switch the Milestone 2 full run back from --threads 16 to --threads 8 at the next project boundary, on full-ids-185.txt with --cap-gb 600 less the GiB measured since full-start.marker. stop_at_boundary.sh now counts project lines only after the last "accu-tracker s2 run" header in 03-full.log, so it compares the current stretch's lines with the current report's rows (counting the whole log, it would never have stopped). switch.sh gains optional IDS_FILE and EXPECTED_COUNT arguments passed to restart.sh. The earlier vegetation_trend.pre-threads-8.parquet is kept as vegetation_trend.pre-threads-8-1358.parquet. Scope limits, watcher limits, start marker, rx baseline, clones and guard.sh are unchanged. No unit file, crontab, compose file or .env changes.
+why: Over 30 minutes at 16 threads the host received about 3.4 MB/s (watcher counter, 20 minutes) at 80 to 89% of one core, against about 5.3 MB/s at 60 to 69% at 8 threads, with one 4-minute stall near zero. Memory peaked at 1.94 GB. Jarrod's approval of 16 threads on 2026-11-06 included falling back to 8 if the rate got worse.
+backup path: stop_at_boundary.sh.bak-20261106 and switch.sh.bak-20261106 in /mnt/data/accu-tracker/logs/m2-full on luminosity.
+```
