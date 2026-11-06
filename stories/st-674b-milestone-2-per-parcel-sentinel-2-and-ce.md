@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-05
 parked_complexity: routine
 ---
 ## Description
@@ -30,3 +30,8 @@ Human steps (Jarrod, not stories):
 ## Questions
 
 - 2026-11-01T04:10:10.378Z: Milestone 2 epic st-674b is a container whose done condition needs your actions: approve the 47-zip CEA ingest, run the 20-project pilot on luminosity and approve the measured bytes, then approve and start 'accu-tracker s2 run --full --yes'. Its child stories (st-db11, st-f6c1, st-f477, st-ea98, st-00cd, st-2df2, st-c3ba, st-4b40, st-d81b) are worked separately. Options: (a) keep the epic parked until you have done the pilot and full run, then close it yourself; (b) have a worker close it with --allow-empty once all children are done and you confirm the runs finished. Which do you want?
+
+## Implementation Notes
+
+- 2026-11-05T16:55:47.924Z: M2 pilot on luminosity at 5534ae6, 19 projects without ERF103442, ended 2026-11-06 03:50 AEDT, exit 0. block size: configured 512 px, first item COG 512x512 px, match. ERF176116: estimated 327,680,000 B, measured 99,713,024 B, ratio 0.304. Total: estimated 55,377,920,000 B, measured 30,522,178,128 B, ratio 0.551. Failed project-years: 1 of 190 (ERF195602 2023, APIError). Cross-check on ERF176116: 10 of 10 years identical. Logs: /mnt/data/accu-tracker/logs/m2-pilot/ on luminosity.
+- 2026-11-05T23:45:19.026Z: 2026-11-06: ERF195602 2023 retried on luminosity at d537b2b: ok, NDVI median 0.679, 307.6 MB measured (ratio 1.640 on 187.5 MB estimated). Full run started 10:44 AEDT on all subset projects but ERF103442 (190; 19 pilot projects already have rows and are skipped), MemoryMax=4G, --cap-gb 600 so the 558.5 GB estimate can start, watcher stop at 450e9 B measured or 500e9 B host received. Logs /mnt/data/accu-tracker/logs/m2-full.
