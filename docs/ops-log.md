@@ -49,3 +49,11 @@ what: Switch the Milestone 2 full run back from --threads 16 to --threads 8 at t
 why: Over 30 minutes at 16 threads the host received about 3.4 MB/s (watcher counter, 20 minutes) at 80 to 89% of one core, against about 5.3 MB/s at 60 to 69% at 8 threads, with one 4-minute stall near zero. Memory peaked at 1.94 GB. Jarrod's approval of 16 threads on 2026-11-06 included falling back to 8 if the rate got worse.
 backup path: stop_at_boundary.sh.bak-20261106 and switch.sh.bak-20261106 in /mnt/data/accu-tracker/logs/m2-full on luminosity.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: The boundary stop in the previous entry worked (17:19:59 AEDT, after ERF101367), but switch.sh exited 5 without restarting: run in a tmux session named m2-full-switch, its `tmux has-session -t m2-full` check matched its own session by prefix (tmux 3.4 tries an exact name, then a prefix) and waited out its 180 s. Restarted by hand at 17:24:21 AEDT with restart.sh 8 548 full-ids-185.txt 185 (600 less the 51.4 GiB measured since full-start.marker). switch.sh now uses exact targets (`-t =m2-full`, `-t =m2-full-watch`). No unit file, crontab, compose file or .env changes.
+why: Complete the approved fallback to --threads 8, and keep switch.sh usable for a later boundary stop.
+backup path: switch.sh.bak-20261106 in /mnt/data/accu-tracker/logs/m2-full on luminosity (before both switch.sh changes).
+```
