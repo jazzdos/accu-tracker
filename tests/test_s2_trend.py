@@ -4,6 +4,7 @@ import csv
 import functools
 import re
 import threading
+import tracemalloc
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import dask.array as da
 import duckdb
 import geopandas as gpd
 import numpy as np
@@ -22,7 +24,7 @@ import rasterio
 import shapely
 import xarray as xr
 from odc.geo.geobox import GeoBox
-from odc.geo.xr import xr_zeros
+from odc.geo.xr import xr_coords, xr_zeros
 from pystac.extensions.projection import ProjectionExtension
 from rasterio.transform import from_origin
 from shapely.geometry import MultiPolygon, Polygon, box, mapping
@@ -1042,7 +1044,7 @@ def test_cli_without_retry_failed_passes_no_retry_keyword(
     assert main(_s2_run_args(warehouse, "--yes")) == 0
     assert seen["called"] is True
     assert isinstance(seen["kwargs"], dict)
-    assert set(seen["kwargs"]) == {"metering", "threads"}
+    assert set(seen["kwargs"]) == {"metering", "threads", "memory"}
 
 
 def test_cli_retry_failed_still_needs_yes(
@@ -2041,3 +2043,395 @@ def test_threads_below_one_are_rejected(tmp_path: Path) -> None:
         s2_trend.run(
             paths, [project], [2021], search=_fake_search, load=_fake_two_unit_load, threads=0
         )
+
+
+# --- memory budget and chunked loads -----------------------------------------------------
+
+CHUNK_BLOCK_PX = 16  # small COG block so tiny fixtures can be chunked on a 16-px multiple
+
+
+def _tight_memory(
+    project: s2_trend.Project,
+    *,
+    observations: int = 1,
+    threads: int = 1,
+    block_px: int = CHUNK_BLOCK_PX,
+) -> tuple[budget.MemoryBudget, budget.UnitMemoryPlan]:
+    """A budget one byte under the project's largest unit's unchunked peak, and that unit's plan.
+
+    The plan is asserted chunked, so a change to the memory model cannot silently turn a
+    chunked-path test into an unchunked one.
+    """
+    unit = max(s2_trend.project_load_units(project), key=lambda u: _unit_pixels(u))
+    roomy = budget.MemoryBudget(limit_bytes=10**12, base_bytes=0, block_px=block_px)
+    peak = budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+        observations=observations,
+        threads=threads,
+        memory=roomy,
+    ).unchunked_peak_bytes
+    memory = budget.MemoryBudget(limit_bytes=peak - 1, base_bytes=0, block_px=block_px)
+    plan = budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+        observations=observations,
+        threads=threads,
+        memory=memory,
+    )
+    assert plan.chunked and plan.chunk_edge_px is not None
+    return memory, plan
+
+
+def _unit_pixels(unit: s2_trend.LoadUnit) -> int:
+    roomy = budget.MemoryBudget(limit_bytes=10**12, base_bytes=0, block_px=CHUNK_BLOCK_PX)
+    return budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg), observations=1, threads=1, memory=roomy
+    ).pixels
+
+
+def _chunk_aware_load(calls: list[dict[str, Any]], factory: Any):  # type: ignore[no-untyped-def]
+    """A fake ``load_ard``: records its keywords, returns a dask dataset when given chunks."""
+
+    def load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(kwargs)
+        ds = factory()
+        chunks = kwargs.get("chunks")
+        if chunks is not None:
+            ds = ds.chunk({"x": chunks["x"], "y": chunks["y"]})
+        return ds
+
+    return load
+
+
+def _assert_rows_equivalent(chunked: s2_trend.TrendRow, plain: s2_trend.TrendRow) -> None:
+    assert chunked.status == plain.status == s2_trend.STATUS_OK
+    assert chunked.pixel_count == plain.pixel_count
+    assert chunked.valid_pixels == plain.valid_pixels
+    for name in ("ndvi_median", "ndvi_mean", "valid_fraction"):
+        assert getattr(chunked, name) == pytest.approx(getattr(plain, name), abs=1e-6)
+    blank = {"ndvi_median": None, "ndvi_mean": None, "valid_fraction": None}
+    assert replace(chunked, **blank) == replace(plain, **blank)
+
+
+def test_units_that_fit_load_unchunked_and_keep_the_pool(tmp_path: Path) -> None:
+    project = _project_3577("TEST000041", MultiPolygon([UNIT_A, UNIT_B]))
+    calls: list[dict[str, Any]] = []
+    load_fn = _chunk_aware_load(calls, _two_unit_dataset)
+    plain = s2_trend.pooled_project_year(project, 2021, search=_fake_search, load=load_fn)
+    assert plain.status == s2_trend.STATUS_OK
+    assert len(calls) == 2 and all("chunks" not in call for call in calls)
+    assert all("pool" not in call for call in calls)
+    calls.clear()
+    s2_trend.pooled_project_year(project, 2021, search=_fake_search, load=load_fn, threads=4)
+    assert len(calls) == 2
+    assert all("chunks" not in call and call["pool"] == 4 for call in calls)
+    calls.clear()
+    reference = s2_trend.project_year(project, 2021, search=_fake_search, load=load_fn)
+    assert reference.status == s2_trend.STATUS_OK
+    assert len(calls) == 1 and "chunks" not in calls[0] and "pool" not in calls[0]
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_over_budget_units_load_with_chunks_and_no_pool(threads: int) -> None:
+    project = _project_3577("TEST000042", SINGLE_PARCEL)
+    memory, plan = _tight_memory(project, threads=threads)
+    edge = plan.chunk_edge_px
+    calls: list[dict[str, Any]] = []
+    load_fn = _chunk_aware_load(calls, _graded_dataset)
+    row = s2_trend.pooled_project_year(
+        project, 2021, search=_fake_search, load=load_fn, threads=threads, memory=memory
+    )
+    assert row.status == s2_trend.STATUS_OK
+    reference = s2_trend.project_year(
+        project, 2021, search=_fake_search, load=load_fn, threads=threads, memory=memory
+    )
+    assert reference.status == s2_trend.STATUS_OK
+    assert len(calls) == 2
+    for call in calls:
+        assert call["chunks"] == {"x": edge, "y": edge}
+        assert "pool" not in call
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_chunked_single_parcel_row_equals_the_unchunked_row(threads: int) -> None:
+    project = _project_3577("TEST000043", SINGLE_PARCEL)
+    memory, plan = _tight_memory(project, threads=threads)
+    assert (plan.chunk_edge_px or 0) < 100  # several chunks across the 100 x 100 grid
+    stamp = datetime(2026, 11, 3, tzinfo=UTC)
+    load_fn = _chunk_aware_load([], _graded_dataset)
+    kwargs: dict[str, Any] = {"search": _fake_search, "load": load_fn, "run_at": stamp}
+    plain = s2_trend.pooled_project_year(project, 2021, **kwargs)
+    chunked = s2_trend.pooled_project_year(project, 2021, threads=threads, memory=memory, **kwargs)
+    _assert_rows_equivalent(chunked, plain)
+    assert chunked.valid_fraction is not None and 0.0 < chunked.valid_fraction < 1.0
+    # the min-clear-observation rule drops the right half (two clear observations only)
+    assert chunked.valid_pixels < chunked.pixel_count
+    plain_ref = s2_trend.project_year(project, 2021, **kwargs)
+    chunked_ref = s2_trend.project_year(project, 2021, threads=threads, memory=memory, **kwargs)
+    _assert_rows_equivalent(chunked_ref, plain_ref)
+    _assert_rows_equivalent(chunked_ref, plain)
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_chunked_two_unit_row_equals_the_unchunked_row(threads: int) -> None:
+    project = _project_3577("TEST000044", MultiPolygon([UNIT_A, UNIT_B]))
+    # block 4 px: the 110-pixel east unit fits unchunked while the 441-pixel west unit does not
+    memory, plan = _tight_memory(project, threads=threads, block_px=4)
+    calls: list[dict[str, Any]] = []
+    load_fn = _chunk_aware_load(calls, _two_unit_dataset)
+    stamp = datetime(2026, 11, 3, tzinfo=UTC)
+    kwargs: dict[str, Any] = {"search": _fake_search, "load": load_fn, "run_at": stamp}
+    plain = s2_trend.pooled_project_year(project, 2021, **kwargs)
+    calls.clear()
+    chunked = s2_trend.pooled_project_year(project, 2021, threads=threads, memory=memory, **kwargs)
+    _assert_rows_equivalent(chunked, plain)
+    assert sorted("chunks" in call for call in calls) == [False, True]  # one unit of each path
+    chunk_call = next(call for call in calls if "chunks" in call)
+    assert chunk_call["chunks"] == {"x": plan.chunk_edge_px, "y": plan.chunk_edge_px}
+    assert (chunked.pixel_count, chunked.valid_pixels) == (500, 500)
+
+
+def test_inside_values_on_a_dask_array_equals_the_numpy_result() -> None:
+    median = s2_trend.annual_median(s2_trend.ndvi(_graded_dataset()))
+    count, values = s2_trend._inside_values(median, SINGLE_PARCEL, 3577)
+    lazy = median.chunk({"x": 32, "y": 16})
+    assert len(lazy.chunks[0]) > 3  # several y strips
+    lazy_count, lazy_values = s2_trend._inside_values(lazy, SINGLE_PARCEL, 3577)
+    assert lazy_count == count
+    assert values.dtype == np.float64 and lazy_values.dtype == np.float32
+    np.testing.assert_array_equal(lazy_values, values.astype("float32"))
+    # a parcel that misses the grid selects nothing
+    far = box(X0 + 5_000, Y0 + 5_000, X0 + 5_100, Y0 + 5_100)
+    far_count, far_values = s2_trend._inside_values(lazy, far, 3577)
+    assert far_count == 0 and far_values.size == 0
+
+
+def test_inside_values_rejects_a_wrong_shape_on_a_dask_array() -> None:
+    median = s2_trend.annual_median(s2_trend.ndvi(make_dataset()))
+    with pytest.raises(ValueError, match="2-D"):
+        s2_trend._inside_values(median.expand_dims(time=2).chunk({"y": 20}), box(*BBOX_3577), 3577)
+
+
+def test_annual_median_of_a_time_chunked_array_equals_the_numpy_median() -> None:
+    index = s2_trend.ndvi(make_dataset())
+    plain = s2_trend.annual_median(index)
+    lazy = s2_trend.annual_median(index.chunk({"time": 1, "x": 40, "y": 40}))
+    assert lazy.chunks is not None
+    xr.testing.assert_allclose(lazy.compute(), plain)
+    assert lazy.attrs == plain.attrs
+
+
+@pytest.mark.parametrize("workers", [1, 2, 3])
+def test_dask_scope_limits_concurrency_to_the_worker_count(workers: int) -> None:
+    import dask
+
+    lock = threading.Lock()
+    running = {"now": 0, "peak": 0}
+
+    def work(i: int) -> int:
+        with lock:
+            running["now"] += 1
+            running["peak"] = max(running["peak"], running["now"])
+        threading.Event().wait(0.02)
+        with lock:
+            running["now"] -= 1
+        return i
+
+    before = (dask.config.get("scheduler", None), dask.config.get("pool", None))
+    with s2_trend._dask_scope(workers):
+        results = dask.compute(*[dask.delayed(work)(i) for i in range(4 * workers + 2)])
+    assert results == tuple(range(4 * workers + 2))
+    assert running["peak"] == workers
+    assert (dask.config.get("scheduler", None), dask.config.get("pool", None)) == before
+
+
+def test_a_unit_that_cannot_fit_one_block_is_refused_before_loading() -> None:
+    project = _project_3577("TEST000045", SINGLE_PARCEL)
+    memory = budget.MemoryBudget(limit_bytes=2_000, base_bytes=4_000, block_px=CHUNK_BLOCK_PX)
+    calls: list[dict[str, Any]] = []
+    load_fn = _chunk_aware_load(calls, _graded_dataset)
+    unit_id = _unit_ids(project)[0]
+    row = s2_trend.pooled_project_year(
+        project, 2021, search=_fake_search, load=load_fn, memory=memory
+    )
+    assert row.status == s2_trend.STATUS_FAILED
+    assert row.failure == f"{unit_id}=MemoryBudgetExceeded"
+    assert calls == []
+    with pytest.raises(s2_trend.MemoryBudgetExceeded, match="refuses it"):
+        s2_trend.project_year(project, 2021, search=_fake_search, load=load_fn, memory=memory)
+    assert calls == []
+    assert issubclass(s2_trend.MemoryBudgetExceeded, RuntimeError)
+
+
+def test_run_writes_a_refused_project_as_failed_and_continues(tmp_path: Path) -> None:
+    # 5 kB: the 441-pixel west unit (10 kB unchunked) cannot fit a 16 px chunk, the east one fits
+    memory = budget.MemoryBudget(limit_bytes=5_000, base_bytes=0, block_px=CHUNK_BLOCK_PX)
+    calls: list[dict[str, Any]] = []
+    load_fn = _chunk_aware_load(calls, _two_unit_dataset)
+    paths = _results_paths(tmp_path)
+    written = s2_trend.run(
+        paths, [WEST, EAST], [2021], search=_fake_search, load=load_fn, memory=memory
+    )
+    assert written == 2
+    table = pd.read_parquet(paths.vegetation_trend).set_index("project_id")
+    west, east = table.loc[WEST.project_id], table.loc[EAST.project_id]
+    assert west["status"] == s2_trend.STATUS_FAILED
+    assert west["failure"] == f"{_unit_ids(WEST)[0]}=MemoryBudgetExceeded"
+    assert east["status"] == s2_trend.STATUS_OK
+    assert len(calls) == 1 and "chunks" not in calls[0]  # only the east unit was loaded
+
+
+# Bounded pieces: the raw bands of a unit are read in chunk-sized blocks, never as a whole.
+
+LAZY_OBSERVATIONS = 8
+LAZY_EDGE = 256
+LAZY_PARCEL = box(X0 + 2_000, Y0 + 2_000, X0 + 3_000, Y0 + 3_000)  # 100 x 100 pixels
+
+
+def _splits(total: int, edge: int) -> tuple[int, ...]:
+    return tuple(min(edge, total - start) for start in range(0, total, edge))
+
+
+def _lazy_dataset(size: int, edge: int, block_log: list[tuple[str, int, int]]) -> xr.Dataset:
+    """Scaled NBART bands of ``size`` x ``size`` pixels built block by block, never whole.
+
+    Each block generator appends (band, spatial pixels, time slices) to ``block_log``.
+    """
+    grid = GeoBox.from_bbox(
+        (X0, Y0, X0 + size * 10, Y0 + size * 10), crs="EPSG:3577", resolution=10
+    )
+    times = pd.to_datetime([f"2021-08-{day:02d}" for day in range(1, LAZY_OBSERVATIONS + 1)])
+    chunks = ((1,) * LAZY_OBSERVATIONS, _splits(size, edge), _splits(size, edge))
+
+    def band(name: str, base: float, slope: float) -> xr.DataArray:
+        def block(block_info: dict[Any, Any] | None = None) -> np.ndarray:
+            assert block_info is not None
+            (t0, t1), (y0, y1), (x0, x1) = block_info[None]["array-location"]
+            block_log.append((name, (y1 - y0) * (x1 - x0), t1 - t0))
+            ramp = np.arange(x0, x1, dtype="float32") / size
+            return np.full((t1 - t0, y1 - y0, 1), base, "float32") + slope * ramp[None, None, :]
+
+        array = da.map_blocks(
+            block, chunks=chunks, dtype="float32", meta=np.empty((0, 0, 0), "float32")
+        )
+        coords = {"time": times, **xr_coords(grid)}
+        return xr.DataArray(array, dims=("time", "y", "x"), coords=coords)
+
+    ds = xr.Dataset({"nbart_red": band("red", 0.1, 0.0), "nbart_nir_1": band("nir", 0.3, 0.3)})
+    ds.attrs.update(
+        {"geoframe:scaled": "true", "geoframe:item_ids": "a,b", "geoframe:crs": "EPSG:3577"}
+    )
+    return ds
+
+
+def _lazy_unit(size: int) -> s2_trend.LoadUnit:
+    """A unit spanning the ``size`` pixel grid: a 100 x 100 px parcel plus a far-corner pixel.
+
+    The memory plan sizes the grid from the geometry, so the corner pixel makes the planned
+    grid cover the fake dataset while the parcel keeps the pixel count small.
+    """
+    end = size * 10
+    corner = box(X0 + end - 10, Y0 + end - 10, X0 + end, Y0 + end)
+    geometry = shapely.union(LAZY_PARCEL, corner)
+    return s2_trend.LoadUnit("TEST000046", ("P1",), geometry, (X0, Y0, X0 + end, Y0 + end))
+
+
+def _lazy_memory(size: int) -> tuple[budget.MemoryBudget, budget.UnitMemoryPlan]:
+    unit = _lazy_unit(size)
+    block = LAZY_EDGE
+    roomy = budget.MemoryBudget(limit_bytes=10**12, base_bytes=0, block_px=block)
+    probe = budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+        observations=LAZY_OBSERVATIONS,
+        threads=1,
+        memory=roomy,
+    )
+    # room for the results and a 20 MB chunk: the edge comes out at exactly one block
+    limit = budget.RESULT_BYTES_PER_PIXEL * probe.pixels + 20_000_000
+    memory = budget.MemoryBudget(limit_bytes=limit, base_bytes=0, block_px=block)
+    plan = budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+        observations=LAZY_OBSERVATIONS,
+        threads=1,
+        memory=memory,
+    )
+    assert plan.chunked and plan.chunk_edge_px == LAZY_EDGE and plan.workers == 1
+    return memory, plan
+
+
+def _search_eight_days(collections, bbox, datetime, **kwargs):  # type: ignore[no-untyped-def]
+    return pystac.ItemCollection([_item(day) for day in range(1, LAZY_OBSERVATIONS + 1)])
+
+
+def _run_lazy_unit(
+    size: int, *, chunked: bool
+) -> tuple[s2_trend._UnitResult | None, list[tuple[str, int, int]], int]:
+    """Run ``_load_unit`` on the lazy fake: the result, the block log and the tracemalloc peak."""
+    log: list[tuple[str, int, int]] = []
+
+    def fake_load(items, bands, **kwargs):  # type: ignore[no-untyped-def]
+        if "chunks" in kwargs:
+            return _lazy_dataset(size, kwargs["chunks"]["x"], log)
+        return _lazy_dataset(size, size, log).compute()  # the whole unit in memory at once
+
+    memory = _lazy_memory(size)[0] if chunked else budget.DEFAULT_MEMORY
+    tracemalloc.start()
+    try:
+        result = s2_trend._load_unit(
+            _lazy_unit(size), 2021, _search_eight_days, fake_load, memory=memory
+        )
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return result, log, peak
+
+
+@pytest.mark.parametrize("size", [512, 2048])
+def test_chunked_load_generates_only_chunk_sized_blocks(size: int) -> None:
+    result, log, _ = _run_lazy_unit(size, chunked=True)
+    assert result is not None and result.pixel_count == 100 * 100 + 1
+    spatial_chunks = len(_splits(size, LAZY_EDGE)) ** 2
+    assert max(pixels for _, pixels, _ in log) <= LAZY_EDGE**2  # per time slice
+    assert all(slices == 1 for _, _, slices in log)
+    assert len(log) == 2 * spatial_chunks * LAZY_OBSERVATIONS  # each block built exactly once
+    assert sum(1 for name, _, _ in log if name == "red") == spatial_chunks * LAZY_OBSERVATIONS
+
+
+def test_chunked_peak_memory_follows_the_chunk_not_the_unit() -> None:
+    plain, plain_log, plain_peak = _run_lazy_unit(2048, chunked=False)
+    small, _, small_peak = _run_lazy_unit(512, chunked=True)
+    big, _, big_peak = _run_lazy_unit(2048, chunked=True)
+    assert plain is not None and big is not None and small is not None
+    assert {pixels for _, pixels, _ in plain_log} == {2048**2}  # whole-grid blocks: all in memory
+    np.testing.assert_allclose(big.valid, plain.valid, atol=1e-6)
+    # Measured peaks (tracemalloc): in memory 1083 MB, chunked 512 grid 16 MB, chunked 2048
+    # grid 26 MB. Proves raw-band memory is bounded by the chunk size, not the unit size:
+    # chunking the same 2048 px unit keeps the peak far below holding both bands (ratio 0.02,
+    # bound 0.1).
+    assert big_peak < 0.1 * plain_peak, (big_peak, plain_peak)
+    # Proves growth with the grid is only the small result term (the parcel mask and output,
+    # a few MB next to the raw bands): 16x the pixels cost 1.6x the peak (bound 2.5x), where
+    # holding the raw bands would cost about 16x.
+    assert big_peak < 2.5 * small_peak, (big_peak, small_peak)
+
+
+def test_planned_pixels_equal_the_pixels_load_ard_would_build_for_a_wa_geometry() -> None:
+    """The plan sizes the grid odc-stac builds from the lon/lat bbox, not the 3577 bounds."""
+    from odc.geo import geom as odc_geom
+
+    project = _project()
+    unit = s2_trend.project_load_units(project)[0]
+    lonlat = s2_trend._lonlat_bbox(unit.geometry, unit.crs_epsg)
+    loaded = GeoBox.from_geopolygon(
+        odc_geom.box(*lonlat, "epsg:4326"), resolution=10, crs="EPSG:3577"
+    )
+    roomy = budget.MemoryBudget(limit_bytes=10**12, base_bytes=0, block_px=CHUNK_BLOCK_PX)
+    planned = budget.plan_unit(
+        s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+        observations=1,
+        threads=1,
+        memory=roomy,
+    )
+    assert planned.pixels == loaded.shape[0] * loaded.shape[1]
+    # and the reprojected bounds of the geometry alone hold fewer, which is the gap fixed
+    own = budget.plan_unit(unit.bbox, observations=1, threads=1, memory=roomy)
+    assert own.pixels < planned.pixels

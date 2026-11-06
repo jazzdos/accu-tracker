@@ -9,6 +9,7 @@ import pytest
 from accu_tracker import budget, cli, s2_trend
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
+from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import MonthlyError, MonthlySteps
 from tests.fixture_root import REGISTER_SNAPSHOTS
 
@@ -300,25 +301,24 @@ def _load_lacking_pool(items, bands, *, crs, resolution, bbox):  # type: ignore[
     raise NotImplementedError
 
 
-def test_s2_threads_option_is_on_run_only(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_s2_threads_option_is_on_estimate_and_run(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as exc:
-        main(["s2", "run", "--help"])
+        main(["s2", command, "--help"])
     assert exc.value.code == 0
     assert "--threads" in capsys.readouterr().out
-    with pytest.raises(SystemExit) as exc:
-        main(["s2", "estimate", "--help"])
-    assert exc.value.code == 0
-    assert "--threads" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     "args",
     [
-        ["s2", "estimate", "--threads", "2"],
+        ["s2", "estimate", "--threads", "0"],
         ["s2", "run", "--yes", "--threads", "0"],
         ["s2", "run", "--yes", "--threads", "x"],
     ],
-    ids=["estimate", "zero", "text"],
+    ids=["estimate-zero", "zero", "text"],
 )
 def test_s2_threads_rejects_bad_use(args: list[str]) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -364,3 +364,175 @@ def test_s2_run_help_states_what_threads_changes(capsys: pytest.CaptureFixture[s
     assert "readthreadsperload" in text
     assert "thecap,thebytesreportandtheresultsareunchanged" in text
     assert "haspoolparameter" in text or "nopoolparameter" in text
+
+
+# --- s2 memory budget --------------------------------------------------------------------
+
+
+def _estimate(warehouse: Paths, *extra: str) -> list[str]:
+    return ["--data-root", str(warehouse.root), "s2", "estimate", "--full", *extra]
+
+
+def _fixture_plans(
+    warehouse: Paths, *, threads: int = 1, memory: budget.MemoryBudget | None = None
+) -> list[tuple[LoadUnit, budget.UnitMemoryPlan]]:
+    memory = memory or budget.MemoryBudget.from_gb(budget.DEFAULT_MEMORY_GB)
+    return [
+        (
+            unit,
+            budget.plan_unit(
+                s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+                observations=25,
+                threads=threads,
+                memory=memory,
+            ),
+        )
+        for project in s2_trend.load_subset(warehouse)
+        for unit in s2_trend.project_load_units(project)
+    ]
+
+
+# The fixture load units are at most about 6 km wide (0.2 Mpx), so none is chunked under the
+# default 4 GiB budget; a 256 px block with 1.1 GiB makes exactly one of the 11 units chunk.
+CHUNKING = ("--block-size", "256", "--memory-gb", "1.1")
+
+
+def test_s2_estimate_prints_the_largest_unit_peak_under_the_default_budget(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(_estimate(warehouse)) == 0
+    out = capsys.readouterr().out
+    largest = max(_fixture_plans(warehouse), key=lambda item: item[1].pixels)[1]
+    assert not largest.chunked
+    assert "memory budget: 4.0 GiB" in out
+    line = next(ln for ln in out.splitlines() if ln.startswith("largest unit memory:"))
+    assert f"unchunked peak {budget.format_gib(largest.unchunked_peak_bytes)} (estimate)" in line
+    assert "fits the 4.0 GiB budget" in line
+    assert "25 observations (the configured --observations 25" in out
+    assert "s2 run uses the searched" in out
+    assert "chunked: 0" in out
+    assert "smallest chunk edge" not in out
+
+
+def test_s2_estimate_prints_the_chunk_edge_and_extra_read_factor(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(_estimate(warehouse, *CHUNKING)) == 0
+    out = capsys.readouterr().out
+    memory = budget.MemoryBudget.from_gb(1.1, 256)
+    plans = _fixture_plans(warehouse, memory=memory)
+    chunked = [p for _, p in plans if p.chunked]
+    assert len(chunked) == 1
+    assert "memory budget: 1.1 GiB" in out
+    assert f"chunked: {len(chunked)}" in out
+    edge_line = next(ln for ln in out.splitlines() if ln.startswith("smallest chunk edge:"))
+    assert f"{chunked[0].chunk_edge_px} px" in edge_line
+    factor = budget.extra_read_factor(chunked[0].chunk_edge_px or 0, 256)
+    assert f"extra-read factor: {factor:.2f}x" in edge_line
+    assert "estimates" in edge_line and "not measured" in edge_line
+
+
+def test_s2_estimate_with_a_huge_memory_budget_chunks_nothing(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(_estimate(warehouse, "--memory-gb", "4000")) == 0
+    out = capsys.readouterr().out
+    assert "chunked: 0" in out
+    assert "refused by s2 run: 0" in out
+    assert "smallest chunk edge" not in out
+    assert "memory budget: 4000.0 GiB" in out
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+@pytest.mark.parametrize("value", ["0", "-1", "-0.5", "x"])
+def test_s2_rejects_a_non_positive_memory_budget(
+    command: str, value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", command, "--memory-gb", value])
+    assert exc.value.code == 2
+    assert "--memory-gb" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_s2_help_lists_the_memory_budget(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", command, "--help"])
+    assert exc.value.code == 0
+    text = "".join(capsys.readouterr().out.split())
+    assert "--memory-gb" in text
+    assert "MemoryMax=4G" in text
+    assert "dask" in text
+
+
+def test_s2_estimate_threads_match_plan_unit(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory = budget.MemoryBudget.from_gb(1.1, 256)
+    plans = _fixture_plans(warehouse, threads=8, memory=memory)
+    chunked = next(p for _, p in plans if p.chunked)
+    one_worker = next(p for _, p in _fixture_plans(warehouse, memory=memory) if p.chunked)
+    assert chunked.workers != one_worker.workers  # --threads changes the plan
+    assert main(_estimate(warehouse, *CHUNKING, "--threads", "8")) == 0
+    out = capsys.readouterr().out
+    edge_line = next(ln for ln in out.splitlines() if ln.startswith("smallest chunk edge:"))
+    assert f"{chunked.chunk_edge_px} px" in edge_line
+    # The largest unit is the one the model chunks, so its line carries the plan's workers.
+    largest = max(plans, key=lambda item: item[1].pixels)[1]
+    assert largest.chunked
+    line = next(ln for ln in out.splitlines() if ln.startswith("largest unit memory:"))
+    assert line == f"largest unit memory: {largest.describe()}"
+    assert f"with {largest.workers} workers" in line
+    assert main(_estimate(warehouse, *CHUNKING)) == 0
+    assert capsys.readouterr().out != out
+
+
+def test_s2_estimate_with_an_empty_selection_prints_no_load_units(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "estimate", "--sample", "0"]
+    assert main(args) == 0
+    assert "load units: 0" in capsys.readouterr().out
+
+
+def test_s2_run_refuses_a_unit_that_cannot_fit_one_chunk(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(*args: object, **kwargs: object) -> int:
+        raise AssertionError("nothing may start when a unit cannot fit the memory budget")
+
+    monkeypatch.setattr(s2_trend, "run", fail)
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", fail)
+    monkeypatch.setattr(s2_trend.dea, "search", fail)
+    args = ["--data-root", str(warehouse.root), "s2", "run", "--yes", "--only", "EOP100754"]
+    assert main([*args, "--cap-gb", "1000", "--memory-gb", "0.01"]) == 2
+    err = capsys.readouterr().err
+    assert "EOP100754" in err
+    assert "observations" in err
+    assert "cannot fit one 512 px chunk at one worker" in err
+    assert "--memory-gb" in err and "--block-size" in err
+
+
+def test_s2_run_refusal_comes_after_the_yes_and_cap_checks(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "run", "--only", "EOP100754"]
+    assert main([*args, "--memory-gb", "0.01"]) == 2
+    assert "metered" in capsys.readouterr().err
+    assert main([*args, "--yes", "--cap-gb", "1", "--memory-gb", "0.01"]) == 2
+    assert "exceeds the cap" in capsys.readouterr().err
+
+
+def test_s2_run_passes_the_memory_budget_to_the_runner(
+    warehouse: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _recording_run(monkeypatch)
+    assert main(_threads_args(warehouse, "--yes")) == 0
+    assert seen["memory"] == budget.MemoryBudget.from_gb(4.0, block_px=512)
+    seen.clear()
+    assert main(_threads_args(warehouse, "--yes", "--memory-gb", "2", "--block-size", "256")) == 0
+    assert seen["memory"] == budget.MemoryBudget.from_gb(2.0, 256)
+    seen.clear()
+    assert main(_threads_args(warehouse, "--yes", "--retry-failed")) == 0
+    assert seen["memory"] == budget.MemoryBudget.from_gb(4.0, block_px=512)
+    assert seen["retry_failed"] is True

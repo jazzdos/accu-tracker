@@ -12,6 +12,14 @@ annual median is masked to its parcels, and the valid pixel values of all units 
 before one median and mean, so a project-year is still one row. ``project_year`` loads the
 whole project bounding box once and stays as the stage-1 reference.
 
+Memory: a load unit whose estimated unchunked peak (``budget.plan_unit``) fits the
+``budget.MemoryBudget`` loads exactly as before, with ``--threads`` as the odc-stac read
+pool. A unit over the budget is loaded with dask ``chunks`` instead (no ``pool``, which
+``load_ard`` refuses together with ``chunks``): the annual median is built lazily and the
+parcel pixels are read out one row strip of chunks at a time, under a dask scheduler of
+``threads`` workers. A unit that cannot fit even one block-sized chunk at one worker raises
+``MemoryBudgetExceeded`` before anything is loaded.
+
 A unit-year that cannot be searched, loaded or summarised does not stop the run. The
 project-year keeps its row with ``status`` ``failed``, null statistics and ``failure`` naming
 the first failing unit and its error class (``unit_id=error_class``, entries joined by
@@ -38,12 +46,15 @@ import os
 import random
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import dask
 import duckdb
 import geopandas as gpd
 import numpy as np
@@ -53,6 +64,8 @@ import rasterio
 import shapely
 import xarray as xr
 from geoframe import dea, expect_epsg
+from odc.geo import geom as odc_geom
+from odc.geo.geobox import GeoBox
 from rasterio.features import geometry_mask
 from shapely.geometry.base import BaseGeometry
 
@@ -85,6 +98,10 @@ LEGACY_FAILURE = f"legacy={ERROR_NO_VALID_PIXELS}"
 
 SearchFn = Callable[..., pystac.ItemCollection]
 LoadFn = Callable[..., xr.Dataset]
+
+
+class MemoryBudgetExceeded(RuntimeError):
+    """A load unit cannot fit the memory budget even as one block-sized chunk at one worker."""
 
 
 class PoolUnsupported(ValueError):
@@ -281,6 +298,8 @@ def ndvi(ds: xr.Dataset) -> xr.DataArray:
 
 def annual_median(index: xr.DataArray, *, min_clear_obs: int = MIN_CLEAR_OBS) -> xr.DataArray:
     """Per-pixel median over time; pixels with fewer than ``min_clear_obs`` clear values are NaN."""
+    if index.chunks is not None:
+        index = index.chunk({"time": -1})  # median needs the whole time axis in one chunk
     clear = index.notnull().sum("time")
     median = index.median("time", skipna=True).where(clear >= min_clear_obs)
     median.attrs = dict(index.attrs)
@@ -291,7 +310,12 @@ def annual_median(index: xr.DataArray, *, min_clear_obs: int = MIN_CLEAR_OBS) ->
 def _inside_values(
     da: xr.DataArray, geometry: BaseGeometry, geometry_crs: int | str
 ) -> tuple[int, np.ndarray]:
-    """Pixels of ``da`` inside ``geometry`` (centre rule) and the finite values among them."""
+    """Pixels of ``da`` inside ``geometry`` (centre rule) and the finite values among them.
+
+    A numpy-backed ``da`` gives float64 values. A dask-backed one is computed one row strip
+    of chunks at a time and gives float32 values (the NDVI is float32, so a later cast to
+    float64 is exact); no more than one strip of ``da`` is in memory at once.
+    """
     gbox = da.odc.geobox
     if gbox is None:
         raise ValueError("array has no geobox; load it with geoframe.dea.load_ard")
@@ -300,15 +324,29 @@ def _inside_values(
     inside = geometry_mask(
         [projected.iloc[0]], out_shape=gbox.shape.yx, transform=gbox.affine, invert=True
     )
-    values = np.asarray(da.values, dtype="float64")
-    if values.shape != inside.shape:
-        raise ValueError(f"expected a 2-D array of shape {inside.shape}, got {values.shape}")
-    selected = values[inside]
-    return int(inside.sum()), selected[np.isfinite(selected)]
+    if da.chunks is None:
+        values = np.asarray(da.values, dtype="float64")
+        if values.shape != inside.shape:
+            raise ValueError(f"expected a 2-D array of shape {inside.shape}, got {values.shape}")
+        selected = values[inside]
+        return int(inside.sum()), selected[np.isfinite(selected)]
+    if da.shape != inside.shape:
+        raise ValueError(f"expected a 2-D array of shape {inside.shape}, got {da.shape}")
+    strips: list[np.ndarray] = []
+    start = 0
+    for rows in da.chunks[da.dims.index("y")]:
+        stop = start + rows
+        strip = np.asarray(da.isel(y=slice(start, stop)).values)
+        chosen = strip[inside[start:stop]]
+        strips.append(chosen[np.isfinite(chosen)].astype("float32", copy=False))
+        start = stop
+    valid = np.concatenate(strips) if strips else np.empty(0, dtype="float32")
+    return int(inside.sum()), valid
 
 
 def summarise(valid: np.ndarray, pixel_count: int) -> ZonalStats:
     """Median, mean and valid fraction of the finite values ``valid`` out of ``pixel_count``."""
+    valid = np.asarray(valid, dtype="float64")
     if pixel_count == 0:
         return ZonalStats(None, None, 0.0, 0, 0)
     if valid.size == 0:
@@ -411,6 +449,21 @@ def _lonlat_bbox(geometry: BaseGeometry, crs: int | str) -> tuple[float, float, 
     return (minx, miny, maxx, maxy)
 
 
+def grid_bounds(geometry: BaseGeometry, crs: int | str) -> tuple[float, float, float, float]:
+    """EPSG:3577 bounds (minx, miny, maxx, maxy, metres) of the grid ``load_ard`` builds.
+
+    ``load_ard`` takes the geometry's lon/lat bbox and odc-stac reprojects that box to the
+    grid CRS, so in WA the grid is larger than the bounds of the geometry reprojected
+    directly (1.07 to 1.42 times the pixels on the fixture projects). Memory plans and
+    estimates size the grid that is loaded, so they use this and not ``LoadUnit.bbox``.
+    """
+    lonlat = _lonlat_bbox(geometry, crs)
+    box = odc_geom.box(*lonlat, "epsg:4326")
+    gbox = GeoBox.from_geopolygon(box, resolution=RESOLUTION_M, crs=f"EPSG:{GRID_EPSG}")
+    minx, miny, maxx, maxy = gbox.boundingbox
+    return (float(minx), float(miny), float(maxx), float(maxy))
+
+
 def _trend_row(
     project_id: str,
     year: int,
@@ -444,6 +497,77 @@ def _trend_row(
     )
 
 
+@contextmanager
+def _dask_scope(workers: int) -> Iterator[None]:
+    """Run dask computations on ``workers`` threads: synchronous at 1, else a bounded pool.
+
+    The pool is shut down and the dask configuration restored on exit.
+    """
+    if workers == 1:
+        with dask.config.set(scheduler="synchronous"):
+            yield
+        return
+    with (
+        ThreadPoolExecutor(workers) as executor,
+        dask.config.set(scheduler="threads", pool=executor),
+    ):
+        yield
+
+
+def _plan_load(
+    items: pystac.ItemCollection,
+    bbox: tuple[float, float, float, float],
+    threads: int,
+    memory: budget.MemoryBudget,
+) -> budget.UnitMemoryPlan:
+    """The memory plan for loading ``items`` on ``bbox`` (EPSG:3577 metres, ``grid_bounds``).
+
+    The observation count is the number of distinct days among the searched items, at
+    least one. Raises ``MemoryBudgetExceeded`` (message: the plan) for a refused unit, so
+    callers raise before any load.
+    """
+    observations = max(1, budget.count_observations(item.datetime for item in items))
+    plan = budget.plan_unit(bbox, observations=observations, threads=threads, memory=memory)
+    if plan.refused:
+        raise MemoryBudgetExceeded(plan.describe())
+    return plan
+
+
+def _load_masked(
+    items: pystac.ItemCollection,
+    plan: budget.UnitMemoryPlan,
+    load: LoadFn,
+    *,
+    bbox: tuple[float, float, float, float],
+    geometry: BaseGeometry,
+    geometry_crs: int | str,
+    pool: int,
+) -> tuple[xr.Dataset, int, np.ndarray]:
+    """Load, take the annual median and read the pixel values inside ``geometry``.
+
+    A chunked plan passes ``chunks`` (and no ``pool``) and computes under
+    ``_dask_scope(plan.workers)``. Otherwise the load is the plain one: ``pool`` only when
+    it is above 1.
+    """
+    options: dict[str, Any] = {}
+    if plan.chunked:
+        options["chunks"] = {"x": plan.chunk_edge_px, "y": plan.chunk_edge_px}
+    elif pool > 1:
+        options["pool"] = pool
+    scope = _dask_scope(plan.workers or 1) if plan.chunked else nullcontext()
+    with scope:
+        ds = load(
+            items,
+            list(BANDS),
+            crs=f"EPSG:{GRID_EPSG}",
+            resolution=RESOLUTION_M,
+            bbox=bbox,
+            **options,
+        )
+        count, valid = _inside_values(annual_median(ndvi(ds)), geometry, geometry_crs)
+    return ds, count, valid
+
+
 def project_year(
     project: Project,
     year: int,
@@ -451,10 +575,17 @@ def project_year(
     search: SearchFn = dea.search,
     load: LoadFn = dea.load_ard,
     run_at: datetime | None = None,
+    threads: int = 1,
+    memory: budget.MemoryBudget = budget.DEFAULT_MEMORY,
 ) -> TrendRow:
     """Search, load, mask, NDVI, annual median and zonal statistics for one project-year.
 
     The stage-1 reference: one load of the whole project bounding box (``load_units`` 1).
+    The memory rule is the one ``pooled_project_year`` applies to a unit, with the project's
+    EPSG:3577 bounding box as the unit: it loads unchunked (and without ``pool``, as before)
+    when the estimated peak fits ``memory``, with ``chunks`` and ``threads`` dask workers
+    when it does not, and raises ``MemoryBudgetExceeded`` before loading when not even one
+    block-sized chunk fits.
     """
     stamp = run_at or datetime.now(UTC)
     bbox = _lonlat_bbox(project.geometry, project.geometry_crs)
@@ -471,12 +602,20 @@ def project_year(
             run_at=stamp,
             extent=project.extent,
         )
-    ds = load(items, list(BANDS), crs=f"EPSG:{GRID_EPSG}", resolution=RESOLUTION_M, bbox=bbox)
-    stats = zonal_stats(annual_median(ndvi(ds)), project.geometry, project.geometry_crs)
+    plan = _plan_load(items, grid_bounds(project.geometry, project.geometry_crs), threads, memory)
+    ds, pixel_count, valid = _load_masked(
+        items,
+        plan,
+        load,
+        bbox=bbox,
+        geometry=project.geometry,
+        geometry_crs=project.geometry_crs,
+        pool=1,
+    )
     return _trend_row(
         project.project_id,
         year,
-        stats,
+        summarise(valid, pixel_count),
         load_units=1,
         observation_count=int(ds.sizes["time"]),
         item_ids=str(ds.attrs.get("geoframe:item_ids", "")),
@@ -505,28 +644,35 @@ class _UnitResult:
 
 
 def _load_unit(
-    unit: LoadUnit, year: int, search: SearchFn, load: LoadFn, threads: int = 1
+    unit: LoadUnit,
+    year: int,
+    search: SearchFn,
+    load: LoadFn,
+    threads: int = 1,
+    memory: budget.MemoryBudget = budget.DEFAULT_MEMORY,
 ) -> _UnitResult | None:
     """Search, load and mask one load unit; ``None`` when the search finds no items.
 
-    ``threads`` above 1 is passed to ``load`` as ``pool``; at 1 ``load`` gets no ``pool``.
+    A unit whose estimated unchunked peak fits ``memory`` loads as before: ``threads``
+    above 1 is passed to ``load`` as ``pool``, at 1 ``load`` gets no ``pool`` and no
+    ``chunks``. A larger unit loads with ``chunks`` and no ``pool``, and ``threads`` is the
+    dask worker count. ``MemoryBudgetExceeded`` is raised, before ``load`` is called, for a
+    unit that cannot fit one block-sized chunk at one worker.
     """
     bbox = _lonlat_bbox(unit.geometry, unit.crs_epsg)
     items = search(dea.SENTINEL2_COLLECTIONS, bbox, window(year), max_cloud_cover=MAX_CLOUD_COVER)
     if len(items) == 0:
         return None
-    options: dict[str, Any] = {}
-    if threads > 1:
-        options["pool"] = threads
-    ds = load(
+    plan = _plan_load(items, grid_bounds(unit.geometry, unit.crs_epsg), threads, memory)
+    ds, count, valid = _load_masked(
         items,
-        list(BANDS),
-        crs=f"EPSG:{GRID_EPSG}",
-        resolution=RESOLUTION_M,
+        plan,
+        load,
         bbox=bbox,
-        **options,
+        geometry=unit.geometry,
+        geometry_crs=unit.crs_epsg,
+        pool=threads,
     )
-    count, valid = _inside_values(annual_median(ndvi(ds)), unit.geometry, unit.crs_epsg)
     ids = str(ds.attrs.get("geoframe:item_ids", ""))
     return _UnitResult(
         pixel_count=count,
@@ -574,6 +720,7 @@ def pooled_project_year(
     load: LoadFn = dea.load_ard,
     run_at: datetime | None = None,
     threads: int = 1,
+    memory: budget.MemoryBudget = budget.DEFAULT_MEMORY,
 ) -> TrendRow:
     """The stage-1 chain once per load unit, with valid pixels pooled over the project.
 
@@ -592,8 +739,17 @@ def pooled_project_year(
     fails with class ``no_valid_pixels`` for every unit, because an ok row must have a
     non-null ``ndvi_median``; ``run(retry_failed=True)`` reruns these too. Invalid arguments
     (no units, a unit of another project, a CRS other than EPSG:3577) still raise
-    ``ValueError``, as does ``threads`` below 1; ``threads`` above 1 is passed to ``load``
-    as ``pool`` (read threads per load), and at 1 ``load`` is called without ``pool``.
+    ``ValueError``, as does ``threads`` below 1.
+
+    Memory: each unit is planned with ``budget.plan_unit`` from its EPSG:3577 bounding box,
+    the number of distinct days among its searched items and ``memory``. A unit whose
+    unchunked peak fits is loaded as before: ``threads`` above 1 is passed to ``load`` as
+    ``pool`` (read threads per load) and at 1 ``load`` is called without ``pool``. A unit
+    over the budget is loaded with ``chunks`` (a square edge from the plan), never with
+    ``pool``, and ``threads`` is then the dask worker count (the plan may use fewer to stay
+    inside the budget). A unit that cannot fit one ``memory.block_px`` chunk at one worker
+    fails with class ``MemoryBudgetExceeded`` before ``load`` is called, like any other
+    failing unit, so its project-year is a failed row.
     """
     if threads < 1:
         raise ValueError(f"threads must be at least 1, got {threads}")
@@ -612,7 +768,7 @@ def pooled_project_year(
     crs = f"EPSG:{GRID_EPSG}"
     for unit in chosen:
         try:
-            result = _load_unit(unit, year, search, load, threads)
+            result = _load_unit(unit, year, search, load, threads, memory)
         except Exception as exc:
             return _failed_row(
                 project, year, chosen, f"{_unit_id(unit)}={type(exc).__name__}", stamp
@@ -857,6 +1013,7 @@ def run(
     retry_failed: bool = False,
     metering: Metering | None = None,
     threads: int = 1,
+    memory: budget.MemoryBudget = budget.DEFAULT_MEMORY,
 ) -> int:
     """Write one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
 
@@ -907,7 +1064,11 @@ def run(
 
     ``load`` defaults to ``geoframe.dea.load_ard``, looked up at call time. ``threads`` sets
     the read threads per load and is passed to ``load`` as ``pool``; it leaves the cap, the
-    bytes report and the results unchanged. The default 1 calls ``load`` without ``pool``.
+    bytes report and the results unchanged. ``memory`` is the memory budget
+    (``budget.MemoryBudget``): load units over it are loaded with dask ``chunks`` and no
+    ``pool``, where ``threads`` is the dask worker count, and a unit that cannot fit one
+    block-sized chunk becomes a failed project-year with class ``MemoryBudgetExceeded``
+    (see ``pooled_project_year``). The default 1 calls ``load`` without ``pool``.
     With ``threads`` above 1, ``run`` raises ``PoolUnsupported`` before any search when
     ``load`` has no ``pool`` parameter (``ValueError`` for ``threads`` below 1).
     """
@@ -951,6 +1112,7 @@ def run(
                     search=pooled_search,
                     load=load_fn,
                     threads=threads,
+                    memory=memory,
                 )
             )
         if rows:

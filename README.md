@@ -83,7 +83,8 @@ accu-tracker s2 estimate                    # prints the Sentinel-2 download bud
 accu-tracker s2 run --yes                   # stratified sample of 20 WA projects, 2017 to 2026; also prints estimated and measured bytes per project with their ratio, a total, the first item's COG block size beside --block-size, and writes reports/s2_bytes_<UTC>.csv
 accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded as failed
 accu-tracker s2 run --yes --cap-gb 500      # refuses to start (exit 2) if the estimate is over the cap, stops (exit 3) once measured GDAL raster bytes reach it; per invocation, may overshoot by one project-year; see system/README.md
-accu-tracker s2 run --yes --threads 4      # sets the read threads per load (passed to geoframe load_ard as pool); the cap, the bytes report and the results are unchanged; exits 2 before any search if load_ard has no pool parameter (needs geospatial-framework feature/load-ard-pool)
+accu-tracker s2 run --yes --threads 4      # read threads per load, passed to geoframe load_ard as pool for units loaded unchunked; for units loaded in chunks it is the dask worker count (load_ard refuses pool with chunks); the cap, the bytes report and the results are unchanged; exits 2 before any search if load_ard has no pool parameter (needs geospatial-framework feature/load-ard-pool)
+accu-tracker s2 run --yes --memory-gb 4     # memory budget per load, default 4.0: a unit whose estimated peak exceeds it loads in dask chunks (never under the 512 px COG block, at most --threads workers), a unit under it loads unchunked, and a unit that cannot fit one 512 px chunk is refused (exit 2 before any search); `s2 estimate --memory-gb` prints the largest unit's expected peak, chunk edge, workers and extra-read factor; all of these are estimates, not measurements
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads

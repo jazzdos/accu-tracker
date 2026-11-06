@@ -3,10 +3,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from geoframe import dea
 from shapely.geometry import MultiPolygon, box
 from shapely.geometry.base import BaseGeometry
 
 from accu_tracker import budget, s2_trend
+from accu_tracker.budget import MemoryBudget, plan_unit
 from accu_tracker.load_units import LoadUnit
 
 
@@ -228,3 +230,207 @@ def test_write_measured_csv_writes_one_row_per_project(tmp_path: Path) -> None:
     budget.write_measured_csv(rows[:1], path)
     with path.open(newline="") as handle:
         assert len(list(csv.DictReader(handle))) == 1
+
+
+# --- memory model for chunking ---
+
+
+def _sq_m(side_m: float) -> tuple[float, float, float, float]:
+    return (0.0, 0.0, side_m, side_m)
+
+
+def _sq_px(pixels: float) -> tuple[float, float, float, float]:
+    return _sq_m(round(pixels**0.5) * 10.0)
+
+
+def _grid(bbox: tuple[float, float, float, float], observations: int, block_px: int = 512):
+    est = dea.estimate_bytes(
+        {"unit": bbox},
+        windows=1,
+        observations_per_window=observations,
+        bytes_per_pixel_observation=budget.BYTES_PER_PIXEL_OBS,
+        memory_bytes_per_pixel_observation=23,
+        block_px=block_px,
+        resolution_m=10.0,
+    )
+    return est.features[0]
+
+
+def test_constants() -> None:
+    assert budget.MEMORY_BYTES_PER_PIXEL_OBS == 23
+    assert budget.BASE_MEMORY_BYTES == 1024**3
+    assert budget.RESULT_BYTES_PER_PIXEL == 5
+    assert budget.DEFAULT_MEMORY_GB == 4.0
+    assert budget.DEFAULT_MEMORY == MemoryBudget()
+    assert MemoryBudget().limit_bytes == 4 * 1024**3
+    assert MemoryBudget.from_gb(2.0, block_px=256) == MemoryBudget(
+        limit_bytes=2 * 1024**3, block_px=256
+    )
+
+
+def test_small_unit_fits_unchunked() -> None:
+    bbox = _sq_m(10_000.0)
+    plan = plan_unit(bbox, observations=25, threads=8)
+    feature = _grid(bbox, 25)
+    assert plan.pixels == feature.grid_pixels == 1_000_000
+    assert plan.chunked is False and plan.refused is False and plan.fits
+    assert plan.chunk_edge_px is None and plan.workers is None and plan.extra_read_factor is None
+    assert plan.peak_bytes == plan.unchunked_peak_bytes
+    assert plan.peak_bytes == budget.BASE_MEMORY_BYTES + 1_000_000 * 25 * 23
+    assert plan.peak_bytes == budget.BASE_MEMORY_BYTES + feature.grid_bytes
+    assert plan.observations == 25 and plan.limit_bytes == budget.DEFAULT_MEMORY.limit_bytes
+
+
+def test_limit_equal_to_peak_fits_one_byte_less_chunks() -> None:
+    bbox = _sq_m(1_600.0)  # 160 x 160 px
+    peak = 160 * 160 * 2 * 23
+    fits = plan_unit(
+        bbox, observations=2, threads=1, memory=MemoryBudget(peak, base_bytes=0, block_px=16)
+    )
+    assert fits.chunked is False and fits.peak_bytes == peak
+    over = plan_unit(
+        bbox, observations=2, threads=1, memory=MemoryBudget(peak - 1, base_bytes=0, block_px=16)
+    )
+    assert over.chunked is True or over.refused is True
+    assert over.unchunked_peak_bytes == peak
+    assert not over.fits
+
+
+def test_over_budget_edge_is_largest_block_multiple_that_fits() -> None:
+    bbox = _sq_px(139_500_000)
+    plan = plan_unit(bbox, observations=25, threads=1)
+    assert plan.chunked and not plan.refused and plan.fits is False
+    assert plan.chunk_edge_px is not None and plan.workers == 1
+    block = plan.block_px
+    assert plan.chunk_edge_px % block == 0
+    assert plan.chunk_edge_px >= block
+    assert plan.peak_bytes <= plan.limit_bytes
+    cost = 25 * budget.MEMORY_BYTES_PER_PIXEL_OBS
+    bigger = (
+        budget.BASE_MEMORY_BYTES
+        + budget.RESULT_BYTES_PER_PIXEL * plan.pixels
+        + (plan.chunk_edge_px + block) ** 2 * cost
+    )
+    assert bigger > plan.limit_bytes
+    assert plan.unchunked_peak_bytes > plan.limit_bytes
+
+
+def test_more_threads_do_not_grow_the_edge() -> None:
+    bbox = _sq_px(20_000_000)
+    one = plan_unit(bbox, observations=20, threads=1)
+    eight = plan_unit(bbox, observations=20, threads=8)
+    assert one.chunk_edge_px is not None and eight.chunk_edge_px is not None
+    assert eight.chunk_edge_px <= one.chunk_edge_px
+    assert eight.chunk_edge_px >= eight.block_px
+    assert eight.workers == 8
+    assert eight.peak_bytes <= eight.limit_bytes
+
+
+def test_workers_drop_before_edge_goes_below_block() -> None:
+    # 160 x 160 px unit, 2 observations, block 16: one chunk is 16*16*2*23 = 11,776 B.
+    bbox = _sq_m(1_600.0)
+    results = 160 * 160 * budget.RESULT_BYTES_PER_PIXEL
+    chunk = 16 * 16 * 2 * 23
+    memory = MemoryBudget(limit_bytes=results + 3 * chunk + 10, base_bytes=0, block_px=16)
+    plan = plan_unit(bbox, observations=2, threads=8, memory=memory)
+    assert plan.chunked and not plan.refused
+    assert plan.workers == 3
+    assert plan.chunk_edge_px == 16
+    assert plan.peak_bytes == results + 3 * chunk
+    assert plan.peak_bytes <= memory.limit_bytes
+
+
+def test_refused_when_one_block_cannot_fit() -> None:
+    plan = plan_unit(_sq_m(10_000.0), observations=100_000, threads=8)
+    assert plan.refused and not plan.chunked and not plan.fits
+    assert plan.chunk_edge_px is None and plan.workers is None
+    assert plan.extra_read_factor is None
+    assert "cannot fit" in plan.describe()
+
+    low = plan_unit(
+        _sq_m(10_000.0),
+        observations=25,
+        threads=1,
+        memory=MemoryBudget(limit_bytes=budget.BASE_MEMORY_BYTES // 2),
+    )
+    assert low.refused and low.chunk_edge_px is None
+    assert low.peak_bytes == (
+        budget.BASE_MEMORY_BYTES
+        + budget.RESULT_BYTES_PER_PIXEL * low.pixels
+        + low.block_px**2 * 25 * 23
+    )
+
+
+def test_extra_read_factor() -> None:
+    assert budget.extra_read_factor(1024, 512) == 2.25
+    assert budget.extra_read_factor(512, 512) == 4.0
+    assert budget.extra_read_factor(128, 512) == 25.0
+    plan = plan_unit(_sq_px(139_500_000), observations=25, threads=1)
+    assert plan.chunk_edge_px is not None
+    assert plan.extra_read_factor == budget.extra_read_factor(plan.chunk_edge_px, plan.block_px)
+
+
+def test_story_figures_at_default_budget() -> None:
+    huge = plan_unit(_sq_px(139_500_000), observations=25, threads=8)
+    assert huge.chunked
+    mid = plan_unit(_sq_m(20_860.0), observations=37, threads=8)
+    assert 4_300_000 < mid.pixels < 4_400_000
+    assert mid.chunked and mid.chunk_edge_px == 512 and mid.workers == 8
+    assert plan_unit(_sq_px(1_000_000), observations=21, threads=8).fits
+    assert plan_unit(_sq_px(1_600_000), observations=25, threads=8).fits
+
+
+def test_describe_labels_estimates() -> None:
+    chunked = plan_unit(_sq_m(20_860.0), observations=37, threads=8).describe()
+    assert "chunked at 512 px with 8 workers" in chunked
+    assert chunked.count("(estimate)") >= 2
+    assert "4.0 GiB budget" in chunked
+    assert "arithmetic, not measured" in chunked
+    fits = plan_unit(_sq_m(10_000.0), observations=25, threads=8).describe()
+    assert "estimate" in fits and "fits" in fits
+
+
+def test_format_gib() -> None:
+    assert budget.format_gib(4 * 1024**3) == "4.0 GiB"
+    assert budget.format_gib(1024**3 // 2) == "0.5 GiB"
+
+
+def test_memory_summary_lines() -> None:
+    plans = [
+        ("small", plan_unit(_sq_m(10_000.0), observations=25, threads=8)),
+        ("big", plan_unit(_sq_px(139_500_000), observations=25, threads=8)),
+        ("mid", plan_unit(_sq_m(20_860.0), observations=37, threads=8)),
+        ("refused", plan_unit(_sq_m(10_000.0), observations=100_000, threads=8)),
+    ]
+    lines = budget.memory_summary_lines(
+        plans, budget.DEFAULT_MEMORY, observations_note="the configured --observations 25"
+    )
+    text = "\n".join(lines)
+    assert "big" in text
+    assert "estimate" in text
+    assert "the configured --observations 25" in text
+    assert "load units: 4, fit unchunked: 1, chunked: 2, refused by s2 run: 1" in text
+    assert "smallest chunk edge" in text and "largest extra-read factor" in text
+    assert "4.0 GiB" in text
+
+
+def test_memory_summary_lines_without_chunked_units() -> None:
+    plans = [("a", plan_unit(_sq_m(10_000.0), observations=25, threads=8))]
+    text = "\n".join(
+        budget.memory_summary_lines(plans, budget.DEFAULT_MEMORY, observations_note="note")
+    )
+    assert "load units: 1, fit unchunked: 1, chunked: 0, refused by s2 run: 0" in text
+    assert "smallest chunk edge" not in text
+
+
+def test_validation_errors() -> None:
+    with pytest.raises(ValueError):
+        plan_unit(_sq_m(10_000.0), observations=25, threads=0)
+    with pytest.raises(ValueError):
+        plan_unit(_sq_m(10_000.0), observations=0, threads=1)
+    with pytest.raises(ValueError):
+        MemoryBudget(limit_bytes=0)
+    with pytest.raises(ValueError):
+        MemoryBudget(base_bytes=-1)
+    with pytest.raises(ValueError):
+        MemoryBudget(block_px=0)

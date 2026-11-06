@@ -4,7 +4,8 @@ Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
 applies to ``ingest`` without ``--from-file`` (``ingest cea`` always downloads), to
 ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate`` prints the
 download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
-start (no ``--yes``, estimate over the cap, or ``--threads`` above 1 with a ``load_ard`` that
+start (no ``--yes``, estimate over the cap, a load unit that cannot fit even one block-sized
+chunk at one worker inside ``--memory-gb``, or ``--threads`` above 1 with a ``load_ard`` that
 has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 """
 
@@ -26,6 +27,7 @@ from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
 from accu_tracker.load import load_all
+from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
@@ -40,6 +42,16 @@ def _positive_int(text: str) -> int:
         raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def _positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not value > 0 or value == float("inf"):
+        raise argparse.ArgumentTypeError(f"must be a positive number, got {text}")
     return value
 
 
@@ -172,6 +184,28 @@ def build_parser() -> argparse.ArgumentParser:
             help="COG block edge in pixels used to round each load unit out "
             f"(default {budget.DEFAULT_BLOCK_PX}, pending the pilot against DEA's real value)",
         )
+        sub.add_argument(
+            "--memory-gb",
+            type=_positive_float,
+            default=budget.DEFAULT_MEMORY_GB,
+            metavar="GB",
+            help="memory budget for one load in binary GB (default %(default)s, matching "
+            "luminosity's MemoryMax=4G). Units whose estimated peak exceeds it are loaded in "
+            "dask chunks, the others unchunked; s2 run refuses to start (exit 2) when a unit "
+            "cannot fit one --block-size chunk at one worker",
+        )
+        sub.add_argument(
+            "--threads",
+            type=_positive_int,
+            default=1,
+            metavar="N",
+            help="read threads per load (default %(default)s); passed to geoframe load_ard "
+            "as pool for units that fit the memory budget, and used as the dask worker count "
+            "for chunked units. On s2 estimate it makes the printed chunk edge and workers "
+            "match the run. It sets the read threads per load only: the cap, the bytes report "
+            "and the results are unchanged. A value above 1 makes s2 run refuse to start "
+            "(exit 2) when load_ard has no pool parameter",
+        )
         if command == "run":
             sub.add_argument("--yes", action="store_true", help="allow the download")
             sub.add_argument(
@@ -179,16 +213,6 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="rerun only the project-years recorded as failed, replacing their rows, "
                 "and skip everything else; still needs --yes",
-            )
-            sub.add_argument(
-                "--threads",
-                type=_positive_int,
-                default=1,
-                metavar="N",
-                help="read threads per load (default %(default)s); passed to geoframe load_ard "
-                "as pool. It sets the read threads per load only: the cap, the bytes report "
-                "and the results are unchanged. A value above 1 makes s2 run refuse to start "
-                "(exit 2) when load_ard has no pool parameter",
             )
     return parser
 
@@ -371,6 +395,33 @@ def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Pr
     return s2_trend.stratified_sample(projects, args.sample)
 
 
+def _unit_name(unit: LoadUnit) -> str:
+    return f"{unit.project_id} ({', '.join(unit.parcel_ids)})"
+
+
+def _refusal_message(
+    refused: Sequence[tuple[LoadUnit, budget.UnitMemoryPlan]], args: argparse.Namespace
+) -> str:
+    shown = refused[:5]
+    lines = [
+        f"{len(refused)} load unit(s) cannot fit the {args.memory_gb} GB memory budget "
+        f"(observations used: {args.observations}, from --observations; s2 run uses each "
+        "unit's searched count):"
+    ]
+    for unit, plan in shown:
+        lines.append(
+            f"  {unit.project_id}, parcels {', '.join(unit.parcel_ids)}, "
+            f"{plan.observations} observations: {plan.describe()}"
+        )
+    if len(refused) > len(shown):
+        lines.append(f"  and {len(refused) - len(shown)} more")
+    lines.append(
+        "raise --memory-gb, reduce --block-size, or shrink the selection "
+        "(--threads cannot help: one worker is already the floor)"
+    )
+    return "\n".join(lines)
+
+
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     projects = _select_projects(args, paths)
     units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
@@ -388,6 +439,25 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     print(estimate.summary())
     n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
     print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
+    memory = budget.MemoryBudget.from_gb(args.memory_gb, block_px=args.block_size)
+    plans = [
+        (
+            unit,
+            budget.plan_unit(
+                s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+                observations=args.observations,
+                threads=args.threads,
+                memory=memory,
+            ),
+        )
+        for unit in units
+    ]
+    for line in budget.memory_summary_lines(
+        [(_unit_name(unit), plan) for unit, plan in plans],
+        memory,
+        observations_note=f"the configured --observations {args.observations}",
+    ):
+        print(line)
     if args.command == "estimate":
         return 0
     if not args.yes:
@@ -399,6 +469,10 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
             f"{args.cap_gb} GB; raise --cap-gb or shrink the selection",
             file=sys.stderr,
         )
+        return 2
+    refused = [(unit, plan) for unit, plan in plans if plan.refused]
+    if refused:
+        print(_refusal_message(refused, args), file=sys.stderr)
         return 2
     if args.threads > 1:
         try:
@@ -423,10 +497,11 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
                 retry_failed=True,
                 metering=metering,
                 threads=args.threads,
+                memory=memory,
             )
         else:
             written = s2_trend.run(
-                paths, projects, args.years, metering=metering, threads=args.threads
+                paths, projects, args.years, metering=metering, threads=args.threads, memory=memory
             )
     except s2_trend.CapReached as stop:
         print(f"wrote {stop.written} project-year rows to {paths.vegetation_trend}")
