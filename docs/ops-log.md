@@ -33,3 +33,11 @@ what: Switch the Milestone 2 full run from --threads 8 to --threads 16. logs/m2-
 why: At 8 threads the run held 4 to 7 MB/s at 60 to 69% of one core and 1.85 GiB memory, so it still waits on round trips. Jarrod approved 16 threads on 2026-11-06. Fall back to --threads 8 if memory nears 4 GB or the rate does not rise.
 backup path: none needed; restart.sh copies the results file to logs/m2-full/vegetation_trend.pre-threads-16.parquet before the run.
 ```
+
+```text
+date: 2026-11-06
+host: luminosity
+what: The 16-thread switch in the previous entry did not run: the run had already been OOM-killed at 15:16:12 AEDT (cgroup oom-kill at MemoryMax=4G, exit 137) while loading EOP101137 at --threads 8. Restart with --threads 16 and --cap-gb 555 (600 less the 44.7 GiB measured since full-start.marker) on logs/m2-full/full-ids-185.txt, which is full-ids.txt without ERF204079, EOP101137, EOP101139, EOP101138 and ERF200644. Their largest load units (2.3M to 10.9M px) need more than 4 GiB when loaded unchunked. restart.sh gains optional IDS_FILE and EXPECTED_COUNT arguments. Scope limits, watcher limits, start marker, rx baseline, clones and guard.sh are unchanged. No unit file, crontab, compose file or .env changes.
+why: Jarrod approved on 2026-11-06 leaving the five projects out until st-ff39 (dask-chunked loads) lands, as with ERF103442.
+backup path: /mnt/data/accu-tracker/logs/m2-full/restart.sh.bak-20261106 on luminosity; full-ids.txt is unchanged.
+```
