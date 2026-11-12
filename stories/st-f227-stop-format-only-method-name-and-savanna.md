@@ -9,7 +9,7 @@ discovered_from: st-4803
 touches: [dbt/models/staging/stg_register_tracked.sql, dbt/macros/history_keys.sql, dbt/tests/warn_mass_change_on_one_column.sql, dbt/dbt_project.yml, tests/test_dbt_format_noise.py, README.md, docs/research/framework-findings.md]
 exclusive: false
 created: 2026-11-05
-updated: 2026-11-05
+updated: 2026-11-12
 ---
 
 ## Description
@@ -111,5 +111,6 @@ Source-correction rules (one-day permanence_finish shifts, contracted_on re-dati
 ## Implementation Notes
 
 - 2026-11-05T10:30:04.460Z: Superseded by st-2b96. The --ac flag splits on commas, so this story's acceptance criteria were shredded, and the CLI has no way to rewrite them. Do not claim this story. Nothing was implemented on it.
+- 2026-11-12T03:19:53.121Z: 2026-11-12: closed without code at Jarrod's ask (drop from the board). Duplicate of st-2b96, which is done and has the same description; the work landed there. The CLI has no cancel, so this is closed with --allow-empty --allow-unplanned and archived.
 
 ## Questions
