@@ -8,7 +8,7 @@ discovered_from: st-58ec
 touches: [system/**, tests/test_system_units.py]
 exclusive: false
 created: 2026-11-03
-updated: 2026-11-03
+updated: 2026-11-12
 ---
 
 ## Description
@@ -26,5 +26,6 @@ accu-tracker.service runs without an activated environment and sets no PROJ_DATA
 ## Implementation Notes
 
 - 2026-11-03T10:40:31.957Z: Premise was wrong, not needed. The false PROJ line only prints when pyogrio is imported first. The real command imports accu_tracker.cli, which stays silent: the 2026-11-03 journal of the unit has no such line, and curate after importing accu_tracker.cli in the unit's environment, with and without PROJ_DATA, wrote Parquet files with the same SHA-256. Moved to backlog because the CLI has no cancel; drop it from the board if you prefer.
+- 2026-11-12T03:11:28.572Z: 2026-11-12: closed without code at Jarrod's ask (drop from the board). The premise was disproved on 2026-11-03: the installed unit's journal has no PROJ error line. The CLI has no cancel, so this is closed with --allow-empty --allow-unplanned and archived. Its acceptance criteria were not implemented.
 
 ## Questions

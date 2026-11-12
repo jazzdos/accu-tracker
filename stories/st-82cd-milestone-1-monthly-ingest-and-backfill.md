@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-05
+updated: 2026-11-12
 parked_complexity: routine
 ---
 ## Description
@@ -35,6 +35,7 @@ Human steps (Jarrod, not stories):
 - 2026-11-01T03:26:05.184Z: Human steps 2, 3 and 5 done 2026-11-01 (geospatial-framework session). Step 2: /mnt/data/accu-tracker created on luminosity (jarrod:jarrod, 755) through a root docker container, since sudo now needs the password (media-server ADR 0010), then seeded from lux by rsync, 14 files, 234M, SHA-256 matched. Step 3: Uptime Kuma push monitor #20 accu-tracker-monthly (heartbeat 3024000 s, 1 retry at 86400 s, luminosity notification); the push URL, with no query string, is at ~/.config/credstore/accu-tracker-kuma-push-url (mode 600) and in the luminosity 1Password vault. system/README.md must name that path (st-58ec note). Step 5: media-server ops-log entry 9dd0922 (pushed) and standards inventory d3bc038 cover steps 1 to 3; the install itself needs its own entries. Remaining: step 4 (waits on st-9bba, st-dceb, st-58ec) and step 6.
 - 2026-11-03T10:40:32.110Z: 2026-11-03, on Jarrod's approval: human step 6 done on luminosity (ingest wayback --yes: created 13, skipped 2 truncated captures; 14 register dates from 2024-04-12; dbt build passed). Human step 4 done up to the timer: install.sh run with publishing on, manual start finished with Result=success including the Kuma push. Human step 5: docs/ops-log.md and the luminosity inventory written. Still open for the done condition: the timer running once unattended, first firing 2026-12-02 04:30 UTC, and monitor #20 reporting it.
 - 2026-11-05T23:45:18.810Z: 2026-11-06: --publish removed from the installed monthly unit on luminosity at Jarrod's ask (no publish). The 2 Dec run builds without export or upload, so the 'published manifest changed' done condition cannot be met as written. Backup ~/.config/systemd/user/accu-tracker.service.bak-20261106; ops-log entry d537b2b.
+- 2026-11-12T03:11:23.335Z: Jarrod, 2026-11-12: closure option (b). A worker closes this epic with --allow-empty once Jarrod confirms its done condition is met. It stays parked until then.
 
 ## Questions
 

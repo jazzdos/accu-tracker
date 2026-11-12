@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-05
+updated: 2026-11-12
 parked_complexity: routine
 ---
 ## Description
@@ -23,3 +23,4 @@ Human steps (Jarrod, not stories): run the pre-flip script against the deployed 
 ## Implementation Notes
 
 - 2026-11-05T10:30:20.918Z: Jarrod, 2026-11-05: assume no publish and do not email CER. The email was never sent and no draft exists. The CEA row stays redistribute_public false. The flip question stays parked for Jarrod.
+- 2026-11-12T03:11:23.541Z: Jarrod, 2026-11-12: closure option (b). A worker closes this epic with --allow-empty once Jarrod confirms its done condition is met. It stays parked until then.
