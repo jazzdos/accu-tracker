@@ -105,3 +105,11 @@ what: Publish the site data by hand from ~/projects/accu-tracker at 73d7d2c: acc
 why: Jarrod approved publishing on 2026-11-14, replacing the no publish assumption of 2026-11-05 (notes of story st-cc44). The site had held the export of 2026-11-03, which had no trend rows. This is the first publish of the Milestone 2 vegetation trend. A second export and upload follows once the CEA rows are set to true.
 backup path: /mnt/data/accu-tracker/logs/publish-20261114/manifest.pre-publish.json on luminosity (the export manifest of 2026-11-03). The data bucket is versioned, and the files that manifest names are still in the bucket and in reports/export.
 ```
+
+```text
+date: 2026-11-14
+host: luminosity
+what: Fast-forward ~/projects/accu-tracker from 73d7d2c to 13de60a, then re-run system/install.sh --upload-bucket jazzdos-accu-tracker-data --distribution-id E4JUOXE3BTAS2 to put " --publish" back on ExecStart= in ~/.config/systemd/user/accu-tracker.service. Checked before the change: the installed service differs from the script's rendering in that one flag only, and the installed timer is identical to its rendering. install.sh rewrites both unit files, then runs systemctl --user daemon-reload and enable --now accu-tracker.timer. It does not start the service.
+why: Jarrod approved publishing on 2026-11-14, which replaces the no publish choice of 2026-11-05 that the removal of 2026-11-06 followed. He also chose that a warned mass change still publishes (st-37fb, merged in 13de60a). With --publish back, the timer run of 2026-12-02 15:30 AEDT exports, uploads and invalidates after the dbt build.
+backup path: ~/.config/systemd/user/accu-tracker.service.bak-20261114 on luminosity (the unit without --publish), copied before install.sh runs. accu-tracker.service.bak-20261106 (the unit with --publish, as installed on 2026-11-03) stays in place.
+```
