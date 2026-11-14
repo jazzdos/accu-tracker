@@ -5,7 +5,7 @@ type: bug
 priority: P3
 depends_on: []
 discovered_from: st-e9a0
-touches: [dbt/tests/warn_mass_change_on_one_column.sql, src/accu_tracker/monthly.py, tests/test_dbt_warnings.py]
+touches: [README.md, dbt/tests/warn_mass_change_on_one_column.sql, site/index.html, stories/st-37fb-keep-warned-mass-change-detail-and-decid.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, system/README.md, tests/test_dbt_format_noise.py, tests/test_site.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-14
