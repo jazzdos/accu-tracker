@@ -56,7 +56,8 @@
     if (apiKey) {
       esriConfig.apiKey = apiKey;
     }
-    const blob = new Blob([JSON.stringify(D.withChangeFlag(data.areas))], {
+    const flagged = D.withChangeFlag(data.areas, data.trend);
+    const blob = new Blob([JSON.stringify(flagged)], {
       type: "application/geo+json",
     });
     const projectLayer = new GeoJSONLayer({
@@ -64,13 +65,23 @@
       title: "WA project areas",
       copyright: D.LAYER_COPYRIGHT,
       outFields: ["*"],
-      renderer: D.projectRenderer(),
+      renderer: D.rendererFor(D.DEFAULT_COLOUR_MODE),
       popupTemplate: {
         title: "{name}",
         outFields: ["*"],
         content: (feature) => D.popupHtml(feature.graphic.attributes, data),
       },
     });
+    // Switching the colouring swaps the renderer and the legend only: no fetch, Blob or new layer.
+    const counts = D.trendCounts(flagged);
+    D.applyColourMode(projectLayer, document, D.DEFAULT_COLOUR_MODE, counts);
+    const select = document.getElementById("colour-by");
+    if (select) {
+      select.value = D.DEFAULT_COLOUR_MODE;
+      select.addEventListener("change", () => {
+        D.applyColourMode(projectLayer, document, select.value, counts);
+      });
+    }
     // With no key no basemap is requested, which avoids an Esri sign-in prompt.
     const map = new ArcGISMap({
       basemap: apiKey ? D.BASEMAP : null,
