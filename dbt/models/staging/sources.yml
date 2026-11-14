@@ -15,8 +15,9 @@ sources:
         description: >-
           Curated CEA polygons without geometry, one row per CEA feature (area_ha_3577 measured
           in EPSG:3577, stored CRS EPSG:7844). `stg_cea` reads it; area_outside_project_ha_3577 is precomputed at curate time
-          against the latest curated boundaries. CEA-derived outputs stay
-          local until CER confirms the licence (redistribute_public false).
+          against the latest curated boundaries. The CEA source row in data/SOURCES.md is
+          redistribute_public true by Jarrod's decision of 2026-11-14 (CER was not asked); the
+          export still withholds CEA rows when that row is not true.
       - name: vegetation_trend
         description: >-
           Annual NDVI zonal statistics per project from `accu-tracker s2 run`. A project-year that

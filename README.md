@@ -62,8 +62,10 @@ snapshots, and `cea_outside_project` lists projects whose CEAs fall outside thei
 (tolerance 0.1 ha, EPSG:3577). `accu-tracker s2 run` masks a project to the union of its CEA
 polygons when `curated/cea.parquet` holds them (`extent` is `cea` in `fct_vegetation_trend`) and
 to its project area otherwise (`project_area`), so the table can hold both extents. Their licence
-is unconfirmed, so `redistribute_public` is false. That is the value recorded on the first
-fetch; `ingest cea` never resets a row later edited in data/SOURCES.md.
+is not stated for project files. On 2026-11-14 Jarrod decided to treat the cer.gov.au CC BY 4.0
+copyright policy as covering them (CER was not asked), so the CEA rows in data/SOURCES.md have
+`redistribute_public` true. `ingest cea` records false on the first fetch when no row exists and
+never resets a row later edited in data/SOURCES.md.
 
 ## Quick start
 

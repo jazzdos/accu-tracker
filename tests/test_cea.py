@@ -37,6 +37,7 @@ from accu_tracker.cea import (
 )
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
+from accu_tracker.export import cea_redistributable
 from accu_tracker.ingest import Fetch, Snapshot, existing_checksums, store_project_snapshot
 from accu_tracker.schema import REGISTER_COLUMNS
 from accu_tracker.sources import SourceRow, read_rows, upsert
@@ -439,12 +440,41 @@ def test_sources_row_is_added_once_with_the_spike_licence(paths: Paths, tmp_path
     row = next(r for r in rows if r.source == CEA_SOURCE)
     assert row.licence == CEA_LICENCE == spike.licence
     assert row.url == CEA_URL_TEMPLATE
+    # A first fetch with no row records false; the repo rows were later set true by decision.
     assert row.redistribute_public == "false"
     assert row.crs == "EPSG:7844"
-    assert "redistribute_public: false" in SPIKE_NOTE.read_text(encoding="utf-8")
+    note = SPIKE_NOTE.read_text(encoding="utf-8")
+    assert "redistribute_public: true" in note
+    assert "2026-11-14" in note
     after_first = sources.read_bytes()
     run(paths, sources, fetch, SUBSET, today="2026-11-03")
     assert sources.read_bytes() == after_first
+
+
+def repo_cea_rows() -> tuple[SourceRow, SourceRow]:
+    rows = read_rows(REPO_SOURCES)
+    spike = next(r for r in rows if r.source.startswith("CER Carbon Estimation Area zip (spike"))
+    subset = next(r for r in rows if r.source == CEA_SOURCE)
+    return spike, subset
+
+
+def test_repo_cea_rows_are_redistributable_by_the_2026_11_14_decision() -> None:
+    for row in repo_cea_rows():
+        assert row.redistribute_public == "true"
+        assert "2026-11-14" in row.notes
+        assert "CER was not asked" in row.notes
+
+
+def test_repo_sources_open_the_cea_export_gate() -> None:
+    assert cea_redistributable(REPO_SOURCES) is True
+
+
+def test_repo_cea_rows_keep_their_fetch_date_and_checksum() -> None:
+    spike, subset = repo_cea_rows()
+    assert spike.fetch_date == "2026-11-01"
+    assert spike.checksum == "f1dc138b677f015ea4dec2bb06b5ce543e7c7d772569616223c13cd7df3cca63"
+    assert subset.fetch_date == "2026-11-05"
+    assert subset.checksum == "4916100351ad155f3b36dbc8b551ca40d37f1e6a68521dbf5e0b96289a35c0b9"
 
 
 SEEDED_LICENCE = "CC BY 4.0 confirmed by CER 2026-11-14"

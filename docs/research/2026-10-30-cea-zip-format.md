@@ -7,7 +7,7 @@ Spike for story st-1900. One Carbon Estimation Area (CEA) zip was downloaded to 
 - A CEA zip is a plain ESRI Shapefile bundle (GDAL driver `ESRI Shapefile`, 4 members: `.shp`, `.shx`, `.dbf`, `.prj`) with one layer named `<project_id>_CEA`.
 - CRS is geographic GDA2020 (`EPSG:7844` by content), but the `.prj` carries no EPSG authority, so `to_epsg(min_confidence=100)` returns None and `geoframe.crs.expect_epsg` raises on it as read.
 - The one zip holds 1 feature (a 154-part MultiPolygon, 24369 vertices, 680.47 ha in EPSG:3577), 1 valid of 1, and a single field `PROJ_ID` holding the project ID.
-- Licence: the CER copyright page licenses "most of the content on our website" under CC BY 4.0 "unless it's marked otherwise", and names no project files or mapping files. Verdict: redistribute_public: false until CER confirms in writing that CEA files are covered.
+- Licence: the CER copyright page licenses "most of the content on our website" under CC BY 4.0 "unless it's marked otherwise", and names no project files or mapping files. The spike verdict on 2026-11-01 was redistribute_public: false; Jarrod's decision of 2026-11-14 makes it true (see the Licence section).
 
 ## Source
 
@@ -104,11 +104,11 @@ The register page also says participants can apply to withhold publication of da
 
 Disclaimer page, quoted: "We don't guarantee and, to the extent permissible by law, accept no legal liability regarding the accuracy, reliability or currency of material on this website or any linked site." and "You should exercise your own skill and care when using this website." It has no clause about project files.
 
-Decision: redistribute_public: false
+Decision: redistribute_public: true
 
-Reason: the wording that licenses the site content under CC BY 4.0 does not name project mapping files or CEA zips, and carries an "unless it's marked otherwise" caveat, so republishing derived CEA outputs is not clearly permitted. To change it to true, ask CER (via the contact page) to confirm in writing that the `*_CEA.zip` and `*.kml` project files are licensed CC BY 4.0, and whether the secrecy provisions or withheld-data exemptions limit publishing CEA-derived maps. If confirmed, the attribution for derived outputs would be: "Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 licence."
+Reason: the wording that licenses the site content under CC BY 4.0 does not name project mapping files or CEA zips, and carries an "unless it's marked otherwise" caveat, which is why the spike verdict on 2026-11-01 was false. On 2026-11-14 Jarrod decided to publish CEA-derived outputs, accepting the cer.gov.au CC BY 4.0 copyright policy as covering the CEA project files. CER was not asked.
 
-Until then, CEA-derived outputs stay local: nothing from the zip is committed to the repo, and `accu-tracker` must not export or publish CEA geometry or CEA-derived numbers.
+The attribution for derived outputs is: "Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 licence."
 
 ## Reproduce
 
@@ -147,7 +147,7 @@ What `src/accu_tracker/cea.py` must do, based on this one zip:
 - Geometry: the layer type is Polygon but features arrive as MultiPolygon with many parts; keep as MultiPolygon (use `promote_to_multi` or `force_multi` so a single-part feature does not change type). This zip needed no repair (1 valid of 1); still check `is_valid` per feature and apply `make_valid` plus a recorded count for invalid ones, because other zips are not examined.
 - Expect one feature per zip but do not assume it: handle several features by keeping them and dissolving per project at curate time. Not determined from this spike.
 - Only 625 of 3088 register rows (47 of 191 WA subset projects) have a CEA URL; the rest hold `n/a` and need no fetch.
-- Licence: `data/SOURCES.md` records `redistribute_public` false for this source, so any CEA-derived export must stay blocked until CER confirms.
+- Licence: `data/SOURCES.md` records `redistribute_public` true for this source by Jarrod's decision of 2026-11-14. The export still withholds CEA rows and skips `cea.geojson` whenever the row is not true.
 - Keep the downloaded zip untrusted: read with `zip://`, never extract unsanitised members into the repo.
 
 ## Field sets across the 47 stored zips (2026-11-05)
