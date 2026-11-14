@@ -891,6 +891,13 @@ def test_credits_name_cer_dea_and_esri_with_licences() -> None:
             assert "CC BY 4.0" in paragraph
 
 
+def test_dea_credit_carries_the_published_copernicus_acknowledgment() -> None:
+    dea = [c for c in parse_index().credits if "Digital Earth Australia" in c]
+    assert len(dea) == 1
+    assert dea[0].endswith("Contains modified Copernicus Sentinel data 2015-present.")
+    assert "Copernicus Sentinel data." not in dea[0]
+
+
 def test_attribution_widget_is_not_disabled() -> None:
     patterns = (
         r"hide-?attribution",
