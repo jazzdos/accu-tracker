@@ -81,3 +81,11 @@ what: The run in the previous entry ended at 18:00:28 AEDT with run.sh exit 2. A
 why: Record the outcome of the run Jarrod approved on 2026-11-12. The estimates in the previous entry are in the CLI's binary units; in decimal GB the six are 495.4, ERF103442 385.0 and the other five 110.5. Still open, each waiting on Jarrod: ERF204079 for 2020 to 2026 (estimate 40.6 GB decimal; its first three years measured 17.8 GB against 17.5 estimated), which needs a higher ceiling than the 125e9 B this run was given, and ERF103442.
 backup path: /mnt/data/accu-tracker/logs/m2-six/vegetation_trend.pre-six.parquet and /mnt/data/accu-tracker/logs/m2-six/accu.pre-six-load.duckdb on luminosity.
 ```
+
+```text
+date: 2026-11-14
+host: luminosity
+what: Run ERF204079 for 2020 to 2026 (7 project-years), the years the 2026-11-12 run did not reach. Scripts in /mnt/data/accu-tracker/logs/m2-erf204079 (run.sh, watch.sh, guard.sh, after.sh), derived from those in logs/m2-six: one accu-tracker s2 run per project-year in a transient scope (MemoryMax=4G, MemorySwapMax=0) at --threads 2 --memory-gb 2.5, as before. Ceiling 60e9 B measured, summed from the byte reports written since this run's start.marker; a year starts only while 12e9 B remain under the ceiling, so one more year cannot take the total past it. The watcher stops the run at 75e9 B received by the host. Then after.sh: copy accu.duckdb, accu-tracker load, accu-tracker dbt build. No export or upload. ERF103442 is not run: Jarrod chose on 2026-11-14 to leave it out. No unit file, crontab, compose file or .env changes.
+why: Jarrod approved finishing ERF204079 with a 60 GB ceiling on 2026-11-14. The estimate for the seven years is 40.6 GB decimal. In the 2026-11-12 run the other four projects measured 1.31 to 1.40 times as much per year over 2020 to 2026 as over 2017 to 2019, so 54 to 58 GB is expected here and the ceiling may leave 2026 not started.
+backup path: /mnt/data/accu-tracker/logs/m2-erf204079/vegetation_trend.pre-erf204079.parquet (written by run.sh at start) and /mnt/data/accu-tracker/logs/m2-erf204079/accu.pre-erf204079-load.duckdb (written by after.sh) on luminosity.
+```
