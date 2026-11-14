@@ -57,7 +57,8 @@ snapshots, and `cea_outside_project` lists projects whose CEAs fall outside thei
 (tolerance 0.1 ha, EPSG:3577). `accu-tracker s2 run` masks a project to the union of its CEA
 polygons when `curated/cea.parquet` holds them (`extent` is `cea` in `fct_vegetation_trend`) and
 to its project area otherwise (`project_area`), so the table can hold both extents. Their licence
-is unconfirmed, so `redistribute_public` is false.
+is unconfirmed, so `redistribute_public` is false. That is the value recorded on the first
+fetch; `ingest cea` never resets a row later edited in data/SOURCES.md.
 
 ## Quick start
 

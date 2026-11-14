@@ -39,7 +39,7 @@ from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.ingest import Fetch, Snapshot, existing_checksums, store_project_snapshot
 from accu_tracker.schema import REGISTER_COLUMNS
-from accu_tracker.sources import read_rows
+from accu_tracker.sources import SourceRow, read_rows, upsert
 from tests.fixture_root import (
     BOUNDARIES_AS_OF,
     BOUNDARIES_FILENAME,
@@ -445,6 +445,57 @@ def test_sources_row_is_added_once_with_the_spike_licence(paths: Paths, tmp_path
     after_first = sources.read_bytes()
     run(paths, sources, fetch, SUBSET, today="2026-11-03")
     assert sources.read_bytes() == after_first
+
+
+SEEDED_LICENCE = "CC BY 4.0 confirmed by CER 2026-11-14"
+
+
+def seed_cea_row(sources: Path, url: str = CEA_URL_TEMPLATE) -> None:
+    upsert(
+        sources,
+        SourceRow(
+            source=CEA_SOURCE,
+            url=url,
+            licence=SEEDED_LICENCE,
+            fetch_date="2026-11-01",
+            checksum="abc",
+            crs="EPSG:7844",
+            redistribute_public="true",
+            notes="n",
+        ),
+    )
+
+
+def test_existing_true_row_survives_ingest_cea(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    seed_cea_row(sources)
+    before = sources.read_bytes()
+    run(paths, sources, RecordingFetch(bodies_for(*SUBSET)), SUBSET)
+    assert sources.read_bytes() == before
+    row = next(r for r in read_rows(sources) if r.source == CEA_SOURCE)
+    assert row.redistribute_public == "true"
+    assert row.licence == SEEDED_LICENCE
+
+
+def test_existing_true_row_keeps_terms_when_url_changes(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    seed_cea_row(sources, url="https://example.invalid/old")
+    run(paths, sources, RecordingFetch(bodies_for(*SUBSET)), SUBSET)
+    row = next(r for r in read_rows(sources) if r.source == CEA_SOURCE)
+    assert row.url == CEA_URL_TEMPLATE
+    assert row.redistribute_public == "true"
+    assert row.licence == SEEDED_LICENCE
+
+
+def test_first_fetch_with_no_row_records_false(paths: Paths, tmp_path: Path) -> None:
+    seed_register(paths)
+    sources = tmp_path / "S.md"
+    run(paths, sources, RecordingFetch(bodies_for(*SUBSET)), SUBSET)
+    row = next(r for r in read_rows(sources) if r.source == CEA_SOURCE)
+    assert row.redistribute_public == "false"
+    assert row.licence == CEA_LICENCE
 
 
 def test_only_the_latest_register_snapshot_is_used(paths: Paths, tmp_path: Path) -> None:

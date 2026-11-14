@@ -55,6 +55,8 @@ from accu_tracker.sources import SourceRow
 CEA_HOST = "cer.gov.au"
 CEA_SOURCE = "CER Carbon Estimation Area zips (WA plantings subset)"
 CEA_URL_TEMPLATE = "https://cer.gov.au/sites/default/files/projectFiles/<project_id>_CEA.zip"
+# CEA_LICENCE and CEA_REDISTRIBUTE_PUBLIC are first-fetch values only: once a row exists,
+# data/SOURCES.md is the authority and ingest_cea keeps its licence and redistribute_public.
 CEA_LICENCE = (
     "Not stated for project files; cer.gov.au copyright page licenses most website content "
     "CC BY 4.0 unless marked otherwise (https://cer.gov.au/about-us/our-policies/copyright)"
@@ -198,6 +200,7 @@ def ingest_cea(
             path=snapshot.path,
             created=snapshot.created,
             url=url,
+            keep_existing_terms=True,
             row=SourceRow(
                 source=CEA_SOURCE,
                 url=CEA_URL_TEMPLATE,
