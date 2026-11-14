@@ -8,7 +8,7 @@ discovered_from: st-cc44
 touches: [site/index.html, tests/test_site.py]
 exclusive: false
 created: 2026-11-05
-updated: 2026-11-05
+updated: 2026-11-14
 ---
 
 ## Description
@@ -23,6 +23,12 @@ Found while reading the DEA product pages for st-cc44 on 2026-11-05. The footer 
 - [ ] The diff under site/ is that one sentence in site/index.html and nothing else
 
 ## Implementation Plan
+
+Verified in /Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-cf23: site/index.html line 51 (the footer#credits vegetation trend paragraph) ends with `Contains modified Copernicus Sentinel data.`; data/SOURCES.md and tests/test_sources.py:138 already carry the published wording `Contains modified Copernicus Sentinel data 2015-present.`; no test in tests/test_site.py pins the Copernicus sentence. tests/test_site.py already has `parse_index()` (PageParser) returning `.credits`, a list of whitespace-normalised footer paragraph texts, and `test_credits_name_cer_dea_and_esri_with_licences` at about line 880. Story is implementable as specified.
+
+1. RED: in tests/test_site.py add `test_dea_credit_carries_the_published_copernicus_acknowledgment` directly after `test_credits_name_cer_dea_and_esri_with_licences`. It takes the footer paragraphs from `parse_index().credits`, selects those containing "Digital Earth Australia", asserts there is exactly one, and asserts that paragraph ends with `Contains modified Copernicus Sentinel data 2015-present.` and does not contain `Copernicus Sentinel data.`. It proves the footer vegetation trend paragraph carries the published DEA acknowledgment with the year range, and fails on the old sentence. Run `conda run -n accu-tracker pytest -q tests/test_site.py -k copernicus` and confirm it fails.
+2. GREEN: in site/index.html line 51 change only `Contains modified Copernicus Sentinel data.` to `Contains modified Copernicus Sentinel data 2015-present.` (nothing else on the line or file). Re-run the test and confirm it passes.
+3. Verify in order: `conda run -n accu-tracker ruff check src tests notebooks`, `conda run -n accu-tracker ruff format --check src tests notebooks`, `conda run -n accu-tracker mypy src`, `conda run -n accu-tracker pytest -q`. Check `git diff -- site/` is the one-sentence change only. Do not touch stories/, preflip.ATTRIBUTIONS, data/SOURCES.md; no deploy, push or network.
 
 ## Implementation Notes
 
