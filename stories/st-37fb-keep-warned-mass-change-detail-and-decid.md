@@ -42,6 +42,7 @@ On accu-tracker monthly --publish a warned mass change prints only the test name
 ## Implementation Notes
 
 - 2026-11-14T04:21:10.925Z: Unparked 2026-11-14: Jarrod approved publishing that day. His decision for the second acceptance criterion is already recorded in the notes of epic st-cc44 (2026-11-14, decision 3): a warned mass change does not hold export and upload once the site is public; the run stores which column changed and how many projects, and still publishes. So this story only has to keep the detail (store_failures and the test that reads the stored column and count). It adds no hold to monthly.py.
+- 2026-11-14T04:59:35.407Z: touches-expansion: overlaps st-cf23 (AGENTS.md, README.md, src/accu_tracker/cea.py, src/accu_tracker/fetchlog.py, stories/st-2a4a-stop-ingest-cea-resetting-a-cea-row-that.md, stories/st-37fb-keep-warned-mass-change-detail-and-decid.md, stories/st-7eb6-mark-the-cea-source-rows-redistributable.md, stories/st-cc44-milestone-4-public-flip.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, tests/test_cea.py) — coordinate or split
 
 ## Questions
 

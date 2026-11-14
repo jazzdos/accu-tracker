@@ -5,7 +5,7 @@ type: bug
 priority: P3
 depends_on: []
 discovered_from: st-cc44
-touches: [site/index.html, tests/test_site.py]
+touches: [AGENTS.md, README.md, site/index.html, src/accu_tracker/cea.py, src/accu_tracker/fetchlog.py, stories/st-2a4a-stop-ingest-cea-resetting-a-cea-row-that.md, stories/st-37fb-keep-warned-mass-change-detail-and-decid.md, stories/st-7eb6-mark-the-cea-source-rows-redistributable.md, stories/st-cc44-milestone-4-public-flip.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, tests/test_cea.py, tests/test_site.py]
 exclusive: false
 created: 2026-11-05
 updated: 2026-11-14
@@ -31,5 +31,7 @@ Verified in /Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-cf23: site/i
 3. Verify in order: `conda run -n accu-tracker ruff check src tests notebooks`, `conda run -n accu-tracker ruff format --check src tests notebooks`, `conda run -n accu-tracker mypy src`, `conda run -n accu-tracker pytest -q`. Check `git diff -- site/` is the one-sentence change only. Do not touch stories/, preflip.ATTRIBUTIONS, data/SOURCES.md; no deploy, push or network.
 
 ## Implementation Notes
+
+- 2026-11-14T04:59:35.413Z: touches-expansion: overlaps st-37fb (AGENTS.md, README.md, src/accu_tracker/cea.py, src/accu_tracker/fetchlog.py, stories/st-2a4a-stop-ingest-cea-resetting-a-cea-row-that.md, stories/st-37fb-keep-warned-mass-change-detail-and-decid.md, stories/st-7eb6-mark-the-cea-source-rows-redistributable.md, stories/st-cc44-milestone-4-public-flip.md, stories/st-cf23-carry-the-dea-copernicus-acknowledgment.md, tests/test_cea.py) — coordinate or split
 
 ## Questions
