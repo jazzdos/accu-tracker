@@ -1,7 +1,7 @@
 # Design: ACCU tracker stage 2 (scheduled ingest, per-parcel vegetation, AWS publishing)
 
 - Date: 2026-10-30
-- Status: approved by Jarrod 2026-10-30, section by section (sections 1 to 5 below). The brainstorm started in Claude session `2dcbef7d` on 2026-10-29 and was resumed in session `fa13cebd`; the state between them is in `docs/handoffs/2026-10-30-stage-2-brainstorm.md`.
+- Status: approved by Jarrod 2026-10-30, section by section (sections 1 to 5 below). Amended by Jarrod 2026-11-14: the done conditions of milestones 2 and 3 in section 1. The brainstorm started in Claude session `2dcbef7d` on 2026-10-29 and was resumed in session `fa13cebd`; the state between them is in `docs/handoffs/2026-10-30-stage-2-brainstorm.md`.
 - Branch: written on `feature/stage-2` (worktree `.worktrees/stage-2`), committed to `main` in 33f933b; branch and worktree removed
 - Base: `main` at `93ce0fc`, gate green (99 passed)
 - Inputs: `docs/plans/2026-10-29-stage-2-epic.md`, `docs/plans/2026-10-29-design.md` section 9, and the job-skill note in geospatial-framework `docs/research/2026-10-30-wa-gis-job-skills.md` (ca6a205)
@@ -47,9 +47,14 @@ Not evidenced by stage 2: FME (24), QGIS (8), field apps (4), LiDAR (4). The mis
 | Milestone | What ships | Done when |
 | --- | --- | --- |
 | 1. Monthly ingest and backfill on luminosity | systemd timer, `accu-tracker monthly --yes`, 15 Wayback captures replayed as type-2 history | The timer has run once unattended, the uptime-kuma monitor reports it, and `snap_project` starts in 2024-04 with dbt tests passing |
-| 2. Per-parcel Sentinel-2 and CEAs | Per-parcel loads under 1 TB, the 47 plantings CEA zips, an `extent` column | Jarrod has approved the printed pilot estimate, the 2017 to 2026 run for all 191 projects has finished on luminosity, and single-parcel projects match the stage-1 path |
-| 3. Publishing on AWS, private | Parquet and GeoJSON in S3, the dashboard on CloudFront, all Terraform-managed | `terraform apply` from lux creates the buckets, distribution and IAM, a monthly run refreshes the dashboard with no manual step, and an anonymous request gets an auth challenge |
+| 2. Per-parcel Sentinel-2 and CEAs | Per-parcel loads under 1 TB, the 47 plantings CEA zips, an `extent` column | Jarrod has approved the printed pilot estimate, the 2017 to 2026 run has finished on luminosity for 190 of the 191 projects (ERF103442 is left out), and single-parcel projects match the stage-1 path |
+| 3. Publishing on AWS, private | Parquet and GeoJSON in S3, the dashboard on CloudFront, all Terraform-managed | `terraform apply` from lux creates the buckets, distribution and IAM, a start of the monthly unit installed with `--publish` exports, uploads and invalidates with no other manual step, and an anonymous request gets an auth challenge |
 | 4. Public flip, Jarrod's call | Pre-flip checks, then one variable | The pre-flip script passes and `var.public = true` is applied |
+
+Amended by Jarrod on 2026-11-14:
+
+- Milestone 2 read "the 2017 to 2026 run for all 191 projects has finished on luminosity". ERF103442 is left out. Its download estimate is 385 GB (decimal) and each of its three load units is too large to load unchunked in 4 GiB. The two projects with chunked units in the 2026-11-12 run measured 2.4 times their estimate, so its real download could pass 1 TB.
+- Milestone 3 read "a monthly run refreshes the dashboard with no manual step". `--publish` was removed from the monthly unit on 2026-11-06 after Jarrod chose no publish on 2026-11-05, so the timer run does not export or upload and the clause could not be met. The amended clause was met by the unit start of 2026-11-03, which uploaded 0 files, skipped 9 unchanged and invalidated `/data/*` (entry of that date in `docs/ops-log.md`, result in the notes of story `st-b8dc`). Publishing comes back by re-running `system/install.sh` with `--upload-bucket` and `--distribution-id`.
 
 Milestone 1 comes first because history only accumulates from the first scheduled run. Milestones 2 and 3 can overlap, since the Sentinel-2 run is unattended.
 
