@@ -132,6 +132,7 @@ Limits of the measured check:
 - The push URL reaches the unit through `LoadCredential=kuma-push-url:%h/.config/credstore/accu-tracker-kuma-push-url` and is read from `$CREDENTIALS_DIRECTORY`.
 - A failed push fails the unit and fires `OnFailure=` as well.
 - Publishing runs only after the dbt build succeeds.
+- A dbt test warning, including a mass change in one tracked column, does not hold export or upload. The stored detail is in `dbt_test__audit.warn_mass_change_on_one_column` in the DuckDB file.
 - A month with no change publishes nothing.
 - An export or upload failure exits non-zero, fires `OnFailure=`, sends no Kuma push, and leaves the build marker unwritten, so the next run retries.
 
