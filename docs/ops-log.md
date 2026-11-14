@@ -97,3 +97,11 @@ what: The run in the previous entry ended at 14:44:36 AEDT with run.sh exit 0. A
 why: Record the outcome of the run Jarrod approved on 2026-11-14. The 40.6 GB estimate in the previous entry came from the CLI's rounded 5.4 a year; the byte reports give 5,832,704,000 B a year, 40.8 GB for the seven. With this run the 2017 to 2026 Sentinel-2 run is finished on luminosity for 190 of the 191 subset projects. ERF103442 is left out at Jarrod's choice (2026-11-14).
 backup path: /mnt/data/accu-tracker/logs/m2-erf204079/vegetation_trend.pre-erf204079.parquet and /mnt/data/accu-tracker/logs/m2-erf204079/accu.pre-erf204079-load.duckdb on luminosity.
 ```
+
+```text
+date: 2026-11-14
+host: luminosity
+what: Publish the site data by hand from ~/projects/accu-tracker at 73d7d2c: accu-tracker export (exit 0), then accu-tracker upload (exit 0) to s3://jazzdos-accu-tracker-data/data/ with the uploader key in ~/.config/credstore/accu-tracker-aws-uploader, as system/README.md describes under Manual export and upload. The export wrote trend.parquet with 1430 rows and trend-by-project.json with 143 projects (EPSG:3577, 10 m), withheld 470 CEA-masked rows (47 projects) and skipped cea.geojson because the CEA source row was still false, and wrote 49 register changes for the register of 2026-10-20. The upload put five new files (changes JSON and Parquet, projects Parquet, both trend files), skipped four already present, wrote data/manifest.json last (generated 2026-11-14T04:19:40Z) and created invalidation I6DJGGMC3KDEXHINZRNFZKPT7T for /data/*. Logs in /mnt/data/accu-tracker/logs/publish-20261114 (01-export.log, 02-upload.log). The site still answers an anonymous request with 401 and a Basic challenge. No unit file was changed.
+why: Jarrod approved publishing on 2026-11-14, replacing the no publish assumption of 2026-11-05 (notes of story st-cc44). The site had held the export of 2026-11-03, which had no trend rows. This is the first publish of the Milestone 2 vegetation trend. A second export and upload follows once the CEA rows are set to true.
+backup path: /mnt/data/accu-tracker/logs/publish-20261114/manifest.pre-publish.json on luminosity (the export manifest of 2026-11-03). The data bucket is versioned, and the files that manifest names are still in the bucket and in reports/export.
+```
