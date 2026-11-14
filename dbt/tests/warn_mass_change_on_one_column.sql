@@ -3,8 +3,10 @@
 -- history_keys.sql covers the format changes seen so far, so a future relabel by the regulator
 -- would otherwise flood fct_register_changes unnoticed. This reads stg_register_tracked, not
 -- snap_project, so the result does not depend on whether history has been replayed. A change the
--- keys absorb does not count, because both captures then hold the same text.
-{{ config(severity='warn') }}
+-- keys absorb does not count, because both captures then hold the same text. The failing rows are
+-- kept in dbt_test__audit.warn_mass_change_on_one_column in the DuckDB file and replaced on every
+-- dbt build, so a warned run can be read afterwards.
+{{ config(severity='warn', store_failures=true) }}
 
 with latest as (
 

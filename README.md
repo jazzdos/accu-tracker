@@ -41,6 +41,11 @@ only the latest capture: it opens nothing for a capture already in the history a
 in place, and if it is the first build to see a newly loaded capture, a format-only change there
 opens a row until the next replay.
 
+A warned mass change in one tracked column does not stop the monthly run, the export or the upload.
+The column and the number of projects are stored in `dbt_test__audit.warn_mass_change_on_one_column`
+in `curated/accu.duckdb`, with the columns `column_name`, `projects_differing` and
+`projects_compared`. The table holds the latest `dbt build` only and is empty when the test passes.
+
 ## The trade-off: project areas, not carbon estimation areas
 
 The register publishes two geometries per area-based project: the whole project area

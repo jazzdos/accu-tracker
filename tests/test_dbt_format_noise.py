@@ -557,3 +557,19 @@ def test_mass_change_stays_silent_below_either_threshold(
 
 def test_mass_change_counts_a_project_count_at_the_threshold(mass_root: Paths) -> None:
     assert _mass_test_result(mass_root, {"mass_change_min_projects": 30}) == ("warn", 1)
+
+
+MASS_FAILURES_SQL = (
+    "select column_name, projects_differing, projects_compared "
+    "from dbt_test__audit.warn_mass_change_on_one_column"
+)
+
+
+def test_mass_change_stores_the_changed_column_and_count(mass_root: Paths) -> None:
+    assert _mass_test_result(mass_root) == ("warn", 1)
+    assert _query(mass_root, MASS_FAILURES_SQL) == [("agent", 30, 60)]
+
+
+def test_mass_change_failure_table_is_empty_when_the_test_passes(mass_root: Paths) -> None:
+    assert _mass_test_result(mass_root, {"mass_change_min_projects": 31}) == ("pass", 0)
+    assert _query(mass_root, MASS_FAILURES_SQL) == []
