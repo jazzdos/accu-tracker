@@ -87,6 +87,13 @@ h2 {
   border: 1px solid var(--border);
 }
 
+.map-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -104,6 +111,22 @@ h2 {
   margin-right: 6px;
   vertical-align: -2px;
   border: 1px solid var(--border);
+}
+
+.swatch-rising {
+  background: rgb(0 158 115);
+}
+
+.swatch-flat {
+  background: rgb(240 228 66);
+}
+
+.swatch-falling {
+  background: rgb(204 121 167);
+}
+
+.swatch-none {
+  background: rgb(94 114 128);
 }
 
 .swatch-changed {

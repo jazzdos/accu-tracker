@@ -2,7 +2,7 @@
 
 ## What the page shows
 
-A map of the Western Australian ACCU Scheme project areas, coloured by whether the project changed in this month's register, with a popup per project (change, ACCU issuance and Sentinel-2 NDVI trend). Below the map: a summary, this month's register changes, ACCUs issued by financial year, the coordinate systems used and the download links for the data files.
+A map of the Western Australian ACCU Scheme project areas, coloured by Sentinel-2 NDVI trend by default, with a Colour by switch to the earlier colouring (whether the project changed in this month's register), and a popup per project (change, ACCU issuance and Sentinel-2 NDVI trend). Below the map: a summary, this month's register changes, ACCUs issued by financial year, the coordinate systems used and the download links for the data files.
 
 ## Files
 
@@ -17,6 +17,26 @@ Not committed (both are in `.gitignore`): `config.local.js` and `data/`.
 ## Data contract
 
 `data/manifest.json` is fetched first (`no-cache`), then the five files it names: `summary.json`, `trend-by-project.json`, `changes.json`, `issuance.json` and `project-areas.geojson`. They are served same-origin from `/data/*` and are written by `accu-tracker export` then `accu-tracker upload`, so monthly data needs no rebuild of the site. Each point in `trend-by-project.json` carries an `extent` field: `cea` for a trend measured inside Carbon Estimation Area polygons, `project_area` otherwise.
+
+## Colour by switch, trend classes and popup lines
+
+The Colour by control beside the map has two options: NDVI trend (selected on load) and Register change (the earlier colouring: changed this month or not). Switching swaps the layer renderer and the legend in the browser and fetches no data. Each feature carries a `trend_class` attribute, added by `withChangeFlag` next to `change_flag`.
+
+The slope is the least-squares slope of `ndvi_median` on year from `trend-by-project.json` (`ndviSlope`). Classes:
+
+- rising: the slope is more than +0.005 per year;
+- falling: the slope is less than -0.005 per year;
+- flat (shown as Little change): any other slope;
+- none: the project has no series or fewer than two years.
+
+The thresholds are strict (exactly +0.005 or -0.005 is flat) and are compared with a 1e-9 tolerance so floating-point noise cannot tip a boundary slope.
+
+The colours are constants in `dashboard.js`: rising rgb 0,158,115; falling 204,121,167; flat 240,228,66; none 94,114,128 (the same grey as Register change's unchanged). They are colour-blind safe and not a red and green pair. The swatches in `style.css` match them, and `tests/test_site.py` checks that. The legend states each threshold and the number of mapped projects in the class.
+
+The popup adds two sentences:
+
+- Under the NDVI median trend line, where it was measured: `Measured inside the project's Carbon Estimation Areas.` when the series' points carry extent `cea`; `Measured over the whole project area.` for `project_area` or no extent; `Measured over a mix of Carbon Estimation Areas and the whole project area.` when both occur.
+- After `No NDVI trend for this project.`, the reason: `It was left out of the Sentinel-2 run.` for environmental plantings and plantation forestry; `NDVI is measured only for environmental plantings and plantation forestry projects.` for every other family, including a missing one.
 
 ## ArcGIS Maps SDK pin
 
@@ -69,6 +89,7 @@ Cloud sessions cannot reach `js.arcgis.com`, so confirm in a browser:
 - the 5.1.27 module entry and `main.css` load;
 - `$arcgis.import` accepts the `@arcgis/core/...js` specifiers;
 - the polygons draw coloured, with popups;
+- the Colour by switch changes the polygon colours and the legend, with NDVI trend selected on load;
 - the attribution widget shows;
 - a wrong key shows the basemap notice with no sign-in prompt.
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ACCU tracker: WA project areas</title>
-  <meta name="description" content="Western Australian ACCU Scheme project areas coloured by this month's register changes, with Sentinel-2 vegetation trends.">
+  <meta name="description" content="Western Australian ACCU Scheme project areas coloured by Sentinel-2 NDVI trend or by this month's register changes.">
   <link rel="stylesheet" href="https://js.arcgis.com/5.1.27/esri/themes/light/main.css">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="https://js.arcgis.com/5.1.27/"></script>
@@ -15,18 +15,16 @@
 <body>
   <header>
     <h1>ACCU Scheme projects in Western Australia</h1>
-    <p class="subtitle">Project areas coloured by this month's register changes, with Sentinel-2 NDVI trends. Register as of <span id="as-of"></span>.</p>
+    <p class="subtitle">Project areas coloured by Sentinel-2 NDVI trend or by this month's register changes; choose with Colour by. Register as of <span id="as-of"></span>.</p>
   </header>
   <main>
     <p id="data-error" class="notice notice-error" role="alert" hidden></p>
     <section>
       <p id="basemap-notice" class="notice" role="status" hidden></p>
       <p id="map-notice" class="notice notice-error" role="alert" hidden></p>
+      <div class="map-controls"><label for="colour-by">Colour by</label> <select id="colour-by"><option value="trend" selected>NDVI trend</option><option value="change">Register change</option></select></div>
       <div id="map" class="map"></div>
-      <ul class="legend">
-        <li><span class="swatch swatch-changed"></span> Changed this month</li>
-        <li><span class="swatch swatch-unchanged"></span> No register change this month</li>
-      </ul>
+      <ul id="legend" class="legend"></ul>
     </section>
     <section>
       <h2>Summary</h2>
