@@ -27,7 +27,7 @@ from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
 from accu_tracker.export import run_export
 from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_register
-from accu_tracker.load import load_all
+from accu_tracker.load import load_tables
 from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.offsets import (
@@ -400,7 +400,7 @@ def _curate_boundaries(args: argparse.Namespace, paths: Paths) -> int:
 
 
 def _load(paths: Paths) -> int:
-    for name, count in load_all(paths).items():
+    for name, count in load_tables(paths).items():
         print(f"{name}: {count}")
     return 0
 
