@@ -19,6 +19,7 @@ from accu_tracker.snapshots import build, snapshot_all, snapshot_offsets
 from tests.fixture_root import (
     BOUNDARIES_AS_OF,
     BOUNDARIES_FILENAME,
+    OFFSET_VEGETATION_CSV,
     REGISTER_SNAPSHOTS,
     build_fixture_root,
     lay_offsets_snapshots,
@@ -78,6 +79,7 @@ def offsets_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     for as_of in as_ofs:
         curate_offsets(paths, as_of)
     curate_offset_accu_overlap(paths)
+    write_vegetation_parquet(paths.offset_vegetation_trend, OFFSET_VEGETATION_CSV)
     load_all(paths)
     snapshot_all(paths)
     snapshot_offsets(paths)

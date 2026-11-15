@@ -113,6 +113,7 @@ def test_offsets_run_writes_the_offset_file_and_leaves_the_accu_file_alone(
 ) -> None:
     shutil.copytree(offsets_warehouse.root, tmp_path / "root")
     paths = Paths(root=tmp_path / "root")
+    paths.offset_vegetation_trend.unlink(missing_ok=True)
     accu_bytes = paths.vegetation_trend.read_bytes()
     accu_mtime = paths.vegetation_trend.stat().st_mtime_ns
     real_run = s2_trend.run

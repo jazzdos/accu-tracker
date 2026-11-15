@@ -356,3 +356,138 @@ models:
         tests:
           - not_null:
               config: {tags: [offsets]}
+
+  - name: fct_offset_vegetation_trend
+    description: >-
+      One row per offset and year: annual NDVI statistics over the valid pixels of all the offset's
+      load units, and the extent they were masked to. Offset-years that failed in
+      `accu-tracker s2 run --subject offsets` (status 'failed') are excluded; they stay in
+      raw.offset_vegetation_trend. Uniqueness of (offset_id, year) is checked by the singular test
+      assert_one_offset_vegetation_trend_row_per_offset_year.
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id).
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: year
+        description: >-
+          Calendar year of the August to October window.
+      - name: extent
+        description: >-
+          Name of the geometry the pixels were masked to.
+      - name: load_units
+        description: >-
+          Number of load units pooled into the offset-year.
+      - name: ndvi_median
+        description: >-
+          Median NDVI of the pooled valid pixels; null when no pixel was valid.
+      - name: ndvi_mean
+        description: >-
+          Mean NDVI of the pooled valid pixels; null when no pixel was valid.
+      - name: valid_fraction
+        description: >-
+          Share of the offset's pixels that were valid, between 0 and 1.
+      - name: pixel_count
+        description: >-
+          Number of 10 m pixels inside the offset geometry on the EPSG:3577 grid.
+      - name: valid_pixels
+        description: >-
+          Number of those pixels that were clear in the observations used.
+      - name: observation_count
+        description: >-
+          Number of clear Sentinel-2 observations in the window.
+      - name: item_ids
+        description: >-
+          Identifiers of the scenes used.
+      - name: crs
+        description: >-
+          Operation CRS of the grid; EPSG:3577 (GDA94 / Australian Albers).
+      - name: resolution_m
+        description: >-
+          Grid resolution in metres.
+      - name: window_start
+        description: >-
+          First day of the compositing window.
+      - name: window_end
+        description: >-
+          Last day of the compositing window.
+      - name: run_at
+        description: >-
+          Timestamp of the `accu-tracker s2 run` that wrote the row.
+
+  - name: fct_offset_vegetation_summary
+    description: >-
+      One row per current offset in dim_offset, measured or not. slope_per_year is a Theil-Sen
+      slope (median of pairwise slopes of annual median NDVI), unlike the least-squares slope the
+      site map computes for ACCU projects. The series is the years at or after the decision year,
+      or all years when there is no decision year (the placeholder date 2100-01-01 gives none);
+      years with fewer than var min_observations (3) clear observations are dropped. trend_class
+      uses the threshold var offset_trend_threshold (0.005 NDVI per year, strict, with a 1e-9
+      tolerance) and is 'none' when fewer than two years remain. is_small_site uses var
+      offset_min_pixels, whose default of 20 is provisional until the first real snapshot is
+      profiled, and is null when there is no pixel_count. no_trend_reason is null when a trend
+      exists and otherwise one of fund_only (the only offset type is Offset funds), no_geometry
+      (no polygon in the latest snapshot), not_measured (no result rows, or only failed rows
+      without a no-valid-pixels failure), no_valid_pixels (every result row failed and one failed
+      for lack of valid pixels) or too_few_years (some usable years, but fewer than two). The
+      first measured year is 2017 (accu_tracker.budget.YEARS), so an offset decided in 2017 or
+      earlier has no years before the decision and a null mean_before.
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id) of the current offset.
+        tests:
+          - unique:
+              config: {tags: [offsets]}
+          - not_null:
+              config: {tags: [offsets]}
+      - name: decision_year
+        description: >-
+          Year of the decision date; null for the 2100-01-01 placeholder and when there is no date.
+      - name: slope_per_year
+        description: >-
+          Theil-Sen slope of annual median NDVI per year over the series; null when fewer than two
+          years remain.
+      - name: n_years
+        description: >-
+          Number of usable years in the series; 0 when none.
+      - name: mean_before
+        description: >-
+          Mean of the annual median NDVI over usable years before the decision year; null when the
+          offset has no decision year or no usable year before it.
+      - name: mean_after
+        description: >-
+          Mean of the annual median NDVI over the series; null when it has no years.
+      - name: pixel_count
+        description: >-
+          Largest pixel_count over the offset's years that succeeded; null when none did.
+      - name: is_small_site
+        description: >-
+          True when pixel_count is below var offset_min_pixels; null when pixel_count is null.
+      - name: trend_class
+        description: >-
+          'rising' when slope_per_year exceeds the threshold, 'falling' when it is below minus the
+          threshold, 'flat' otherwise, and 'none' when n_years is below 2.
+        tests:
+          - accepted_values:
+              values: ['rising', 'falling', 'flat', 'none']
+              config: {tags: [offsets]}
+      - name: no_trend_reason
+        description: >-
+          Why there is no trend: fund_only, no_geometry, not_measured, no_valid_pixels or
+          too_few_years, checked in that order; null when n_years is 2 or more.
+        tests:
+          - accepted_values:
+              values: ['fund_only', 'no_geometry', 'not_measured', 'no_valid_pixels', 'too_few_years']
+              config: {tags: [offsets]}
+      - name: offset_type
+        description: >-
+          Offset type from dim_offset (current row); comma-separated tokens, null when blank.
+      - name: statutory_part
+        description: >-
+          Statutory part from stg_offsets at the latest snapshot containing the offset.
+      - name: offset_bioregions
+        description: >-
+          Bioregions of the offset from stg_offsets at the latest snapshot containing the offset.

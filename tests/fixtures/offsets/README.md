@@ -6,6 +6,7 @@ This fixture is invented. It holds no real WA Offsets Register record. It copies
 
 - `make_offsets_fixture.py`: the generator. Its output is byte-deterministic (compact JSON, fixed key order, trailing newline, no timestamps, a fixed-seed `random.Random` used only for the snapshot 2 coordinate noise).
 - `2026-10-15/` and `2026-11-15/`: one folder per snapshot (as_of date). Each holds `count.json` (`{"count": 14}`), `page-0001.json` (8 features, `exceededTransferLimit` true) and `page-0002.json` (6 features, no `exceededTransferLimit` key). Features are ordered by `objectid`.
+- `offset_vegetation_trend.csv`: made-up annual NDVI statistics per offset in the `curated/offset_vegetation_trend.parquet` layout (`project_id` holds the offset ID, `extent` is `offset_site`), with a few failed years; it matches no real imagery and is loaded only by the `offsets_warehouse` fixture and the offsets load tests.
 
 ## Scenario
 
