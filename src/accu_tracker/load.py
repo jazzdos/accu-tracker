@@ -16,13 +16,16 @@ the whole load with an error naming the file and the missing columns, and the tr
 back. ``raw.offset_accu_overlap`` holds the geometry-only overlap pairs from
 ``curated/offset_accu_overlap.parquet`` and is created empty when that file is absent; the same
 column check applies to it. Extension auto-install and auto-load are switched off so nothing
-reaches the network (metered connection).
+reaches the network (metered connection). ``load_accu_tables`` and ``load_offsets_tables``
+each load their own four tables in their own transaction, and the ACCU part reads no offsets
+file. ``load_tables`` loads all eight in one transaction.
 """
 
 from __future__ import annotations
 
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import duckdb
@@ -305,26 +308,30 @@ def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
     return int(row[0]) if row else 0
 
 
-def load_tables(paths: Paths) -> dict[str, int]:
-    """(Re)build every ``raw`` table from the data root in one transaction; returns row counts.
+ACCU_LOADERS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection, Paths], int]], ...] = (
+    ("register_snapshots", load_register),
+    ("boundaries", load_boundaries),
+    ("cea", load_cea),
+    ("vegetation_trend", load_vegetation_trend),
+)
+OFFSETS_LOADERS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection, Paths], int]], ...] = (
+    ("offsets_rows", load_offsets_rows),
+    ("offset_geometry", load_offset_geometry),
+    ("offset_accu_overlap", load_offset_accu_overlap),
+    ("offset_vegetation_trend", load_offset_vegetation_trend),
+)
 
-    Any failure rolls back, so ``raw`` keeps the previous load and dbt never sees a half-built
-    schema.
-    """
+
+def _load_in_one_transaction(
+    paths: Paths,
+    loaders: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection, Paths], int]], ...],
+) -> dict[str, int]:
+    """Run ``loaders`` in order inside one transaction; any failure rolls all of them back."""
     con = connect(paths)
     try:
         con.begin()
         try:
-            counts = {
-                "register_snapshots": load_register(con, paths),
-                "boundaries": load_boundaries(con, paths),
-                "cea": load_cea(con, paths),
-                "vegetation_trend": load_vegetation_trend(con, paths),
-                "offsets_rows": load_offsets_rows(con, paths),
-                "offset_geometry": load_offset_geometry(con, paths),
-                "offset_accu_overlap": load_offset_accu_overlap(con, paths),
-                "offset_vegetation_trend": load_offset_vegetation_trend(con, paths),
-            }
+            counts = {name: loader(con, paths) for name, loader in loaders}
         except BaseException:
             con.rollback()
             raise
@@ -332,6 +339,29 @@ def load_tables(paths: Paths) -> dict[str, int]:
         return counts
     finally:
         con.close()
+
+
+def load_tables(paths: Paths) -> dict[str, int]:
+    """(Re)build every ``raw`` table from the data root in one transaction; returns row counts.
+
+    Any failure rolls back, so ``raw`` keeps the previous load and dbt never sees a half-built
+    schema.
+    """
+    return _load_in_one_transaction(paths, (*ACCU_LOADERS, *OFFSETS_LOADERS))
+
+
+def load_accu_tables(paths: Paths) -> dict[str, int]:
+    """(Re)build only the four ACCU ``raw`` tables in one transaction; returns row counts.
+
+    Nothing under ``curated/offsets/`` and neither offsets parquet file is opened, so an
+    unreadable offsets file cannot fail this load, and existing offsets tables are left as they are.
+    """
+    return _load_in_one_transaction(paths, ACCU_LOADERS)
+
+
+def load_offsets_tables(paths: Paths) -> dict[str, int]:
+    """(Re)build only the four offsets ``raw`` tables in one transaction; returns row counts."""
+    return _load_in_one_transaction(paths, OFFSETS_LOADERS)
 
 
 LOAD_ALL_KEYS = ("register_snapshots", "boundaries", "cea", "vegetation_trend")

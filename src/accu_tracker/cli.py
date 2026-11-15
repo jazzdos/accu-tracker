@@ -10,6 +10,7 @@ chunk at one worker inside ``--memory-gb``, or ``--threads`` above 1 with a ``lo
 has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 ``--subject offsets`` runs the same engine on current WA offset sites and writes
 ``curated/offset_vegetation_trend.parquet`` instead of the ACCU results file.
+``monthly --offsets`` exits 4 when an offsets step fails.
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
         "monthly",
         help=(
             "refresh everything: ingest, curate, load, dbt snapshot-all, dbt build, "
-            "optionally export and upload"
+            "optionally export and upload and the WA offsets register"
         ),
     )
     monthly.add_argument("--yes", action="store_true", help="allow the downloads")
@@ -162,6 +163,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="after dbt build, export and upload "
         "(needs ACCU_TRACKER_UPLOAD_BUCKET and ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION)",
+    )
+    monthly.add_argument(
+        "--offsets",
+        action="store_true",
+        help="after the ACCU steps (and export and upload with --publish) ingest, curate, load, "
+        "replay and build the WA offsets register; an offsets failure exits 4 and the ACCU "
+        "outputs of the run stand",
     )
     monthly.add_argument("--sources", type=Path, default=SOURCES_MD)
     monthly.add_argument("--project-dir", type=Path, default=PROJECT_DIR)
@@ -458,7 +466,11 @@ def _monthly(args: argparse.Namespace, paths: Paths) -> int:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2
     steps = default_steps(
-        paths, sources_md=args.sources, project_dir=args.project_dir, publish=args.publish
+        paths,
+        sources_md=args.sources,
+        project_dir=args.project_dir,
+        publish=args.publish,
+        offsets=args.offsets,
     )
     return run_monthly(paths, fetch=http_fetch, steps=steps)
 

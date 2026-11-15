@@ -192,3 +192,38 @@ def test_findings_has_one_st_8c74_row() -> None:
     assert len(rows) == 1
     for name in ("fct_offset_vegetation_summary", "Theil-Sen", "offset_vegetation_trend"):
         assert name in rows[0]
+
+
+MONTHLY_OFFSETS_STEPS = (
+    "ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets"
+)
+
+
+def test_readme_documents_monthly_offsets() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "--offsets",
+        MONTHLY_OFFSETS_STEPS,
+        "exits 4",
+        "exits 1",
+        "--exclude tag:offsets",
+        "--select tag:offsets",
+        "monthly-offsets-build.json",
+    ):
+        assert name in text
+
+
+def test_agents_documents_monthly_offsets() -> None:
+    text = AGENTS.read_text(encoding="utf-8")
+    for name in ("--offsets", MONTHLY_OFFSETS_STEPS, "exits 4"):
+        assert name in text
+
+
+def test_findings_has_one_st_e8d2_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-e8d2 |")
+    ]
+    assert len(rows) == 1
+    assert "--offsets" in rows[0]
