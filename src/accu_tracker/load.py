@@ -13,8 +13,10 @@ has run. ``raw.offsets_rows`` and ``raw.offset_geometry`` hold the curated WA of
 per-offset geometry summaries, also without geometry, and are empty until
 ``accu-tracker curate offsets`` has run; a curated offsets file that lacks an expected column fails
 the whole load with an error naming the file and the missing columns, and the transaction rolls
-back. Extension auto-install and auto-load are switched off so nothing reaches the network
-(metered connection).
+back. ``raw.offset_accu_overlap`` holds the geometry-only overlap pairs from
+``curated/offset_accu_overlap.parquet`` and is created empty when that file is absent; the same
+column check applies to it. Extension auto-install and auto-load are switched off so nothing
+reaches the network (metered connection).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from pathlib import Path
 import duckdb
 
 from accu_tracker.config import Paths
-from accu_tracker.offsets import EXPECTED_FIELDS, GEOMETRY_COLUMNS, ROWS_COLUMNS
+from accu_tracker.offsets import EXPECTED_FIELDS, GEOMETRY_COLUMNS, OVERLAP_COLUMNS, ROWS_COLUMNS
 from accu_tracker.schema import (
     REGISTER_COLUMNS,
     check_header,
@@ -107,6 +109,21 @@ create or replace table raw.offset_geometry (
     computed_area_ha double,
     area_crs varchar,
     geometry_fingerprint varchar
+)
+"""
+OFFSET_ACCU_OVERLAP_DDL = """
+create or replace table raw.offset_accu_overlap (
+    offset_id varchar,
+    project_id varchar,
+    overlap_ha double,
+    share_of_offset double,
+    share_of_project double,
+    touches_cea boolean,
+    cea_overlap_ha double,
+    is_sliver boolean,
+    offsets_as_of date,
+    boundaries_as_of date,
+    area_crs varchar
 )
 """
 GEOMETRY_TABLE_COLUMNS = tuple(name for name in GEOMETRY_COLUMNS if name != "geometry")
@@ -236,6 +253,23 @@ def load_offset_geometry(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     return _count(con, "raw.offset_geometry")
 
 
+def load_offset_accu_overlap(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(OFFSET_ACCU_OVERLAP_DDL)
+    file = paths.offset_accu_overlap_parquet
+    if file.is_file():
+        present = con.sql(f"select * from read_parquet({_literal(file)}) limit 0").columns
+        missing = [name for name in OVERLAP_COLUMNS if name not in present]
+        if missing:
+            raise ValueError(f"{file}: missing columns {missing!r}")
+        selected = ", ".join(name for name in OVERLAP_COLUMNS if not name.endswith("_as_of"))
+        con.execute(
+            "insert into raw.offset_accu_overlap by name "
+            f"select {selected}, offsets_as_of::date as offsets_as_of, "
+            f"boundaries_as_of::date as boundaries_as_of from read_parquet({_literal(file)})"
+        )
+    return _count(con, "raw.offset_accu_overlap")
+
+
 def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
     row = con.sql(f"select count(*) from {table}").fetchone()
     return int(row[0]) if row else 0
@@ -258,6 +292,7 @@ def load_tables(paths: Paths) -> dict[str, int]:
                 "vegetation_trend": load_vegetation_trend(con, paths),
                 "offsets_rows": load_offsets_rows(con, paths),
                 "offset_geometry": load_offset_geometry(con, paths),
+                "offset_accu_overlap": load_offset_accu_overlap(con, paths),
             }
         except BaseException:
             con.rollback()

@@ -131,6 +131,20 @@ the var `offset_mass_change_min_count` (default 25) and exceed the var
 `offset_mass_change_min_share` (default 0.05) of the offsets compared. With one snapshot it returns
 nothing. A plain `dbt build` runs the test, and a warning does not fail the build.
 
+`accu-tracker curate offsets` also writes `curated/offset_accu_overlap.parquet`, the latest state,
+rewritten on each run: one row per offset and ACCU project pair whose polygons share positive area,
+from the latest curated offsets geometry and the latest curated boundaries. Both inputs are asserted
+as EPSG:7844 and the areas are computed in EPSG:3577. The columns are `offset_id`, `project_id`,
+`overlap_ha`, `share_of_offset`, `share_of_project`, `touches_cea`, `cea_overlap_ha`, `is_sliver`,
+`offsets_as_of`, `boundaries_as_of` and `area_crs`. An overlap below 0.01 ha (one 10 m pixel) is
+kept with `is_sliver` true. `touches_cea` and `cea_overlap_ha` are null without
+`curated/cea.parquet` or when the project has no CEA polygon. With no curated boundaries the table
+is written empty and the command says why. `accu-tracker load` creates `raw.offset_accu_overlap`
+(empty when the file is absent), and `marts.fct_offset_accu_overlap` (tag `offsets`) adds the
+project name (from the boundaries snapshot at `boundaries_as_of`), method family, offset type and
+statutory part. `method_family` is null until the register marts are built, so after
+`dbt build --select tag:offsets` alone it is null on every row. The table states geometry only.
+
 `accu-tracker s2 estimate` and `accu-tracker s2 run` take `--subject accu|offsets`, default `accu`;
 without the flag they behave as before. `--subject offsets` measures WA offset sites. The subject
 set comes from `s2_trend.load_offset_subset`: every current offset in `marts.dim_offset` whose type

@@ -20,6 +20,14 @@ requests and stores nothing. Nothing here reaches the network unless the caller 
 and a geometry file (``geometry/<as_of>.parquet``, one dissolved geometry per offset in
 EPSG:7844 with its area in hectares measured in EPSG:3577 and a coordinate fingerprint). All
 checks run before anything is written.
+
+``curate_offset_accu_overlap`` writes ``curated/offset_accu_overlap.parquet``: one row for each
+pair of a current offset (latest geometry file) and an ACCU project (latest curated boundaries)
+whose polygons share positive area. It states geometry only: the overlap in hectares measured
+in EPSG:3577, the overlap as a share of the offset and of the project, whether the overlap
+touches the project's CEA polygons (null without a CEA file or CEA polygon for the project)
+and whether the overlap is under one 10 m pixel. Pairs that only touch along an edge or at a
+point get no row. The file is rewritten on every run and keeps no history.
 """
 
 from __future__ import annotations
@@ -38,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 import geopandas as gpd
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pyogrio
@@ -46,6 +55,7 @@ from geoframe.crs import expect_epsg
 
 from accu_tracker.boundaries import area_ha_3577, repair_geometries
 from accu_tracker.budget import format_bytes
+from accu_tracker.cea import latest_boundaries_path
 from accu_tracker.config import OFFSETS_SNAPSHOT_FILENAME, Paths
 from accu_tracker.fetchlog import record_fetch
 from accu_tracker.ingest import Fetch, Snapshot, _today, validate_as_of
@@ -618,4 +628,202 @@ def curate_offsets(paths: Paths, as_of: str) -> OffsetsCurated:
         repaired=int(geometry_frame["repaired_count"].sum()),
         rows_path=rows_path,
         geometry_path=geometry_path,
+    )
+
+
+OVERLAP_COLUMNS: tuple[str, ...] = (
+    "offset_id",
+    "project_id",
+    "overlap_ha",
+    "share_of_offset",
+    "share_of_project",
+    "touches_cea",
+    "cea_overlap_ha",
+    "is_sliver",
+    "offsets_as_of",
+    "boundaries_as_of",
+    "area_crs",
+)
+SLIVER_HA = 0.01
+"""One 10 m Sentinel-2 pixel in hectares: an overlap below this is flagged as a sliver."""
+_SQUARE_METRES_PER_HA = 10_000
+_OVERLAP_SCHEMA = pa.schema(
+    [
+        ("offset_id", pa.string()),
+        ("project_id", pa.string()),
+        ("overlap_ha", pa.float64()),
+        ("share_of_offset", pa.float64()),
+        ("share_of_project", pa.float64()),
+        ("touches_cea", pa.bool_()),
+        ("cea_overlap_ha", pa.float64()),
+        ("is_sliver", pa.bool_()),
+        ("offsets_as_of", pa.string()),
+        ("boundaries_as_of", pa.string()),
+        ("area_crs", pa.string()),
+    ]
+)
+
+
+def _in_area_crs(frame: gpd.GeoDataFrame, id_column: str, label: str) -> gpd.GeoDataFrame:
+    expect_epsg(frame.crs, OFFSETS_EPSG)
+    if frame[id_column].duplicated().any():
+        raise ValueError(f"{label} {id_column} is not unique")
+    projected = frame.to_crs(AREA_EPSG)
+    expect_epsg(projected.crs, AREA_EPSG)
+    return projected
+
+
+def offset_accu_overlap(
+    offsets: gpd.GeoDataFrame,
+    boundaries: gpd.GeoDataFrame,
+    cea: gpd.GeoDataFrame | None,
+    *,
+    offsets_as_of: str,
+    boundaries_as_of: str,
+) -> pd.DataFrame:
+    """Pairs of an offset and an ACCU project whose polygons share positive area.
+
+    All inputs are EPSG:7844 and are measured in EPSG:3577. ``cea`` is optional; without it,
+    or for a project with no CEA polygon, ``touches_cea`` and ``cea_overlap_ha`` are null.
+    Pairs that only share an edge or a point get no row.
+    """
+    offset_area = _in_area_crs(offsets, "offset_id", "offsets")
+    project_area = _in_area_crs(boundaries, "project_id", "boundaries")
+    cea_unions: dict[str, shapely.Geometry] = {}
+    if cea is not None:
+        expect_epsg(cea.crs, OFFSETS_EPSG)
+        cea_area = cea.to_crs(AREA_EPSG)
+        expect_epsg(cea_area.crs, AREA_EPSG)
+        for project_id, group in cea_area.groupby("project_id"):
+            cea_unions[str(project_id)] = shapely.union_all(list(group.geometry))
+
+    offset_ids = offset_area["offset_id"].tolist()
+    project_ids = project_area["project_id"].tolist()
+    offset_geometries = list(offset_area.geometry)
+    project_geometries = list(project_area.geometry)
+    tree = shapely.STRtree(project_geometries)
+    offset_positions, project_positions = tree.query(offset_geometries, predicate="intersects")
+
+    records: list[dict[str, Any]] = []
+    for offset_position, project_position in zip(
+        offset_positions.tolist(), project_positions.tolist(), strict=True
+    ):
+        offset_geometry = offset_geometries[offset_position]
+        project_geometry = project_geometries[project_position]
+        shared = shapely.intersection(offset_geometry, project_geometry)
+        if shared.area <= 0:
+            continue
+        overlap_ha = shared.area / _SQUARE_METRES_PER_HA
+        project_id = project_ids[project_position]
+        touches_cea: bool | None = None
+        cea_overlap_ha = float("nan")
+        if project_id in cea_unions:
+            cea_overlap_ha = (
+                shapely.intersection(shared, cea_unions[project_id]).area / _SQUARE_METRES_PER_HA
+            )
+            touches_cea = cea_overlap_ha > 0
+        records.append(
+            {
+                "offset_id": offset_ids[offset_position],
+                "project_id": project_id,
+                "overlap_ha": overlap_ha,
+                "share_of_offset": min(
+                    overlap_ha / (offset_geometry.area / _SQUARE_METRES_PER_HA), 1.0
+                ),
+                "share_of_project": min(
+                    overlap_ha / (project_geometry.area / _SQUARE_METRES_PER_HA), 1.0
+                ),
+                "touches_cea": touches_cea,
+                "cea_overlap_ha": cea_overlap_ha,
+                "is_sliver": overlap_ha < SLIVER_HA,
+                "offsets_as_of": offsets_as_of,
+                "boundaries_as_of": boundaries_as_of,
+                "area_crs": f"EPSG:{AREA_EPSG}",
+            }
+        )
+    result = pd.DataFrame(records, columns=list(OVERLAP_COLUMNS))
+    result = result.astype(
+        {
+            "overlap_ha": "float64",
+            "share_of_offset": "float64",
+            "share_of_project": "float64",
+            "touches_cea": "boolean",
+            "cea_overlap_ha": "float64",
+            "is_sliver": "bool",
+        }
+    )
+    order = {offset_id: rank for rank, offset_id in enumerate(_offset_order(result["offset_id"]))}
+    result = result.assign(_rank=result["offset_id"].map(order))
+    result = result.sort_values(["_rank", "project_id"]).drop(columns="_rank")
+    return result.reset_index(drop=True)
+
+
+@dataclass(frozen=True)
+class OverlapCurated:
+    path: Path
+    pairs: int
+    offsets_as_of: str
+    boundaries_as_of: str | None
+    cea_used: bool
+    boundaries_folder: Path
+
+    def summary(self) -> str:
+        if self.boundaries_as_of is None:
+            return (
+                f"offset overlap: no curated boundaries under {self.boundaries_folder}; "
+                f"wrote an empty table (run accu-tracker curate boundaries) -> {self.path}"
+            )
+        cea = "CEA used" if self.cea_used else "no CEA file"
+        return (
+            f"offset overlap: {self.pairs} pairs (offsets {self.offsets_as_of}, "
+            f"boundaries {self.boundaries_as_of}, {cea}) -> {self.path}"
+        )
+
+
+def curate_offset_accu_overlap(paths: Paths) -> OverlapCurated:
+    """Write ``curated/offset_accu_overlap.parquet`` from the latest offsets and boundaries.
+
+    The file holds the latest state only and is rewritten on every call. Without curated
+    boundaries it is written with no rows.
+    """
+    geometry_folder = paths.offsets_curated / "geometry"
+    geometry_files = sorted(geometry_folder.glob("*.parquet"))
+    if not geometry_files:
+        raise FileNotFoundError(f"no curated offsets geometry under {geometry_folder}")
+    offsets_path = geometry_files[-1]
+    offsets_as_of = offsets_path.stem
+    boundaries_path = latest_boundaries_path(paths)
+    target = paths.offset_accu_overlap_parquet
+    cea_used = False
+    if boundaries_path is None:
+        result = pd.DataFrame(columns=list(OVERLAP_COLUMNS))
+        boundaries_as_of = None
+    else:
+        boundaries_as_of = boundaries_path.stem
+        offsets = gpd.read_parquet(offsets_path, columns=["offset_id", "geometry"])
+        boundaries = gpd.read_parquet(boundaries_path, columns=["project_id", "geometry"])
+        cea = None
+        if paths.cea_parquet.exists():
+            cea = gpd.read_parquet(paths.cea_parquet, columns=["project_id", "geometry"])
+            cea_used = True
+        result = offset_accu_overlap(
+            offsets,
+            boundaries,
+            cea,
+            offsets_as_of=offsets_as_of,
+            boundaries_as_of=boundaries_as_of,
+        )
+    table = pa.Table.from_pandas(result, schema=_OVERLAP_SCHEMA, preserve_index=False)
+    _replace_atomically(
+        target,
+        # pyarrow ships incomplete type stubs for write_table
+        lambda path: pq.write_table(table, path),  # type: ignore[no-untyped-call]
+    )
+    return OverlapCurated(
+        path=target,
+        pairs=len(result),
+        offsets_as_of=offsets_as_of,
+        boundaries_as_of=boundaries_as_of,
+        cea_used=cea_used,
+        boundaries_folder=paths.boundaries_curated,
     )

@@ -14,7 +14,7 @@ from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import load_all
-from accu_tracker.offsets import curate_offsets
+from accu_tracker.offsets import curate_offset_accu_overlap, curate_offsets
 from accu_tracker.snapshots import build, snapshot_all, snapshot_offsets
 from tests.fixture_root import (
     BOUNDARIES_AS_OF,
@@ -77,6 +77,7 @@ def offsets_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     lay_offsets_snapshots(root, as_ofs)
     for as_of in as_ofs:
         curate_offsets(paths, as_of)
+    curate_offset_accu_overlap(paths)
     load_all(paths)
     snapshot_all(paths)
     snapshot_offsets(paths)

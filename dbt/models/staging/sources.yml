@@ -33,3 +33,8 @@ sources:
           hectares measured in area_crs and a geometry fingerprint, written by
           `accu-tracker curate offsets`. The geometry column is not loaded. Empty until offsets
           are curated.
+      - name: offset_accu_overlap
+        description: >-
+          One row per offset and ACCU project pair whose polygons intersect, written by
+          `accu-tracker curate offsets` and loaded by `accu-tracker load`. Geometry only. Empty
+          until then.

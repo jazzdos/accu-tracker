@@ -247,6 +247,80 @@ models:
         description: >-
           Bioregions of the offset as carried by stg_offsets.
 
+  - name: fct_offset_accu_overlap
+    description: >-
+      States geometry only: one row per pair of an offset polygon and an ACCU project polygon that
+      share positive area, with the shared area measured in EPSG:3577 and its shares of the offset
+      and of the project. It states no other relationship between the two. Built from the latest curated
+      offsets geometry and the latest curated boundaries; empty until both are curated.
+    tests:
+      - unique:
+          column_name: "cast(offset_id as varchar) || ':' || project_id"
+          config: {tags: [offsets]}
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id).
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: project_id
+        description: >-
+          ACCU project identifier of the project polygon.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: overlap_ha
+        description: >-
+          Area in hectares shared by the offset polygon and the project polygon, measured in area_crs.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: share_of_offset
+        description: >-
+          overlap_ha divided by the area of the offset geometry, between 0 and 1.
+      - name: share_of_project
+        description: >-
+          overlap_ha divided by the area of the project polygon, between 0 and 1.
+      - name: touches_cea
+        description: >-
+          True when the shared area also lies inside the CEA polygons of the project, false when it
+          does not; null without a curated CEA file or when the project has no CEA polygon.
+      - name: cea_overlap_ha
+        description: >-
+          Hectares of the shared area that lie inside the CEA polygons of the project, measured in
+          area_crs; null under the same conditions as touches_cea.
+      - name: is_sliver
+        description: >-
+          True when overlap_ha is below 0.01 (one 10 m pixel). Slivers are kept.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offsets_as_of
+        description: >-
+          Snapshot date of the offsets geometry used.
+      - name: boundaries_as_of
+        description: >-
+          Snapshot date of the curated boundaries used.
+      - name: area_crs
+        description: >-
+          CRS in which the areas are measured; EPSG:3577 (GDA94 / Australian Albers).
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: project_name
+        description: >-
+          Project name from the curated boundaries snapshot at boundaries_as_of; null when the project is not in it.
+      - name: method_family
+        description: >-
+          Method family of the project from dim_method through fct_project_area; null when the project has none, and null for every row until the register marts are built (an offsets-only build).
+      - name: offset_type
+        description: >-
+          Offset type from stg_offsets at offsets_as_of; null when blank.
+      - name: statutory_part
+        description: >-
+          Statutory part from stg_offsets at offsets_as_of; null when blank.
+
   - name: fct_offset_changes
     description: >-
       Offset changes at the latest offsets snapshot, in the shape of fct_register_changes: one row

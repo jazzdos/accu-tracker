@@ -35,6 +35,7 @@ from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
 from accu_tracker.offsets import (
     DEFAULT_PAGE_SIZE,
+    curate_offset_accu_overlap,
     curate_offsets,
     estimate_offsets,
     ingest_offsets,
@@ -133,7 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     curate_offsets_sub = curate_group.add_parser(
         "offsets",
         help=(
-            "raw offsets pages to one repaired geometry, EPSG:3577 area and fingerprint per offset"
+            "raw offsets pages to one repaired geometry, EPSG:3577 area and fingerprint per "
+            "offset, then the offset and ACCU project overlap table"
         ),
     )
     curate_offsets_sub.add_argument(
@@ -392,6 +394,7 @@ def _curate_offsets(args: argparse.Namespace, paths: Paths) -> int:
         )
         return 1
     print(curate_offsets(paths, as_of).summary())
+    print(curate_offset_accu_overlap(paths).summary())
     return 0
 
 
