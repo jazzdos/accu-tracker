@@ -201,3 +201,84 @@ models:
         tests:
           - not_null:
               config: {tags: [offsets]}
+
+  - name: fct_offset_area
+    description: >-
+      One row per offsets snapshot (as_of) and offset_id: the area stated in the register against
+      the area computed from the repaired dissolved geometry. The two are not required to agree,
+      because some polygons may not be managed sites; the relationship is reconciled when the
+      first real snapshot is profiled.
+    columns:
+      - name: as_of
+        description: >-
+          Offsets snapshot date.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id).
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: stated_area_ha
+        description: >-
+          Offset area in hectares as stated in the register (o_area); null when blank or not numeric.
+      - name: computed_area_ha
+        description: >-
+          Area in hectares of the repaired dissolved offset geometry, measured in area_crs.
+      - name: area_crs
+        description: >-
+          CRS in which computed_area_ha is measured; always EPSG:3577 (GDA94 / Australian Albers).
+        tests:
+          - accepted_values:
+              values: ['EPSG:3577']
+              config: {tags: [offsets]}
+      - name: area_ratio
+        description: >-
+          computed_area_ha divided by stated_area_ha; null when no area is stated.
+      - name: polygon_count
+        description: >-
+          Number of source polygons dissolved into the offset geometry.
+      - name: repaired_count
+        description: >-
+          Number of those polygons that were invalid and repaired before dissolving.
+      - name: offset_bioregions
+        description: >-
+          Bioregions of the offset as carried by stg_offsets.
+
+  - name: fct_offset_changes
+    description: >-
+      Offset changes at the latest offsets snapshot, in the shape of fct_register_changes: one row
+      per offset whose dim_offset history started or ended on that as_of. An offset that returns
+      after a gap is reported as new.
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id).
+        tests:
+          - unique:
+              config: {tags: [offsets]}
+          - not_null:
+              config: {tags: [offsets]}
+      - name: project_name
+        description: >-
+          Project name of the offset; for a removed offset, the name on its last row.
+      - name: change_type
+        description: >-
+          'new' when the offset has a row starting at the latest snapshot and none ending there,
+          'removed' when it has a row ending there and none starting, 'changed' when it has both.
+        tests:
+          - accepted_values:
+              values: ['new', 'changed', 'removed']
+              config: {tags: [offsets]}
+      - name: changed_columns
+        description: >-
+          For a changed offset, the comma-separated tracked columns (var offset_tracked_columns)
+          whose values differ between the ended and started rows; empty for new and removed.
+      - name: as_of
+        description: >-
+          Latest offsets snapshot date, the one the changes are measured at.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}

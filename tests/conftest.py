@@ -14,12 +14,14 @@ from accu_tracker.cea import curate_cea
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import load_all
-from accu_tracker.snapshots import build, snapshot_all
+from accu_tracker.offsets import curate_offsets
+from accu_tracker.snapshots import build, snapshot_all, snapshot_offsets
 from tests.fixture_root import (
     BOUNDARIES_AS_OF,
     BOUNDARIES_FILENAME,
     REGISTER_SNAPSHOTS,
     build_fixture_root,
+    lay_offsets_snapshots,
     write_boundary_zip,
     write_vegetation_parquet,
 )
@@ -58,6 +60,33 @@ def cea_paths(warehouse: Paths, tmp_path_factory: pytest.TempPathFactory) -> Pat
 @pytest.fixture
 def query(warehouse: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     con = duckdb.connect(str(warehouse.duckdb), read_only=True)
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+@pytest.fixture(scope="session")
+def offsets_warehouse(tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """Fixture root with both offsets snapshots curated, loaded, replayed and built."""
+    root = build_fixture_root(tmp_path_factory.mktemp("accu-offsets"))
+    paths = Paths(root=root)
+    zip_path = paths.raw / "boundaries" / BOUNDARIES_AS_OF / BOUNDARIES_FILENAME
+    curate(zip_path, BOUNDARIES_AS_OF, paths.boundaries_parquet(BOUNDARIES_AS_OF))
+    as_ofs = ("2026-10-15", "2026-11-15")
+    lay_offsets_snapshots(root, as_ofs)
+    for as_of in as_ofs:
+        curate_offsets(paths, as_of)
+    load_all(paths)
+    snapshot_all(paths)
+    snapshot_offsets(paths)
+    build(paths)
+    return paths
+
+
+@pytest.fixture
+def offsets_query(offsets_warehouse: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
+    con = duckdb.connect(str(offsets_warehouse.duckdb), read_only=True)
     try:
         yield con
     finally:

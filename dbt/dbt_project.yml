@@ -19,6 +19,11 @@ vars:
   # two captures for more than this share of projects and at least this many projects.
   mass_change_min_share: 0.05
   mass_change_min_projects: 25
+  # tests/warn_offset_mass_change.sql warns when the offsets that appeared plus those that vanished,
+  # or the offsets differing on one tracked column, between the last two offsets snapshots exceed
+  # both this share and this count.
+  offset_mass_change_min_share: 0.05
+  offset_mass_change_min_count: 25
   # Register attributes that open a new history row. Read by snapshots/snap_project.sql
   # (check_cols), models/staging/stg_register_tracked.sql and
   # models/marts/fct_register_changes.sql (changed_columns).
