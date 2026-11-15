@@ -131,6 +131,26 @@ the var `offset_mass_change_min_count` (default 25) and exceed the var
 `offset_mass_change_min_share` (default 0.05) of the offsets compared. With one snapshot it returns
 nothing. A plain `dbt build` runs the test, and a warning does not fail the build.
 
+`accu-tracker s2 estimate` and `accu-tracker s2 run` take `--subject accu|offsets`, default `accu`;
+without the flag they behave as before. `--subject offsets` measures WA offset sites. The subject
+set comes from `s2_trend.load_offset_subset`: every current offset in `marts.dim_offset` whose type
+is not only `Offset funds` and that has a polygon in the latest
+`curated/offsets/geometry/<as_of>.parquet` (EPSG:7844). Each site is masked to its curated polygon
+with extent `offset_site`: `project_id` is the offset ID, `method_family` is the cleaned offset
+type, `registration_year` is the decision year (empty for the 2100-01-01 placeholder date) and
+`area_ha` is the curated `computed_area_ha` (EPSG:3577). The measurement is unchanged: DEA
+Sentinel-2 ARD at 10 m, 1 August to 31 October, 2017 to 2026, the same cloud mask and the EPSG:3577
+grid. With `--subject offsets`, `--only` takes offset IDs, and an ID outside the subset exits 1
+with `not in the offsets subset: <id>`. Results go to `curated/offset_vegetation_trend.parquet` and
+the measured-bytes report to `reports/offset_s2_bytes_<UTC>.csv`; an offsets run never reads or
+writes `curated/vegetation_trend.parquet`, and `accu-tracker load` does not load the offsets
+results file yet. `s2 run --subject offsets` without `--yes` exits 2, as for ACCU. The window suits
+the south-west, where almost all offsets are; for the few northern and arid offsets it falls in the
+dry season, and the design (`docs/plans/2026-11-15-offsets-register-design.md` section 4) records
+the bioregion elsewhere. Size the download with `s2 estimate --subject offsets`, which fetches
+nothing and prints `extent: N offset_site` and `subject: offsets, results to <path>`, and put the
+estimate to the owner before any fetch.
+
 ## Quick start
 
 ```
@@ -160,6 +180,8 @@ accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded
 accu-tracker s2 run --yes --cap-gb 500      # refuses to start (exit 2) if the estimate is over the cap, stops (exit 3) once measured GDAL raster bytes reach it; per invocation, may overshoot by one project-year; see system/README.md
 accu-tracker s2 run --yes --threads 4      # read threads per load, passed to geoframe load_ard as pool for units loaded unchunked; for units loaded in chunks it is the dask worker count (load_ard refuses pool with chunks); the cap, the bytes report and the results are unchanged; exits 2 before any search if load_ard has no pool parameter (needs geospatial-framework feature/load-ard-pool)
 accu-tracker s2 run --yes --memory-gb 4     # memory budget per load, default 4.0: a unit whose estimated peak exceeds it loads in dask chunks (never under the 512 px COG block, at most --threads workers), a unit under it loads unchunked, and a unit that cannot fit one 512 px chunk is refused (exit 2 before any search); `s2 estimate --memory-gb` prints the largest unit's expected peak, chunk edge, workers and extra-read factor; all of these are estimates, not measurements
+accu-tracker s2 estimate --subject offsets --full   # the same budget and memory plan for every current WA offset site that is not fund-only and has a curated polygon; fetches nothing
+accu-tracker s2 run --subject offsets --full --yes  # measures those sites with the same engine (extent offset_site) and writes curated/offset_vegetation_trend.parquet and reports/offset_s2_bytes_<UTC>.csv; curated/vegetation_trend.parquet is not touched
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads

@@ -8,6 +8,8 @@ download budget first so the decision is informed. ``s2 run`` exits 2 when it re
 start (no ``--yes``, estimate over the cap, a load unit that cannot fit even one block-sized
 chunk at one worker inside ``--memory-gb``, or ``--threads`` above 1 with a ``load_ard`` that
 has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
+``--subject offsets`` runs the same engine on current WA offset sites and writes
+``curated/offset_vegetation_trend.parquet`` instead of the ACCU results file.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from geoframe import dea
 
@@ -40,6 +43,7 @@ from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all, s
 from accu_tracker.wayback import ingest_wayback
 
 METERED_MESSAGE = "refusing to download on a metered connection without --yes"
+S2_SUBJECTS = ("accu", "offsets")
 
 
 def _positive_int(text: str) -> int:
@@ -196,10 +200,24 @@ def build_parser() -> argparse.ArgumentParser:
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
         sub = s2.add_parser(command)
+        sub.add_argument(
+            "--subject",
+            choices=S2_SUBJECTS,
+            default="accu",
+            help="accu is WA ACCU projects (the default); offsets is current WA offset sites "
+            "from marts.dim_offset that are not fund-only and have a curated polygon, with "
+            "results in curated/offset_vegetation_trend.parquet",
+        )
         selection = sub.add_mutually_exclusive_group()
         selection.add_argument("--sample", type=int, default=20, help="stratified sample size")
         selection.add_argument("--full", action="store_true", help="every project in the subset")
-        selection.add_argument("--only", nargs="+", default=None, metavar="PROJECT_ID")
+        selection.add_argument(
+            "--only",
+            nargs="+",
+            default=None,
+            metavar="ID",
+            help="project IDs, or offset IDs with --subject offsets",
+        )
         sub.add_argument("--years", nargs="+", type=int, default=list(budget.YEARS))
         sub.add_argument(
             "--cap-gb",
@@ -471,13 +489,15 @@ def _upload(args: argparse.Namespace, paths: Paths) -> int:
 
 
 def _select_projects(args: argparse.Namespace, paths: Paths) -> list[s2_trend.Project]:
-    projects = s2_trend.load_subset(paths)
+    offsets = args.subject == "offsets"
+    projects = s2_trend.load_offset_subset(paths) if offsets else s2_trend.load_subset(paths)
     if args.only:
         wanted = set(args.only)
         projects = [p for p in projects if p.project_id in wanted]
         missing = wanted - {p.project_id for p in projects}
         if missing:
-            raise ValueError(f"not in the subset: {', '.join(sorted(missing))}")
+            label = "offsets subset" if offsets else "subset"
+            raise ValueError(f"not in the {label}: {', '.join(sorted(missing))}")
         return projects
     if args.full:
         return projects
@@ -512,6 +532,8 @@ def _refusal_message(
 
 
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
+    offsets = args.subject == "offsets"
+    out = paths.offset_vegetation_trend if offsets else paths.vegetation_trend
     projects = _select_projects(args, paths)
     units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
     options = {
@@ -526,8 +548,12 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     # estimate is the footprint the cap guards.
     estimate = budget.estimate(units, **options)
     print(estimate.summary())
-    n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
-    print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
+    if offsets:
+        print(f"subject: offsets, results to {out}")
+        print(f"extent: {len(projects)} {s2_trend.EXTENT_OFFSET_SITE}")
+    else:
+        n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
+        print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
     memory = budget.MemoryBudget.from_gb(args.memory_gb, block_px=args.block_size)
     plans = [
         (
@@ -569,38 +595,31 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         except s2_trend.PoolUnsupported as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    prefix = "offset_s2_bytes" if offsets else "s2_bytes"
     metering = s2_trend.Metering(
         counter=s2_trend.gdal_network_counter(),
         block_size=s2_trend.read_cog_block_size,
-        report=paths.reports / f"s2_bytes_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv",
+        report=paths.reports / f"{prefix}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv",
         block_px=args.block_size,
         observations=args.observations,
         cap_bytes=estimate.cap_bytes,
     )
+    kwargs: dict[str, Any] = {"metering": metering, "threads": args.threads, "memory": memory}
+    if args.retry_failed:
+        kwargs["retry_failed"] = True
+    if offsets:
+        kwargs["out"] = out
     try:
-        if args.retry_failed:
-            written = s2_trend.run(
-                paths,
-                projects,
-                args.years,
-                retry_failed=True,
-                metering=metering,
-                threads=args.threads,
-                memory=memory,
-            )
-        else:
-            written = s2_trend.run(
-                paths, projects, args.years, metering=metering, threads=args.threads, memory=memory
-            )
+        written = s2_trend.run(paths, projects, args.years, **kwargs)
     except s2_trend.CapReached as stop:
-        print(f"wrote {stop.written} project-year rows to {paths.vegetation_trend}")
+        print(f"wrote {stop.written} project-year rows to {out}")
         print(
             f"stopped: measured {budget.format_bytes(stop.measured_bytes)} reached the cap of "
             f"{args.cap_gb} GB; {stop.not_started} project-years not started; rerun to continue",
             file=sys.stderr,
         )
         return 3
-    print(f"wrote {written} project-year rows to {paths.vegetation_trend}")
+    print(f"wrote {written} project-year rows to {out}")
     return 0
 
 

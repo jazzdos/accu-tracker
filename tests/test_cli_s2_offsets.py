@@ -1,0 +1,228 @@
+"""The ``--subject offsets`` option of ``accu-tracker s2 estimate`` and ``s2 run``."""
+
+import functools
+import re
+import shutil
+import socket
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from accu_tracker import s2_trend
+from accu_tracker.cli import METERED_MESSAGE, build_parser, main
+from accu_tracker.config import Paths
+from tests.s2_offsets_fakes import grid_load, one_item_search
+
+OFFSET_IDS = {
+    "900001",
+    "900002",
+    "900004",
+    "900005",
+    "900006",
+    "900008",
+    "900009",
+    "900010",
+    "900011",
+}
+
+
+def _listing(root: Path) -> list[tuple[str, int, int]]:
+    return sorted(
+        (p.relative_to(root).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        for p in root.rglob("*")
+        if p.is_file()
+    )
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+def _no_run(*args: Any, **kwargs: Any) -> int:
+    raise AssertionError("s2_trend.run must not be called")
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_subject_defaults_to_accu(command: str) -> None:
+    assert build_parser().parse_args(["s2", command]).subject == "accu"
+    assert build_parser().parse_args(["s2", command, "--subject", "offsets"]).subject == "offsets"
+
+
+def test_unknown_subject_is_a_usage_error() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "estimate", "--subject", "cea"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("command", ["estimate", "run"])
+def test_help_lists_the_subject(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["s2", command, "--help"])
+    out = capsys.readouterr().out
+    assert "--subject" in out
+    assert "offsets" in out
+
+
+def test_offsets_estimate_prints_the_budget_without_network(
+    offsets_warehouse: Paths,
+    no_network: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    before = _listing(offsets_warehouse.root)
+    root = str(offsets_warehouse.root)
+    assert main(["--data-root", root, "s2", "estimate", "--subject", "offsets", "--full"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "projects: 9" in lines
+    prefixes = ("load units: ", "estimated download: ", "memory budget: ", "largest unit memory: ")
+    for prefix in prefixes:
+        assert any(line.startswith(prefix) for line in lines), prefix
+    assert "extent: 9 offset_site" in lines
+    assert f"subject: offsets, results to {offsets_warehouse.offset_vegetation_trend}" in lines
+    assert _listing(offsets_warehouse.root) == before
+
+
+def test_offsets_run_without_yes_exits_2_and_writes_nothing(
+    offsets_warehouse: Paths,
+    no_network: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    before = _listing(offsets_warehouse.root)
+    root = str(offsets_warehouse.root)
+    assert main(["--data-root", root, "s2", "run", "--subject", "offsets", "--full"]) == 2
+    assert METERED_MESSAGE in capsys.readouterr().err
+    assert _listing(offsets_warehouse.root) == before
+
+
+def test_offsets_run_writes_the_offset_file_and_leaves_the_accu_file_alone(
+    offsets_warehouse: Paths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    shutil.copytree(offsets_warehouse.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+    accu_bytes = paths.vegetation_trend.read_bytes()
+    accu_mtime = paths.vegetation_trend.stat().st_mtime_ns
+    real_run = s2_trend.run
+    monkeypatch.setattr(
+        s2_trend, "run", functools.partial(real_run, search=one_item_search, load=grid_load)
+    )
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: lambda: 0)
+    monkeypatch.setattr(s2_trend, "read_cog_block_size", lambda item: (1024, 1024))
+    args = ["--data-root", str(paths.root), "s2", "run", "--subject", "offsets", "--full"]
+    assert main([*args, "--yes", "--years", "2021"]) == 0
+    frame = pd.read_parquet(paths.offset_vegetation_trend)
+    assert set(frame["extent"]) == {"offset_site"}
+    assert set(frame["project_id"].astype(str)) == OFFSET_IDS
+    assert set(frame["status"]) == {"ok"}
+    assert paths.vegetation_trend.read_bytes() == accu_bytes
+    assert paths.vegetation_trend.stat().st_mtime_ns == accu_mtime
+    reports = list(paths.reports.glob("offset_s2_bytes_*.csv"))
+    assert len(reports) == 1
+    assert re.fullmatch(r"offset_s2_bytes_\d{8}T\d{6}Z\.csv", reports[0].name)
+    assert list(paths.reports.glob("s2_bytes_*.csv")) == []
+    out = capsys.readouterr().out
+    assert f"wrote 9 project-year rows to {paths.offset_vegetation_trend}" in out
+
+
+@pytest.mark.parametrize("extra", [[], ["--retry-failed"]])
+def test_offsets_run_passes_the_offset_output_path(
+    extra: list[str],
+    offsets_warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_run(paths: Paths, projects: Any, years: Any, **kwargs: Any) -> int:
+        seen.update(kwargs)
+        return 3
+
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: lambda: 0)
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(offsets_warehouse.root), "s2", "run", "--subject", "offsets"]
+    assert main([*args, "--only", "900001", "--yes", *extra]) == 0
+    assert seen["out"] == offsets_warehouse.offset_vegetation_trend
+    if extra:
+        assert seen["retry_failed"] is True
+    else:
+        assert "retry_failed" not in seen
+    out = capsys.readouterr().out
+    assert f"wrote 3 project-year rows to {offsets_warehouse.offset_vegetation_trend}" in out
+
+
+def test_offsets_cap_reached_names_the_offset_file(
+    offsets_warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fake_run(paths: Paths, projects: Any, years: Any, **kwargs: Any) -> int:
+        raise s2_trend.CapReached(10, 5, 2, 1)
+
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: lambda: 0)
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(offsets_warehouse.root), "s2", "run", "--subject", "offsets"]
+    assert main([*args, "--only", "900001", "--yes"]) == 3
+    out = capsys.readouterr().out
+    assert f"wrote 1 project-year rows to {offsets_warehouse.offset_vegetation_trend}" in out
+
+
+def test_only_takes_offset_ids(
+    offsets_warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(offsets_warehouse.root), "s2", "estimate", "--subject", "offsets"]
+    assert main([*args, "--only", "900001", "900005"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "projects: 2" in lines
+    assert "extent: 2 offset_site" in lines
+
+
+@pytest.mark.parametrize("command", [["estimate"], ["run", "--yes"]])
+@pytest.mark.parametrize("offset_id", ["900003", "900007", "EOP100754"])
+def test_only_names_an_id_outside_the_offsets_subset(
+    command: list[str],
+    offset_id: str,
+    offsets_warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    args = ["--data-root", str(offsets_warehouse.root), "s2", *command, "--subject", "offsets"]
+    assert main([*args, "--only", offset_id]) == 1
+    assert f"not in the offsets subset: {offset_id}" in capsys.readouterr().err
+
+
+def test_accu_is_the_default_subject(
+    offsets_warehouse: Paths, warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = ["--data-root", str(offsets_warehouse.root), "s2", "estimate"]
+    assert main([*base, "--only", "900001"]) == 1
+    assert "not in the subset: 900001" in capsys.readouterr().err
+    base = ["--data-root", str(warehouse.root), "s2", "estimate"]
+    assert main([*base, "--subject", "accu", "--only", "EOP100754"]) == 0
+    explicit = capsys.readouterr().out
+    assert main([*base, "--only", "EOP100754"]) == 0
+    default = capsys.readouterr().out
+    assert explicit == default
+    assert "extent: 0 cea, 1 project_area" in default.splitlines()
+    assert "subject:" not in default
+
+
+def test_offsets_subject_without_curated_geometry_fails_cleanly(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = str(warehouse.root)
+    assert main(["--data-root", root, "s2", "estimate", "--subject", "offsets", "--full"]) == 1
+    assert "curate offsets" in capsys.readouterr().err

@@ -28,7 +28,8 @@ failed ones and replaces their rows. ``run`` ends by printing the failure counts
 
 Extent: a project's vegetation geometry is the union of its CEA polygons (``curated/cea.parquet``)
 where one exists, and its project-area polygon otherwise; ``Project.extent`` and the ``extent``
-column of every row record which (``cea`` or ``project_area``).
+column of every row record which (``cea`` or ``project_area``). The offsets subject
+(``load_offset_subset``) masks to the curated offset polygon and records extent ``offset_site``.
 
 ``gdal_network_counter`` and ``read_cog_block_size`` are what ``s2 run`` uses to print measured
 bytes beside the estimate and the first item's block size; the GDAL statistics are read through
@@ -90,6 +91,8 @@ STATES = ("Western Australia",)
 FAMILIES = ("environmental plantings", "plantation forestry", "other vegetation")
 EXTENT_PROJECT_AREA = "project_area"
 EXTENT_CEA = "cea"
+EXTENT_OFFSET_SITE = "offset_site"
+OFFSET_FUNDS = "Offset funds"
 STATUS_OK = "ok"
 STATUS_FAILED = "failed"
 ERROR_NO_ITEMS = "no_items"
@@ -227,7 +230,8 @@ class Project:
 
     ``geometry`` is the extent geometry (the CEA union or the project-area polygon, named by
     ``extent``) in ``geometry_crs``. ``area_ha`` stays the project-area hectares whichever
-    extent is used.
+    extent is used. For an offset site the geometry is the curated offset polygon and
+    ``area_ha`` is the computed area in EPSG:3577.
     """
 
     project_id: str
@@ -256,7 +260,8 @@ class TrendRow:
     CEA polygons, else ``project_area``). ``load_units`` counts the raster loads behind the
     row, ``pixel_count`` the pixels inside the extent and ``valid_pixels`` those with an
     annual median, pooled over every load unit. ``observation_count`` counts distinct
-    acquisition times over the loads.
+    acquisition times over the loads. Offset rows go to ``curated/offset_vegetation_trend.parquet``
+    with extent ``offset_site``.
 
     ``status`` is ``ok`` or ``failed``. A failed row has null statistics, zero counts and
     ``failure`` set to ``unit_id=error_class`` entries joined by ``;`` (the unit id is its
@@ -419,6 +424,68 @@ def load_subset(
             extent=EXTENT_CEA if project_id in cea else EXTENT_PROJECT_AREA,
         )
         for project_id, family, year, area, _ in rows
+    ]
+
+
+def is_fund_only_type(offset_type: str | None) -> bool:
+    """True when the cleaned offset type is the single token ``Offset funds``.
+
+    Mirrors ``is_fund_only`` in ``stg_offset_rows``: tokens split on commas and trimmed.
+    """
+    if offset_type is None:
+        return False
+    return [token.strip() for token in offset_type.split(",")] == [OFFSET_FUNDS]
+
+
+def _latest_offsets_geometry(paths: Paths) -> Path:
+    folder = paths.offsets_curated / "geometry"
+    files = sorted(folder.glob("*.parquet"))
+    if not files:
+        raise FileNotFoundError(
+            f"no curated offsets geometry under {folder}; run `accu-tracker curate offsets` first"
+        )
+    return files[-1]
+
+
+def load_offset_subset(paths: Paths) -> list[Project]:
+    """Current offsets in ``marts.dim_offset`` that are not fund-only and have a polygon.
+
+    The latest curated offsets geometry file is found first, before any DuckDB access, so a
+    warehouse without curated offsets raises ``FileNotFoundError``. The file is read in
+    EPSG:7844 (asserted) and must hold one row per ``offset_id``, otherwise ``ValueError``
+    names it. The current rows of ``marts.dim_offset`` (``is_current``) are read in
+    ``offset_id`` order and a fund-only type (``is_fund_only_type``) or an offset with no
+    geometry row is left out. Each record has ``project_id`` the offset id, ``method_family``
+    the cleaned offset type, ``registration_year`` the year of ``decision_date`` (None for the
+    2100-01-01 placeholder), ``area_ha`` the computed area in EPSG:3577, the offset polygon
+    as ``geometry`` in EPSG:7844 and extent ``offset_site``.
+    """
+    path = _latest_offsets_geometry(paths)
+    frame = gpd.read_parquet(path, columns=["offset_id", "computed_area_ha", "geometry"])
+    expect_epsg(frame.crs, STORAGE_EPSG)
+    if frame["offset_id"].duplicated().any():
+        raise ValueError(f"offset_id is not unique in {path}")
+    frame = frame.set_index("offset_id")
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        rows = con.execute(
+            "select offset_id, offset_type, year(decision_date) "
+            "from marts.dim_offset where is_current order by offset_id"
+        ).fetchall()
+    finally:
+        con.close()
+    return [
+        Project(
+            project_id=offset_id,
+            method_family=offset_type,
+            registration_year=None if year is None else int(year),
+            area_ha=float(frame.at[offset_id, "computed_area_ha"]),
+            geometry=frame.at[offset_id, "geometry"],
+            geometry_crs=STORAGE_EPSG,
+            extent=EXTENT_OFFSET_SITE,
+        )
+        for offset_id, offset_type, year in rows
+        if not is_fund_only_type(offset_type) and offset_id in frame.index
     ]
 
 
@@ -1014,8 +1081,9 @@ def run(
     metering: Metering | None = None,
     threads: int = 1,
     memory: budget.MemoryBudget = budget.DEFAULT_MEMORY,
+    out: Path | None = None,
 ) -> int:
-    """Write one pooled row per (project, year) to ``curated/vegetation_trend.parquet``.
+    """Write one pooled row per (project, year) to ``out``, default ``paths.vegetation_trend``.
 
     Each project is split into load units (``project_load_units``) and every pending year
     goes through ``pooled_project_year``. A failed unit does not stop the run: its
@@ -1032,7 +1100,9 @@ def run(
     once its CEA polygons are curated); other projects' rows are kept. With
     ``retry_failed=True`` a project that has rows at another extent is skipped and its rows
     are left untouched: a retry never drops or recomputes rows, so run without
-    ``retry_failed`` first to move the project to the new extent. The file is
+    ``retry_failed`` first to move the project to the new extent. ``out`` is the results
+    file; the offsets subject passes ``paths.offset_vegetation_trend``, so an offsets run
+    never reads or writes the ACCU file. The file is
     rewritten after each project so progress survives a dropped connection. The rewrite goes
     through a temp sibling file and an atomic rename, so a kill mid-write leaves the
     previous file whole.
@@ -1077,7 +1147,8 @@ def run(
     load_fn = load if load is not None else dea.load_ard
     if threads > 1:
         require_pool(load_fn)
-    out = paths.vegetation_trend
+    if out is None:
+        out = paths.vegetation_trend
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
     written: list[TrendRow] = []
