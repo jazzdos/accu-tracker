@@ -145,5 +145,27 @@ def test_repo_sources_dea_row_cites_both_product_pages(product: str) -> None:
     assert f"dea-surface-reflectance-sentinel-{product}-msi/" in notes
 
 
+def test_repo_sources_has_the_wa_offsets_row() -> None:
+    note_path = "docs/research/2026-11-15-wa-offsets-register-licence.md"
+    rows = [
+        r for r in read_rows(REPO_SOURCES) if r.source == "WA Offsets Register - Offsets (DWER-078)"
+    ]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.url == (
+        "https://public-services.slip.wa.gov.au/public/rest/services/"
+        "SLIP_Public_Services/Environment/MapServer/58"
+    )
+    assert row.crs == "EPSG:7844"
+    assert row.redistribute_public == "false"
+    assert row.checksum == "n/a (paged service responses; per-fetch checksum in the manifest)"
+    assert row.licence.strip()
+    assert "Custom (Active Acceptance)" in row.licence
+    assert "Creative Commons Non-Commercial (Any)" in row.licence
+    assert "https://catalogue.data.wa.gov.au/dataset/offsets-register-offsets" in row.notes
+    assert note_path in row.notes
+    assert (REPO_SOURCES.parents[1] / note_path).is_file()
+
+
 def test_repo_sources_lets_the_trend_table_export() -> None:
     export.check_redistributable(REPO_SOURCES, {"trend": export.TABLE_SOURCES["trend"]})
