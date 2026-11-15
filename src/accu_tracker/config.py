@@ -77,6 +77,10 @@ class Paths:
         return self.curated / "boundaries"
 
     @property
+    def offsets_curated(self) -> Path:
+        return self.curated / "offsets"
+
+    @property
     def export_dir(self) -> Path:
         return self.root / "reports" / "export"
 
@@ -102,6 +106,12 @@ class Paths:
 
     def boundaries_parquet(self, as_of: str) -> Path:
         return self.boundaries_curated / f"{as_of}.parquet"
+
+    def offsets_rows_parquet(self, as_of: str) -> Path:
+        return self.offsets_curated / "rows" / f"{as_of}.parquet"
+
+    def offsets_geometry_parquet(self, as_of: str) -> Path:
+        return self.offsets_curated / "geometry" / f"{as_of}.parquet"
 
     def ensure_layout(self) -> None:
         for name in SUBDIRS:

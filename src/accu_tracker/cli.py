@@ -30,7 +30,12 @@ from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_
 from accu_tracker.load import load_all
 from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
-from accu_tracker.offsets import DEFAULT_PAGE_SIZE, estimate_offsets, ingest_offsets
+from accu_tracker.offsets import (
+    DEFAULT_PAGE_SIZE,
+    curate_offsets,
+    estimate_offsets,
+    ingest_offsets,
+)
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
 
@@ -121,6 +126,15 @@ def build_parser() -> argparse.ArgumentParser:
     curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
     curate_sub.add_argument("--as-of", default=None, help="raw snapshot to curate (default latest)")
     curate_group.add_parser("cea", help="CEA zips to one GeoParquet with EPSG:3577 areas")
+    curate_offsets_sub = curate_group.add_parser(
+        "offsets",
+        help=(
+            "raw offsets pages to one repaired geometry, EPSG:3577 area and fingerprint per offset"
+        ),
+    )
+    curate_offsets_sub.add_argument(
+        "--as-of", default=None, help="raw snapshot to curate (default latest)"
+    )
 
     groups.add_parser("load", help="load every raw snapshot into DuckDB schema raw")
 
@@ -330,11 +344,36 @@ def _ingest(args: argparse.Namespace, paths: Paths) -> int:
 def _curate(args: argparse.Namespace, paths: Paths) -> int:
     if args.dataset == "cea":
         return _curate_cea(paths)
+    if args.dataset == "offsets":
+        return _curate_offsets(args, paths)
     return _curate_boundaries(args, paths)
 
 
 def _curate_cea(paths: Paths) -> int:
     print(curate_cea(paths).summary())
+    return 0
+
+
+def _curate_offsets(args: argparse.Namespace, paths: Paths) -> int:
+    snapshots = paths.offsets_snapshots()
+    if not snapshots:
+        print(
+            f"no raw offsets snapshot under {paths.offsets_dir}; "
+            "run `accu-tracker ingest offsets` first",
+            file=sys.stderr,
+        )
+        return 1
+    if args.as_of is None:
+        as_of = snapshots[-1][0]
+    elif any(a == args.as_of for a, _ in snapshots):
+        as_of = args.as_of
+    else:
+        print(
+            f"no raw offsets snapshot in {paths.offsets_dir / args.as_of}",
+            file=sys.stderr,
+        )
+        return 1
+    print(curate_offsets(paths, as_of).summary())
     return 0
 
 
