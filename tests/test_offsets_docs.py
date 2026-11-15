@@ -1,0 +1,53 @@
+"""Checks that the docs name the offsets ingest, its snapshot folder and the framework finding."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENTS = ROOT / "AGENTS.md"
+README = ROOT / "README.md"
+FINDINGS = ROOT / "docs" / "research" / "framework-findings.md"
+EM_DASH = "—"
+
+
+def test_agents_names_the_offsets_snapshot_folder_and_module() -> None:
+    text = AGENTS.read_text(encoding="utf-8")
+    assert "raw/offsets/<as_of>/" in text
+    layout = [line for line in text.splitlines() if line.startswith("src/accu_tracker/")]
+    assert len(layout) == 1
+    module_list = layout[0].split("#", 1)[1]
+    assert "offsets" in [word.strip(",") for word in module_list.split()]
+
+
+def test_readme_documents_the_offsets_command() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "ingest offsets" in text
+    assert "--page-size" in text
+    assert "--estimate" in text
+
+
+def test_findings_has_an_offsets_ingest_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-3013 |")
+    ]
+    assert len(rows) == 1
+    assert "ArcGIS REST" in rows[0]
+
+
+@pytest.mark.parametrize("path", [AGENTS, README, FINDINGS], ids=lambda p: p.name)
+def test_no_new_em_dashes(path: Path) -> None:
+    relative = path.relative_to(ROOT).as_posix()
+    head = subprocess.run(
+        ["git", "show", f"HEAD:{relative}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    now = path.read_text(encoding="utf-8")
+    assert now.count(EM_DASH) <= head.count(EM_DASH)

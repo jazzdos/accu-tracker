@@ -1,7 +1,8 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
-applies to ``ingest`` without ``--from-file`` (``ingest cea`` always downloads), to
+applies to ``ingest`` without ``--from-file`` (``ingest cea`` and ``ingest offsets`` always
+download, and ``ingest offsets --estimate`` requests a count and one small page), to
 ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate`` prints the
 download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
 start (no ``--yes``, estimate over the cap, a load unit that cannot fit even one block-sized
@@ -29,6 +30,7 @@ from accu_tracker.ingest import Snapshot, http_fetch, ingest_boundaries, ingest_
 from accu_tracker.load import load_all
 from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import SOURCES_MD, MonthlyError, default_steps, run_monthly
+from accu_tracker.offsets import DEFAULT_PAGE_SIZE, estimate_offsets, ingest_offsets
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
 from accu_tracker.wayback import ingest_wayback
 
@@ -94,6 +96,26 @@ def build_parser() -> argparse.ArgumentParser:
     cea = datasets.add_parser("cea", help="download CEA zips for the WA plantings subset")
     cea.add_argument("--yes", action="store_true", help="allow the download")
     cea.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    offsets = datasets.add_parser(
+        "offsets", help="download the WA Offsets Register (layer 58) as a raw snapshot"
+    )
+    offsets.add_argument("--yes", action="store_true", help="allow the download")
+    offsets.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    offsets.add_argument(
+        "--as-of", default=None, help="snapshot date YYYY-MM-DD, default today UTC"
+    )
+    offsets.add_argument(
+        "--page-size",
+        type=_positive_int,
+        default=DEFAULT_PAGE_SIZE,
+        help="features per request (default %(default)s; the service maximum is 10000)",
+    )
+    offsets.add_argument(
+        "--estimate",
+        action="store_true",
+        help="with --yes, request the row count and one page of at most 25 features, "
+        "print the estimated download size, store nothing",
+    )
 
     curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
     curate_sub = curate_group.add_parser("boundaries", help="zip shapefile to GeoParquet + areas")
@@ -259,11 +281,36 @@ def _ingest_cea(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _ingest_offsets(args: argparse.Namespace, paths: Paths) -> int:
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    if args.estimate:
+        print(estimate_offsets(http_fetch, page_size=args.page_size).summary())
+        return 0
+    result = ingest_offsets(
+        paths,
+        sources_md=args.sources,
+        fetch=http_fetch,
+        page_size=args.page_size,
+        as_of=args.as_of,
+    )
+    snapshot = result.snapshot
+    state = "stored" if snapshot.created else "unchanged"
+    print(
+        f"offsets {snapshot.as_of} {state}: {snapshot.path} ({result.count} features, "
+        f"{result.pages} pages of up to {result.page_size})"
+    )
+    return 0
+
+
 def _ingest(args: argparse.Namespace, paths: Paths) -> int:
     if args.dataset == "wayback":
         return _ingest_wayback(args, paths)
     if args.dataset == "cea":
         return _ingest_cea(args, paths)
+    if args.dataset == "offsets":
+        return _ingest_offsets(args, paths)
     if args.from_file is None and not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2

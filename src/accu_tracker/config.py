@@ -27,6 +27,7 @@ DEFAULT_DATA_ROOT = Path.home() / "data" / "accu-tracker"
 SUBDIRS = ("raw", "external", "interim", "curated", "reports")
 REGISTER_FILENAME = "accu-scheme-project-register.csv"
 BOUNDARIES_FILENAME = "accu_projectareas.zip"
+OFFSETS_SNAPSHOT_FILENAME = "snapshot.json"
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,10 @@ class Paths:
     @property
     def cea_dir(self) -> Path:
         return self.raw / "cea"
+
+    @property
+    def offsets_dir(self) -> Path:
+        return self.raw / "offsets"
 
     @property
     def boundaries_curated(self) -> Path:
@@ -108,6 +113,14 @@ class Paths:
 
     def boundary_snapshots(self) -> list[tuple[str, Path]]:
         return _snapshots(self.boundaries_dir, BOUNDARIES_FILENAME)
+
+    def offsets_snapshots(self) -> list[tuple[str, Path]]:
+        """``(as_of, snapshot.json path)`` pairs, oldest first; hidden temp folders are skipped."""
+        return [
+            (as_of, path)
+            for as_of, path in _snapshots(self.offsets_dir, OFFSETS_SNAPSHOT_FILENAME)
+            if not as_of.startswith(".")
+        ]
 
     def cea_snapshots(self, project_id: str) -> list[tuple[str, Path]]:
         """``(as_of, zip path)`` pairs for one project, oldest first; absent folder gives ``[]``."""
