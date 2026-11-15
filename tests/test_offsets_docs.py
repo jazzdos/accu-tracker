@@ -73,3 +73,40 @@ def test_no_new_em_dashes(path: Path) -> None:
     ).stdout
     now = path.read_text(encoding="utf-8")
     assert now.count(EM_DASH) <= head.count(EM_DASH)
+
+
+def test_readme_documents_the_offsets_marts_and_mass_change_warning() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "fct_offset_area",
+        "fct_offset_changes",
+        "warn_offset_mass_change",
+        "offset_mass_change_min_share",
+        "offset_mass_change_min_count",
+    ):
+        assert name in text
+
+
+def test_findings_has_one_st_0e4a_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-0e4a |")
+    ]
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        README,
+        FINDINGS,
+        ROOT / "dbt" / "models" / "marts" / "fct_offset_area.sql",
+        ROOT / "dbt" / "models" / "marts" / "fct_offset_changes.sql",
+        ROOT / "dbt" / "tests" / "warn_offset_mass_change.sql",
+        ROOT / "dbt" / "tests" / "assert_one_offset_area_row_per_snapshot.sql",
+    ],
+    ids=lambda p: p.name,
+)
+def test_offsets_marts_docs_and_sql_have_no_em_dash(path: Path) -> None:
+    assert EM_DASH not in path.read_text(encoding="utf-8")

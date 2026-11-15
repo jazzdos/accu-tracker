@@ -109,8 +109,27 @@ History starts at the first snapshot; the register offers no past states. `accu-
 snapshot-all` snapshots only `snap_project` (`--select snap_project`) and `snapshot-offsets` only
 `snap_offset`, so neither disturbs the other history. A plain `dbt build` snapshots only the latest
 offsets `as_of`. The offsets history tests are tagged `offsets`:
-`assert_one_current_row_per_offset`, `assert_no_overlapping_offset_validity` and
-`assert_offset_valid_from_matches_as_of`.
+`assert_one_current_row_per_offset`, `assert_no_overlapping_offset_validity`,
+`assert_offset_valid_from_matches_as_of` and `assert_one_offset_area_row_per_snapshot`.
+
+Three further offsets items are tagged `offsets`, so `dbt ls --select tag:offsets` lists them.
+`marts.fct_offset_area` has one row per `as_of` and `offset_id` with `stated_area_ha` (the
+register's `o_area`), `computed_area_ha` (the repaired dissolved geometry), `area_crs` (EPSG:3577),
+`area_ratio` (computed over stated, null when no area is stated), `polygon_count`,
+`repaired_count` and `offset_bioregions`. Stated and computed area are not required to agree,
+because some polygons may not be managed sites; the first real snapshot is profiled.
+`marts.fct_offset_changes` lists the changes at the latest offsets `as_of` from `dim_offset`, one
+row per offset with `offset_id`, `project_name`, `change_type`, `changed_columns` and `as_of`.
+`change_type` is `new` when a `dim_offset` row starts at that `as_of` with none ending there,
+`removed` when one ends with none starting, and `changed` when both do; `changed_columns` then lists
+the columns from `offset_tracked_columns` that differ. An offset that returns after a gap is `new`.
+The dbt test `warn_offset_mass_change` has severity `warn` and stores its failures in
+`dbt_test__audit.warn_offset_mass_change` with the columns `change_kind`, `offsets_changed` and
+`offsets_compared`. It compares the last two offsets snapshots and warns when the offsets that
+appeared plus those that vanished, or the offsets that differ on any one tracked column, both reach
+the var `offset_mass_change_min_count` (default 25) and exceed the var
+`offset_mass_change_min_share` (default 0.05) of the offsets compared. With one snapshot it returns
+nothing. A plain `dbt build` runs the test, and a warning does not fail the build.
 
 ## Quick start
 
