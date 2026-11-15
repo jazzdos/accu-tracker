@@ -110,3 +110,33 @@ def test_findings_has_one_st_0e4a_row() -> None:
 )
 def test_offsets_marts_docs_and_sql_have_no_em_dash(path: Path) -> None:
     assert EM_DASH not in path.read_text(encoding="utf-8")
+
+
+def test_readme_documents_the_offsets_subject() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "--subject",
+        "s2 estimate --subject offsets",
+        "s2 run --subject offsets",
+        "offset_vegetation_trend.parquet",
+        "offset_site",
+        "offset_s2_bytes_",
+        "load_offset_subset",
+    ):
+        assert name in text
+
+
+def test_findings_has_one_st_25b9_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-25b9 |")
+    ]
+    assert len(rows) == 1
+    for name in (
+        "load_offset_subset",
+        "offset_site",
+        "offset_vegetation_trend.parquet",
+        "--subject",
+    ):
+        assert name in rows[0]

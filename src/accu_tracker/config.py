@@ -101,6 +101,10 @@ class Paths:
         return self.curated / "vegetation_trend.parquet"
 
     @property
+    def offset_vegetation_trend(self) -> Path:
+        return self.curated / "offset_vegetation_trend.parquet"
+
+    @property
     def cea_parquet(self) -> Path:
         return self.curated / "cea.parquet"
 

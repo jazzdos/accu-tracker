@@ -68,3 +68,9 @@ def test_fetch_manifest_lives_under_the_data_root(tmp_path: Path) -> None:
 
 def test_module_docstring_lists_the_manifest() -> None:
     assert "manifest/fetches.jsonl" in (config.__doc__ or "")
+
+
+def test_offset_vegetation_trend_sits_beside_the_accu_file(tmp_path: Path) -> None:
+    paths = Paths(root=tmp_path)
+    assert paths.offset_vegetation_trend == tmp_path / "curated" / "offset_vegetation_trend.parquet"
+    assert paths.offset_vegetation_trend != paths.vegetation_trend
