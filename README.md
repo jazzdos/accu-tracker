@@ -157,13 +157,45 @@ Sentinel-2 ARD at 10 m, 1 August to 31 October, 2017 to 2026, the same cloud mas
 grid. With `--subject offsets`, `--only` takes offset IDs, and an ID outside the subset exits 1
 with `not in the offsets subset: <id>`. Results go to `curated/offset_vegetation_trend.parquet` and
 the measured-bytes report to `reports/offset_s2_bytes_<UTC>.csv`; an offsets run never reads or
-writes `curated/vegetation_trend.parquet`, and `accu-tracker load` does not load the offsets
-results file yet. `s2 run --subject offsets` without `--yes` exits 2, as for ACCU. The window suits
+writes `curated/vegetation_trend.parquet`. `accu-tracker load` loads the offsets results file as
+`raw.offset_vegetation_trend`. `s2 run --subject offsets` without `--yes` exits 2, as for ACCU. The window suits
 the south-west, where almost all offsets are; for the few northern and arid offsets it falls in the
 dry season, and the design (`docs/plans/2026-11-15-offsets-register-design.md` section 4) records
 the bioregion elsewhere. Size the download with `s2 estimate --subject offsets`, which fetches
 nothing and prints `extent: N offset_site` and `subject: offsets, results to <path>`, and put the
 estimate to the owner before any fetch.
+
+`accu-tracker load` reads `curated/offset_vegetation_trend.parquet` into `raw.offset_vegetation_trend`,
+with the `project_id` column (which holds the offset ID) exposed as `offset_id`; the table is
+created empty when the file is absent. The load raises a `ValueError` naming the file and the
+columns when the results file lacks an expected column. Two dbt marts, both tagged `offsets`, sit on
+it. `marts.fct_offset_vegetation_trend` has one row per offset and year and keeps only years whose
+status is ok; failed years stay in the raw table. `marts.fct_offset_vegetation_summary` has one row
+per current offset in `marts.dim_offset`, measured or not, with the columns `offset_id`,
+`decision_year`, `slope_per_year`, `n_years`, `mean_before`, `mean_after`, `pixel_count`,
+`is_small_site`, `trend_class`, `no_trend_reason`, `offset_type`, `statutory_part` and
+`offset_bioregions`. `slope_per_year` is a Theil-Sen slope, the median of the pairwise slopes of the
+annual median NDVI, over the years at or after the decision year, or over all years when the offset
+has no decision year (the 2100-01-01 placeholder date). The site map computes a least-squares slope
+for ACCU projects, so the two slopes are not the same estimator. Years with fewer clear observations
+than the dbt var `min_observations` (3) are dropped first. `mean_before` and `mean_after` are the
+means of the remaining years before and at or after the decision year, and each is null when that
+side has no years; an offset decided before 2018 has none before. `trend_class` is `rising` above
+and `falling` below the negative of the dbt var `offset_trend_threshold` (0.005 NDVI per year, the
+site map's threshold; the comparison is strict with a 1e-9 tolerance), `flat` otherwise, and `none`
+with fewer than two usable years. `is_small_site` is true when `pixel_count` is below the dbt var
+`offset_min_pixels` and null when the offset has no measured pixels. The default of 20 pixels is
+provisional until the first real snapshot is profiled. `no_trend_reason` is null when a trend
+exists and otherwise one of:
+
+- `fund_only`: the offset type is only `Offset funds`, so there is no site to measure.
+- `no_geometry`: the offset has no polygon in the curated offsets geometry.
+- `not_measured`: the offset is in the subject set but has no row in the results file.
+- `no_valid_pixels`: the offset was measured and no year has a valid pixel.
+- `too_few_years`: fewer than two years remain after the `min_observations` filter.
+
+The dbt test `assert_one_offset_vegetation_summary_row_per_current_offset` checks that the summary
+has exactly one row per current offset in `marts.dim_offset`.
 
 ## Quick start
 

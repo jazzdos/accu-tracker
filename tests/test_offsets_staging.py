@@ -118,7 +118,7 @@ def test_load_all_keeps_four_keys_and_offsets_tables_start_empty(tmp_path: Path)
         con.close()
 
 
-def test_load_tables_returns_all_seven_counts(loaded_root: Paths) -> None:
+def test_load_tables_returns_all_eight_counts(loaded_root: Paths) -> None:
     counts = load_tables(loaded_root)
     assert list(counts) == [
         "register_snapshots",
@@ -128,10 +128,12 @@ def test_load_tables_returns_all_seven_counts(loaded_root: Paths) -> None:
         "offsets_rows",
         "offset_geometry",
         "offset_accu_overlap",
+        "offset_vegetation_trend",
     ]
     assert counts["offsets_rows"] == 28
     assert counts["offset_geometry"] == 20
     assert counts["offset_accu_overlap"] == 0
+    assert counts["offset_vegetation_trend"] == 0
 
 
 def _tampered_root(loaded_root: Paths, tmp_path: Path) -> Paths:

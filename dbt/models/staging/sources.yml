@@ -38,3 +38,9 @@ sources:
           One row per offset and ACCU project pair whose polygons intersect, written by
           `accu-tracker curate offsets` and loaded by `accu-tracker load`. Geometry only. Empty
           until then.
+      - name: offset_vegetation_trend
+        description: >-
+          Annual NDVI zonal statistics per offset site from
+          `accu-tracker s2 run --subject offsets`, loaded by `accu-tracker load`. The identifier
+          column is `offset_id`. A year that failed has status 'failed', null statistics and a
+          failure string. Empty until that run has written the results file.

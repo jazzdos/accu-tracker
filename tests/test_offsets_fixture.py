@@ -308,12 +308,20 @@ def test_rebuild_reproduces_both_snapshot_folders_byte_for_byte(tmp_path: Path) 
 
 
 def test_only_synthetic_files_in_fixture_dir() -> None:
-    expected_top = sorted([SNAPSHOT_1, SNAPSHOT_2, "README.md", "make_offsets_fixture.py"])
+    expected_top = sorted(
+        [
+            SNAPSHOT_1,
+            SNAPSHOT_2,
+            "README.md",
+            "make_offsets_fixture.py",
+            "offset_vegetation_trend.csv",
+        ]
+    )
     present = sorted(path.name for path in OFFSETS_DIR.iterdir() if path.name != "__pycache__")
     assert present == expected_top
 
     expected_files = sorted(
-        ["README.md", "make_offsets_fixture.py"]
+        ["README.md", "make_offsets_fixture.py", "offset_vegetation_trend.csv"]
         + [
             f"{snapshot}/{name}"
             for snapshot in SNAPSHOTS

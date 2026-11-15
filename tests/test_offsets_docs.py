@@ -140,3 +140,34 @@ def test_findings_has_one_st_25b9_row() -> None:
         "--subject",
     ):
         assert name in rows[0]
+
+
+def test_readme_documents_the_offsets_vegetation_marts() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "raw.offset_vegetation_trend",
+        "fct_offset_vegetation_trend",
+        "fct_offset_vegetation_summary",
+        "Theil-Sen",
+        "offset_trend_threshold",
+        "offset_min_pixels",
+        "no_trend_reason",
+        "fund_only",
+        "no_geometry",
+        "not_measured",
+        "no_valid_pixels",
+        "too_few_years",
+    ):
+        assert name in text
+    assert "does not load the offsets results file yet" not in text
+
+
+def test_findings_has_one_st_8c74_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-8c74 |")
+    ]
+    assert len(rows) == 1
+    for name in ("fct_offset_vegetation_summary", "Theil-Sen", "offset_vegetation_trend"):
+        assert name in rows[0]

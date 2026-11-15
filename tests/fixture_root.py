@@ -28,6 +28,7 @@ REGISTER_SNAPSHOTS = {
 BOUNDARIES_AS_OF = "2026-09-17"
 BOUNDARIES_CSV = FIXTURES / "boundaries_2026-09-17.csv"
 VEGETATION_CSV = FIXTURES / "vegetation_trend.csv"
+OFFSET_VEGETATION_CSV = FIXTURES / "offsets" / "offset_vegetation_trend.csv"
 LAYER = "ACCU_ProjectAreas"
 REGISTER_FILENAME = "accu-scheme-project-register.csv"
 BOUNDARIES_FILENAME = "accu_projectareas.zip"
@@ -62,7 +63,7 @@ def write_boundary_zip(dest: Path, csv_path: Path = BOUNDARIES_CSV) -> Path:
 
 def write_vegetation_parquet(dest: Path, csv_path: Path = VEGETATION_CSV) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    table = pd.read_csv(csv_path)
+    table = pd.read_csv(csv_path, dtype={"project_id": str, "item_ids": str, "failure": str})
     for column in ("window_start", "window_end", "run_at"):
         table[column] = pd.to_datetime(table[column])
     table.to_parquet(dest, index=False)

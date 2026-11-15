@@ -106,6 +106,7 @@ def test_offsets_run_writes_its_own_file_and_leaves_the_accu_file_alone(
     offsets_warehouse: Paths, tmp_path: Path
 ) -> None:
     paths = _copy_root(offsets_warehouse, tmp_path)
+    paths.offset_vegetation_trend.unlink(missing_ok=True)
     before = paths.vegetation_trend.read_bytes()
     before_mtime = paths.vegetation_trend.stat().st_mtime_ns
     written = s2_trend.run(
@@ -129,6 +130,7 @@ def test_run_without_out_still_writes_the_accu_file(
     offsets_warehouse: Paths, tmp_path: Path
 ) -> None:
     paths = _copy_root(offsets_warehouse, tmp_path)
+    paths.offset_vegetation_trend.unlink(missing_ok=True)
     paths.vegetation_trend.unlink()
     project = next(p for p in s2_trend.load_offset_subset(paths) if p.project_id == "900005")
     s2_trend.run(paths, [project], [2021], search=one_item_search, load=grid_load)

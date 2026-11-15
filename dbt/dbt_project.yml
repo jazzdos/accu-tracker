@@ -15,6 +15,12 @@ vars:
   as_of: null
   # Clear observations an annual NDVI median needs to count towards a trend.
   min_observations: 3
+  # NDVI per year, the threshold of the site map in site/dashboard.js. Read by
+  # models/marts/fct_offset_vegetation_summary.sql.
+  offset_trend_threshold: 0.005
+  # Pixel count below which an offset site is flagged small; provisional until the first real
+  # offsets snapshot is profiled. Read by models/marts/fct_offset_vegetation_summary.sql.
+  offset_min_pixels: 20
   # tests/warn_mass_change_on_one_column.sql warns when a tracked column differs between the last
   # two captures for more than this share of projects and at least this many projects.
   mass_change_min_share: 0.05
