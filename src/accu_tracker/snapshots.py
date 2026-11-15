@@ -9,6 +9,9 @@ running it again changes nothing.
 from the offsets snapshot dates. The two histories replay separately and neither driver runs
 the other's snapshot.
 
+The monthly run builds ACCU with ``--exclude tag:offsets`` and offsets with
+``--select tag:offsets``.
+
 ``ACCU_TRACKER_DUCKDB`` tells ``dbt/profiles.yml`` which DuckDB file to open.
 The dbt project lives in ``dbt/`` at the repo root, found relative to this
 file (editable install) unless ``project_dir`` is passed.
@@ -32,6 +35,8 @@ PROJECT_DIR = Path(__file__).resolve().parents[2] / "dbt"
 # Schema from dbt_project.yml (`+schema: snapshots`) plus the snapshot name.
 SNAPSHOT_RELATION = "snapshots.snap_project"
 OFFSET_SNAPSHOT_RELATION = "snapshots.snap_offset"
+# Every offsets model, snapshot and test in dbt/ carries this tag.
+OFFSETS_SELECTOR = "tag:offsets"
 
 
 class DbtError(RuntimeError):
@@ -171,12 +176,25 @@ def warned_tests(project_dir: Path = PROJECT_DIR) -> list[str]:
     return list(names)
 
 
-def build(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
+def build(
+    paths: Paths,
+    *,
+    project_dir: Path = PROJECT_DIR,
+    select: Sequence[str] = (),
+    exclude: Sequence[str] = (),
+) -> list[str]:
     """``dbt build``: models, the snapshot at the latest ``as_of``, and every test.
 
+    ``select`` and ``exclude`` pass through as ``--select`` and ``--exclude``; the monthly run
+    builds ACCU with ``--exclude tag:offsets`` and offsets with ``--select tag:offsets``.
     Returns the names of tests that warned. dbt runs ``--quiet``, so warnings are read from
     ``run_results.json``, which is deleted first so a stale file is never reported.
     """
     (project_dir / "target" / "run_results.json").unlink(missing_ok=True)
-    run_dbt(["build"], paths=paths, project_dir=project_dir)
+    args = ["build"]
+    if select:
+        args += ["--select", *select]
+    if exclude:
+        args += ["--exclude", *exclude]
+    run_dbt(args, paths=paths, project_dir=project_dir)
     return warned_tests(project_dir)

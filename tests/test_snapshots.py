@@ -2,6 +2,7 @@ import csv
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -12,8 +13,10 @@ import pytest
 from accu_tracker.config import Paths
 from accu_tracker.load import connect, load_register
 from accu_tracker.snapshots import (
+    OFFSETS_SELECTOR,
     PROJECT_DIR,
     DbtError,
+    build,
     reset_snapshot_history,
     run_dbt,
     snapshot_all,
@@ -201,3 +204,51 @@ def test_reset_snapshot_history_is_a_no_op_without_the_table(tmp_path: Path) -> 
     finally:
         con.close()
     assert found == (0,)
+
+
+def test_build_passes_select_and_exclude_to_dbt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    recorded: list[list[str]] = []
+
+    def fake_run_dbt(args: Sequence[str], **kwargs: object) -> None:
+        recorded.append(list(args))
+
+    monkeypatch.setattr("accu_tracker.snapshots.run_dbt", fake_run_dbt)
+    paths = Paths(root=tmp_path)
+    selector = (OFFSETS_SELECTOR,)
+    results = [
+        build(paths, project_dir=tmp_path),
+        build(paths, project_dir=tmp_path, exclude=selector),
+        build(paths, project_dir=tmp_path, select=selector),
+        build(paths, project_dir=tmp_path, select=selector, exclude=selector),
+    ]
+    assert results == [[], [], [], []]
+    assert recorded == [
+        ["build"],
+        ["build", "--exclude", "tag:offsets"],
+        ["build", "--select", "tag:offsets"],
+        ["build", "--select", "tag:offsets", "--exclude", "tag:offsets"],
+    ]
+
+
+def _dbt_ls(tmp_path: Path, selection: list[str]) -> list[dict[str, object]]:
+    args = ["ls", *selection]
+    for kind in ("model", "snapshot", "test"):
+        args += ["--resource-type", kind]
+    args += ["--output", "json", "--output-keys", "name", "tags"]
+    result = run_dbt(args, paths=Paths(root=tmp_path))
+    return [
+        json.loads(line) for line in result.stdout.splitlines() if line.lstrip().startswith("{")
+    ]
+
+
+def test_accu_build_selection_holds_no_offsets_node(tmp_path: Path) -> None:
+    accu = _dbt_ls(tmp_path, ["--exclude", OFFSETS_SELECTOR])
+    names = [str(node["name"]) for node in accu]
+    assert names
+    assert "dim_project" in names
+    assert not [name for name in names if "offset" in name]
+    assert not [node for node in accu if "offsets" in node["tags"]]  # type: ignore[operator]
+    offsets = {str(node["name"]) for node in _dbt_ls(tmp_path, ["--select", OFFSETS_SELECTOR])}
+    assert {"dim_offset", "snap_offset"} <= offsets

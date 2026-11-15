@@ -42,6 +42,7 @@ Data root is `~/data/accu-tracker/{raw,external,interim,curated,reports}` plus `
 - Record the source CRS, operation CRS and units with every output.
 - Notebooks follow the geospatial-framework module skeleton: setup and data download first, outputs to `outputs/`.
 - Nothing downloads without `--yes` (metered connection). Agents never install packages.
+- `accu-tracker monthly --offsets` (off by default; `system/accu-tracker.service` does not pass it, and enabling it needs Jarrod's approval with an ops-log entry first) runs ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets after every ACCU step, after export and upload, and after the ACCU build marker, also when the ACCU side has no change. The monthly ACCU load reads no offsets file and its dbt build runs with `--exclude tag:offsets`, so offsets cannot hold the ACCU publish. An offsets failure skips the remaining offsets steps and exits 4; an ACCU step failure exits 1.
 
 ## Locked decisions
 

@@ -6,6 +6,16 @@ Steps are injected through ``MonthlySteps`` so tests run the flow without networ
 With ``publish`` the run also exports and uploads after ``dbt build``; a run with nothing to
 build publishes nothing, and a failed export or upload fails the run before the build marker.
 Warned dbt tests are listed in the output after ``dbt build``; they do not fail the run or alert.
+The ACCU steps load with ``load_accu_tables`` and build with ``--exclude tag:offsets``, so an
+offsets file or model cannot stop them.
+With ``offsets`` the run then ingests, curates, loads, replays (``dbt snapshot-offsets``) and
+builds (``--select tag:offsets``) the WA offsets register, in that order, after the ACCU steps
+and after ``--publish``'s export and upload. The offsets steps are skipped, with one
+``offsets unchanged`` line, when the ingest added no snapshot, the latest snapshot is curated and
+``monthly-offsets-build.json`` matches the latest offsets snapshot and the ACCU state. An ACCU
+failure raises ``MonthlyError`` and the run exits 1 without reaching the offsets steps. An offsets
+failure skips the later offsets steps, leaves the ACCU outputs and build marker in place and the
+run returns ``OFFSETS_FAILED_EXIT`` (4).
 """
 
 from __future__ import annotations
@@ -28,10 +38,26 @@ from accu_tracker.ingest import (
     ingest_boundaries,
     ingest_register,
 )
-from accu_tracker.load import load_all
-from accu_tracker.snapshots import PROJECT_DIR, build, snapshot_all
+from accu_tracker.load import load_accu_tables, load_offsets_tables
+from accu_tracker.offsets import curate_offset_accu_overlap, curate_offsets, ingest_offsets
+from accu_tracker.snapshots import (
+    OFFSETS_SELECTOR,
+    PROJECT_DIR,
+    build,
+    snapshot_all,
+    snapshot_offsets,
+)
 
 BUILD_MARKER = "monthly-build.json"
+OFFSETS_BUILD_MARKER = "monthly-offsets-build.json"
+OFFSETS_FAILED_EXIT = 4
+OFFSETS_STEPS = (
+    "ingest offsets",
+    "curate offsets",
+    "load offsets",
+    "dbt snapshot-offsets",
+    "dbt build offsets",
+)
 
 BUCKET_ENV = "ACCU_TRACKER_UPLOAD_BUCKET"
 DISTRIBUTION_ENV = "ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION"
@@ -48,6 +74,15 @@ class MonthlyError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class OffsetsSteps:
+    ingest: Callable[[Fetch], Snapshot]
+    curate: Callable[[], None]
+    load: Callable[[], None]
+    history: Callable[[], None]
+    dbt_build: Callable[[], Sequence[str]]
+
+
+@dataclass(frozen=True)
 class MonthlySteps:
     ingest_register: Callable[[Fetch], Snapshot]
     ingest_boundaries: Callable[[Fetch], Snapshot]
@@ -57,6 +92,8 @@ class MonthlySteps:
     dbt_build: Callable[[], Sequence[str]]
     # Holds export and upload when ``--publish`` is given; empty otherwise.
     post_build: tuple[tuple[str, Callable[[], None]], ...] = ()
+    # Set by ``--offsets``; runs after the ACCU steps and ``post_build``.
+    offsets: OffsetsSteps | None = None
 
 
 def publish_steps(
@@ -100,12 +137,46 @@ def publish_steps(
     return (("export", export_step), ("upload", upload_step))
 
 
+def offsets_steps(paths: Paths, *, sources_md: Path, project_dir: Path) -> OffsetsSteps:
+    """Wire the real offsets functions. Builds closures only."""
+
+    def ingest_step(fetch: Fetch) -> Snapshot:
+        return ingest_offsets(paths, sources_md=sources_md, fetch=fetch).snapshot
+
+    def curate_step() -> None:
+        for as_of, _ in paths.offsets_snapshots():
+            if not (
+                paths.offsets_rows_parquet(as_of).is_file()
+                and paths.offsets_geometry_parquet(as_of).is_file()
+            ):
+                curate_offsets(paths, as_of)
+        curate_offset_accu_overlap(paths)
+
+    def load_step() -> None:
+        load_offsets_tables(paths)
+
+    def history_step() -> None:
+        snapshot_offsets(paths, project_dir=project_dir)
+
+    def build_step() -> Sequence[str]:
+        return build(paths, project_dir=project_dir, select=(OFFSETS_SELECTOR,))
+
+    return OffsetsSteps(
+        ingest=ingest_step,
+        curate=curate_step,
+        load=load_step,
+        history=history_step,
+        dbt_build=build_step,
+    )
+
+
 def default_steps(
     paths: Paths,
     *,
     sources_md: Path = SOURCES_MD,
     project_dir: Path = PROJECT_DIR,
     publish: bool = False,
+    offsets: bool = False,
     environ: Mapping[str, str] | None = None,
 ) -> MonthlySteps:
     """Wire the real functions. Builds closures only; nothing runs until ``run_monthly``."""
@@ -120,13 +191,13 @@ def default_steps(
         curate(snap.path, snap.as_of, paths.boundaries_parquet(snap.as_of))
 
     def load_step() -> None:
-        load_all(paths)
+        load_accu_tables(paths)
 
     def snapshot_step() -> None:
         snapshot_all(paths, project_dir=project_dir)
 
     def build_step() -> Sequence[str]:
-        return build(paths, project_dir=project_dir)
+        return build(paths, project_dir=project_dir, exclude=(OFFSETS_SELECTOR,))
 
     return MonthlySteps(
         ingest_register=register_step,
@@ -137,6 +208,11 @@ def default_steps(
         dbt_build=build_step,
         post_build=(
             publish_steps(paths, sources_md=sources_md, environ=environ) if publish else ()
+        ),
+        offsets=(
+            offsets_steps(paths, sources_md=sources_md, project_dir=project_dir)
+            if offsets
+            else None
         ),
     )
 
@@ -183,6 +259,61 @@ def run_monthly(
     steps: MonthlySteps,
     out: Callable[[str], None] = print,
 ) -> int:
+    state = _run_accu(paths, fetch=fetch, steps=steps, out=out)
+    if steps.offsets is None:
+        return 0
+    return _run_offsets(paths, fetch=fetch, steps=steps.offsets, accu_state=state, out=out)
+
+
+def _run_offsets(
+    paths: Paths,
+    *,
+    fetch: Fetch,
+    steps: OffsetsSteps,
+    accu_state: dict[str, str | None],
+    out: Callable[[str], None],
+) -> int:
+    try:
+        snap = _step("ingest offsets", lambda: steps.ingest(fetch), out)
+        snapshots = paths.offsets_snapshots()
+        latest = snapshots[-1][0] if snapshots else snap.as_of
+        state: dict[str, str | None] = {
+            "offsets": latest,
+            "register": accu_state["register"],
+            "boundaries": accu_state["boundaries"],
+        }
+        marker = paths.manifest_dir / OFFSETS_BUILD_MARKER
+        curated = (
+            paths.offsets_rows_parquet(latest).is_file()
+            and paths.offsets_geometry_parquet(latest).is_file()
+        )
+        if not snap.created and curated and _read_marker(marker) == state:
+            out(
+                f"monthly: offsets unchanged: snapshot {latest} is already built; "
+                "skipped the later offsets steps"
+            )
+            return 0
+        _step("curate offsets", steps.curate, out)
+        _step("load offsets", steps.load, out)
+        _step("dbt snapshot-offsets", steps.history, out)
+        warned = _step("dbt build offsets", steps.dbt_build, out)
+        for name in warned:
+            out(f"monthly: dbt test warned: {name}")
+        _step("record offsets build", lambda: _write_marker(marker, state), out)
+    except MonthlyError as exc:
+        out(f"monthly: offsets failed, later offsets steps skipped: {exc}")
+        return OFFSETS_FAILED_EXIT
+    out("monthly: offsets done")
+    return 0
+
+
+def _run_accu(
+    paths: Paths,
+    *,
+    fetch: Fetch,
+    steps: MonthlySteps,
+    out: Callable[[str], None],
+) -> dict[str, str | None]:
     cached = _caching_fetch(fetch)
     register = _step("ingest register", lambda: steps.ingest_register(cached), out)
 
@@ -217,7 +348,7 @@ def run_monthly(
     )
     if not pending:
         out("no change: register and boundaries are unchanged and already built; nothing to do")
-        return 0
+        return state
 
     to_curate = new_bounds
     if to_curate is None and uncurated:
@@ -234,4 +365,4 @@ def run_monthly(
         _step(name, fn, out)
     _step("record build", lambda: _write_marker(marker, state), out)
     out("monthly: done")
-    return 0
+    return state

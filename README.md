@@ -246,6 +246,7 @@ accu-tracker dbt snapshot-all
 accu-tracker dbt snapshot-offsets           # rebuilds the WA offsets history (snap_offset, then dim_offset) from empty, one offsets as_of at a time, oldest first; needs curate offsets and load first; leaves snap_project alone
 accu-tracker dbt build
 accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
+accu-tracker monthly --yes --offsets        # also runs the WA offsets steps after every ACCU step; off by default and not passed by the systemd unit; an offsets failure exits 4
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
@@ -288,9 +289,42 @@ downstream steps. The first run on a new machine, such as luminosity's first man
 root is seeded by rsync (`system/README.md`, steps 2 and 6), has no marker and so curates if needed, loads and builds
 once even though no new snapshot is written.
 
-Any failing step stops the run with a non-zero exit, which fires the Discord OnFailure alert on
-luminosity. Without `--yes` it refuses with the metered-connection message and fetches nothing.
-`--sources` defaults to the repo's `data/SOURCES.md`.
+Any failing ACCU step stops the run and exits 1, which fires the Discord OnFailure alert on
+luminosity. Without `--yes` it refuses with the metered-connection message and fetches nothing
+(exit 2). `--sources` defaults to the repo's `data/SOURCES.md`. The monthly ACCU load reads no
+offsets file, and the monthly ACCU dbt build is `dbt build --exclude tag:offsets`. It rebuilds only
+`raw.register_snapshots`, `raw.boundaries`, `raw.cea` and `raw.vegetation_trend`. A broken offsets
+file from an earlier month therefore cannot stop the ACCU steps or the publish. Without `--offsets`
+the monthly run no longer refreshes the offsets raw tables or models; the manual `accu-tracker load`
+and `accu-tracker dbt build` still load and build everything.
+
+`accu-tracker monthly --yes --offsets` adds the WA offsets steps. The flag is off by default, and
+`system/accu-tracker.service` runs `accu-tracker monthly --yes --publish` without it, so the timer
+run is unchanged. Enabling it on luminosity is an edit to that unit and needs Jarrod's approval,
+with an ops-log entry written first (`docs/plans/2026-11-15-offsets-register-design.md`, Approvals
+needed). With the flag, the steps run after every ACCU step, after export and upload when
+`--publish` is given, and after the ACCU build marker is written. They also run when the ACCU side
+prints its no-change line. In order they are:
+ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets.
+Ingest offsets is `accu-tracker ingest offsets` at the default page size of 500, and `--yes` covers
+that download. Curate offsets curates every raw offsets snapshot that has no curated rows or
+geometry file yet, then rewrites `curated/offset_accu_overlap.parquet`. Load offsets rebuilds
+`raw.offsets_rows`, `raw.offset_geometry`, `raw.offset_accu_overlap` and
+`raw.offset_vegetation_trend` in one transaction. The dbt snapshot-offsets step is the same replay
+as `accu-tracker dbt snapshot-offsets`, and the build is `dbt build --select tag:offsets`. Warned
+tests such as `warn_offset_mass_change` are listed and do not fail the run.
+
+After a successful offsets build the run writes `<data root>/manifest/monthly-offsets-build.json`.
+It holds the latest raw offsets `as_of` and the register and boundaries `as_of` of the ACCU state,
+because `fct_offset_accu_overlap` joins ACCU tables. The later offsets steps are skipped when the
+ingest stored nothing new, the curated rows and geometry files exist for the latest offsets
+snapshot, and the marker matches. The run then prints one line: `monthly: offsets unchanged:
+snapshot <as_of> is already built; skipped the later offsets steps`. An offsets step failure skips
+the remaining offsets steps and prints `monthly: offsets failed, later offsets steps skipped:
+<step>: <error>`. The command exits 4, and the ACCU outputs of that run stand (build marker, export,
+upload). An ACCU step failure stops the run before any offsets step and exits 1. systemd counts
+exit 4 as a failure, so once the flag is enabled an offsets failure fires the OnFailure alert and
+skips the Uptime Kuma push.
 
 ## Verification
 

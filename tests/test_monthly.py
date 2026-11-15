@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 
@@ -17,12 +18,17 @@ from accu_tracker.monthly import (
     BUCKET_ENV,
     BUILD_MARKER,
     DISTRIBUTION_ENV,
+    OFFSETS_BUILD_MARKER,
+    OFFSETS_FAILED_EXIT,
+    OFFSETS_STEPS,
     MonthlyError,
     MonthlySteps,
+    OffsetsSteps,
     default_steps,
     run_monthly,
 )
 from accu_tracker.upload import UploadError, UploadResult
+from tests.offsets_service import FakeService
 
 ZIP_URL = "https://example.test/accu_projectareas.zip"
 LATEST = "2026-09-30"
@@ -630,7 +636,7 @@ def test_default_steps_dbt_build_reports_warnings_from_snapshots_build(
 ) -> None:
     """The real wiring: ``default_steps`` hands ``snapshots.build``'s result to ``run_monthly``."""
     make_latest_boundaries(tmp_path)
-    monkeypatch.setattr(monthly, "build", lambda paths, *, project_dir: ["warn_real"])
+    monkeypatch.setattr(monthly, "build", lambda paths, *, project_dir, **kwargs: ["warn_real"])
     steps = dataclasses.replace(
         make_steps(tmp_path, []), dbt_build=default_steps(Paths(root=tmp_path)).dbt_build
     )
@@ -638,3 +644,338 @@ def test_default_steps_dbt_build_reports_warnings_from_snapshots_build(
     code = run_monthly(Paths(root=tmp_path), fetch=make_fetch([]), steps=steps, out=lines.append)
     assert code == 0
     assert "monthly: dbt test warned: warn_real" in lines
+
+
+OFFSETS_RUN = [
+    "ingest offsets",
+    "curate offsets",
+    "load offsets",
+    "dbt snapshot-offsets",
+    "dbt build offsets",
+]
+SLIP_HOST = "public-services.slip.wa.gov.au"
+
+
+def make_offsets_steps(
+    tmp_path: Path,
+    calls: list[str],
+    *,
+    created: bool = True,
+    fail: str | None = None,
+    warned: Sequence[str] = (),
+    as_of: str = "2026-11-15",
+    probe_marker: bool = False,
+) -> OffsetsSteps:
+    def record(name: str) -> None:
+        calls.append(name)
+        if fail == name:
+            raise RuntimeError("boom")
+
+    def ingest(fetch: Fetch) -> Snapshot:
+        if probe_marker:
+            marker = tmp_path / "manifest" / BUILD_MARKER
+            calls.append("marker written" if marker.is_file() else "marker missing")
+        record("ingest offsets")
+        return Snapshot("offsets", as_of, tmp_path / "raw" / "offsets" / as_of, "z", created)
+
+    def simple(name: str) -> Callable[[], None]:
+        return lambda: record(name)
+
+    def build_step() -> Sequence[str]:
+        record("dbt build offsets")
+        return list(warned)
+
+    return OffsetsSteps(
+        ingest=ingest,
+        curate=simple("curate offsets"),
+        load=simple("load offsets"),
+        history=simple("dbt snapshot-offsets"),
+        dbt_build=build_step,
+    )
+
+
+def routed_fetch(urls: list[str], offsets_fetch: Fetch, base: Fetch) -> Fetch:
+    """Record every URL; send the WA service host to ``offsets_fetch`` and the rest to ``base``."""
+
+    def fetch(url: str) -> tuple[bytes, dict[str, str]]:
+        urls.append(url)
+        if urlparse(url).netloc == SLIP_HOST:
+            return offsets_fetch(url)
+        return base(url)
+
+    return fetch
+
+
+def with_offsets(steps: MonthlySteps, offsets: OffsetsSteps) -> MonthlySteps:
+    return dataclasses.replace(steps, offsets=offsets)
+
+
+def test_monthly_help_lists_offsets(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["monthly", "--help"])
+    assert raised.value.code == 0
+    assert "--offsets" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_offsets_flag_controls_requests_to_the_wa_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: bool
+) -> None:
+    calls: list[str] = []
+    urls: list[str] = []
+    seen: dict[str, Any] = {}
+    data = tmp_path / "data"
+    fake_root = tmp_path / "fake"
+    fake_root.mkdir()
+
+    def fake_default_steps(paths: Paths, **kwargs: Any) -> MonthlySteps:
+        seen.update(kwargs)
+        real = monthly.default_steps(paths, **kwargs)
+        base = make_steps(fake_root, calls)
+        if real.offsets is None:
+            return dataclasses.replace(base, offsets=None)
+        real_ingest = real.offsets.ingest
+
+        def ingest(fetch: Fetch) -> Snapshot:
+            calls.append("ingest offsets")
+            return real_ingest(fetch)
+
+        def recorder(name: str) -> Callable[[], None]:
+            return lambda: calls.append(name)
+
+        def build_step() -> Sequence[str]:
+            calls.append("dbt build offsets")
+            return ()
+
+        return dataclasses.replace(
+            base,
+            offsets=dataclasses.replace(
+                real.offsets,
+                ingest=ingest,
+                curate=recorder("curate offsets"),
+                load=recorder("load offsets"),
+                history=recorder("dbt snapshot-offsets"),
+                dbt_build=build_step,
+            ),
+        )
+
+    monkeypatch.setattr(cli, "default_steps", fake_default_steps)
+    monkeypatch.setattr(cli, "http_fetch", routed_fetch(urls, FakeService.sliced(), make_fetch([])))
+    argv = [
+        "--data-root",
+        str(data),
+        "monthly",
+        "--yes",
+        "--sources",
+        str(tmp_path / "S.md"),
+        *(["--offsets"] if flag else []),
+    ]
+    assert cli.main(argv) == 0
+    hosts = [urlparse(url).netloc for url in urls]
+    if flag:
+        assert seen["offsets"] is True
+        assert SLIP_HOST in hosts
+        assert calls[-len(OFFSETS_RUN) :] == OFFSETS_RUN
+    else:
+        assert seen["offsets"] is False
+        assert calls == FULL_RUN
+        assert SLIP_HOST not in hosts
+
+
+def test_offsets_steps_run_after_publish_and_the_build_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    make_latest_boundaries(tmp_path)
+    steps, _ = publish_steps_with_fakes(tmp_path, calls, monkeypatch)
+    steps = with_offsets(steps, make_offsets_steps(tmp_path, calls, probe_marker=True))
+    lines: list[str] = []
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([], last_modified=LATEST),
+        steps=steps,
+        out=lines.append,
+    )
+    assert code == 0
+    assert calls == [
+        "ingest register",
+        "load",
+        "dbt snapshot-all",
+        "dbt build",
+        "export",
+        "upload",
+        "marker written",
+        *OFFSETS_RUN,
+    ]
+    assert (
+        lines.index("monthly: upload")
+        < lines.index("monthly: record build")
+        < lines.index("monthly: ingest offsets")
+    )
+    assert lines[-1] == "monthly: offsets done"
+
+
+def test_offsets_steps_run_when_register_and_boundaries_are_unchanged(tmp_path: Path) -> None:
+    make_latest_boundaries(tmp_path)
+    write_marker(tmp_path)
+    calls: list[str] = []
+    lines: list[str] = []
+    steps = with_offsets(make_steps(tmp_path, calls), make_offsets_steps(tmp_path, calls))
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([], last_modified=f"{LATEST}T08:00:00"),
+        steps=steps,
+        out=lines.append,
+    )
+    assert code == 0
+    assert calls == ["ingest register", *OFFSETS_RUN]
+    no_change = next(i for i, line in enumerate(lines) if line.startswith("no change"))
+    assert no_change < lines.index("monthly: ingest offsets")
+
+
+@pytest.mark.parametrize("failing", OFFSETS_RUN)
+def test_offsets_failure_skips_the_rest_and_exits_with_its_own_code(
+    tmp_path: Path, failing: str
+) -> None:
+    calls: list[str] = []
+    lines: list[str] = []
+    steps = with_offsets(
+        make_steps(tmp_path, calls), make_offsets_steps(tmp_path, calls, fail=failing)
+    )
+    code = run_monthly(Paths(root=tmp_path), fetch=make_fetch([]), steps=steps, out=lines.append)
+    assert code == OFFSETS_FAILED_EXIT == 4
+    assert calls[-1] == failing
+    assert not set(OFFSETS_RUN[OFFSETS_RUN.index(failing) + 1 :]) & set(calls)
+    assert (tmp_path / "manifest" / BUILD_MARKER).is_file()
+    assert not (tmp_path / "manifest" / OFFSETS_BUILD_MARKER).exists()
+    failed = [line for line in lines if "offsets failed" in line]
+    assert len(failed) == 1
+    assert failing in failed[0]
+
+
+def test_cli_exit_codes_for_accu_and_offsets_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "http_fetch", make_fetch([]))
+    root = ["--data-root", str(tmp_path / "data"), "monthly", "--yes", "--offsets"]
+    calls: list[str] = []
+    offsets_failure = with_offsets(
+        make_steps(tmp_path, calls), make_offsets_steps(tmp_path, calls, fail="load offsets")
+    )
+    monkeypatch.setattr(cli, "default_steps", lambda paths, **kwargs: offsets_failure)
+    offsets_code = cli.main(root)
+    assert offsets_code == 4
+
+    calls.clear()
+    accu_failure = with_offsets(
+        make_steps(tmp_path, calls, register_created=True, fail="load"),
+        make_offsets_steps(tmp_path, calls),
+    )
+    monkeypatch.setattr(cli, "default_steps", lambda paths, **kwargs: accu_failure)
+    accu_code = cli.main(root)
+    assert accu_code == 1
+    assert not set(OFFSETS_RUN) & set(calls)
+    assert accu_code != offsets_code
+
+
+@pytest.mark.parametrize("case", ["skip", "created", "uncurated", "marker differs"])
+def test_offsets_skip_needs_no_new_snapshot_curated_files_and_a_matching_marker(
+    tmp_path: Path, case: str
+) -> None:
+    make_latest_boundaries(tmp_path)
+    write_marker(tmp_path)
+    paths = Paths(root=tmp_path)
+    paths.offsets_curated.mkdir(parents=True, exist_ok=True)
+    paths.offsets_rows_parquet("2026-11-15").parent.mkdir(parents=True, exist_ok=True)
+    paths.offsets_geometry_parquet("2026-11-15").parent.mkdir(parents=True, exist_ok=True)
+    paths.offsets_rows_parquet("2026-11-15").write_bytes(b"")
+    if case != "uncurated":
+        paths.offsets_geometry_parquet("2026-11-15").write_bytes(b"")
+    offsets_state = {"offsets": "2026-11-15", "register": "2026-10-31", "boundaries": LATEST}
+    if case == "marker differs":
+        offsets_state["offsets"] = "2026-11-01"
+    (tmp_path / "manifest" / OFFSETS_BUILD_MARKER).write_text(json.dumps(offsets_state))
+    calls: list[str] = []
+    lines: list[str] = []
+    steps = with_offsets(
+        make_steps(tmp_path, calls),
+        make_offsets_steps(tmp_path, calls, created=case == "created"),
+    )
+    code = run_monthly(
+        Paths(root=tmp_path),
+        fetch=make_fetch([], last_modified=f"{LATEST}T08:00:00"),
+        steps=steps,
+        out=lines.append,
+    )
+    assert code == 0
+    if case == "skip":
+        assert calls == ["ingest register", "ingest offsets"]
+        assert len([line for line in lines if "offsets unchanged" in line]) == 1
+    else:
+        assert calls == ["ingest register", *OFFSETS_RUN]
+        assert not any("offsets unchanged" in line for line in lines)
+
+
+def test_offsets_build_warnings_are_listed(tmp_path: Path) -> None:
+    calls: list[str] = []
+    lines: list[str] = []
+    steps = with_offsets(
+        make_steps(tmp_path, calls),
+        make_offsets_steps(tmp_path, calls, warned=["warn_offset_mass_change"]),
+    )
+    code = run_monthly(Paths(root=tmp_path), fetch=make_fetch([]), steps=steps, out=lines.append)
+    assert code == 0
+    warned_at = lines.index("monthly: dbt test warned: warn_offset_mass_change")
+    assert (
+        lines.index("monthly: dbt build offsets") < warned_at < lines.index("monthly: offsets done")
+    )
+
+
+def test_offsets_step_names_match_the_documented_order() -> None:
+    assert list(OFFSETS_STEPS) == OFFSETS_RUN
+
+
+def test_default_steps_wires_the_offsets_flag(tmp_path: Path) -> None:
+    assert default_steps(Paths(root=tmp_path)).offsets is None
+    offsets = default_steps(Paths(root=tmp_path), offsets=True).offsets
+    assert isinstance(offsets, OffsetsSteps)
+    for fn in (offsets.ingest, offsets.curate, offsets.load, offsets.history, offsets.dbt_build):
+        assert callable(fn)
+    assert not (tmp_path / "raw").exists()
+
+
+def test_default_steps_select_and_exclude_offsets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builds: list[dict[str, Any]] = []
+    loads: list[str] = []
+
+    def fake_build(paths: Paths, *, project_dir: Path, **kwargs: Any) -> list[str]:
+        builds.append(kwargs)
+        return []
+
+    def fake_load_accu(paths: Paths) -> dict[str, int]:
+        loads.append("accu")
+        return {}
+
+    def fake_load_offsets(paths: Paths) -> dict[str, int]:
+        loads.append("offsets")
+        return {}
+
+    monkeypatch.setattr(monthly, "build", fake_build)
+    monkeypatch.setattr(monthly, "load_accu_tables", fake_load_accu)
+    monkeypatch.setattr(monthly, "load_offsets_tables", fake_load_offsets)
+    steps = default_steps(Paths(root=tmp_path), offsets=True)
+    assert steps.offsets is not None
+    steps.dbt_build()
+    steps.offsets.dbt_build()
+    assert builds == [{"exclude": ("tag:offsets",)}, {"select": ("tag:offsets",)}]
+    steps.load()
+    assert loads == ["accu"]
+    steps.offsets.load()
+    assert loads == ["accu", "offsets"]
+
+
+def test_monthly_unit_does_not_pass_offsets() -> None:
+    unit = Path(__file__).resolve().parents[1] / "system" / "accu-tracker.service"
+    assert "--offsets" not in unit.read_text()
