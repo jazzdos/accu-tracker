@@ -40,6 +40,7 @@ from accu_tracker.offsets import (
     estimate_offsets,
     ingest_offsets,
 )
+from accu_tracker.offsets_gpkg import write_offsets_gpkg
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all, snapshot_offsets
 from accu_tracker.wayback import ingest_wayback
 
@@ -198,6 +199,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="owner user name or local hostname to forbid; repeatable; "
         f"also read from comma-separated env {preflip.DENY_ENV}",
     )
+
+    offsets_group = groups.add_parser("offsets", help="local files for viewing WA offsets")
+    gpkg = offsets_group.add_subparsers(dest="command", required=True).add_parser(
+        "gpkg", help="write one GeoPackage of the offsets for a desktop GIS"
+    )
+    gpkg.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="output path, default <data root>/reports/offsets/offsets-<as_of>.gpkg",
+    )
+    gpkg.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
@@ -458,6 +471,11 @@ def _export(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _offsets(args: argparse.Namespace, paths: Paths) -> int:
+    print(write_offsets_gpkg(paths, args.sources, out=args.out).summary())
+    return 0
+
+
 def _upload(args: argparse.Namespace, paths: Paths) -> int:
     bucket = args.bucket or os.environ.get("ACCU_TRACKER_UPLOAD_BUCKET")
     distribution_id = args.distribution_id or os.environ.get("ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION")
@@ -658,6 +676,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _upload(args, paths)
         if args.group == "preflip":
             return _preflip(args, paths)
+        if args.group == "offsets":
+            return _offsets(args, paths)
         return _s2(args, paths)
     except (DbtError, MonthlyError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)

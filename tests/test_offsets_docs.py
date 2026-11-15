@@ -60,6 +60,27 @@ def test_findings_has_one_st_07f6_row() -> None:
         assert name in rows[0]
 
 
+def test_readme_documents_the_offsets_gpkg_as_local_only() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "accu-tracker offsets gpkg" in text
+    assert "reports/offsets/" in text
+    start = text.index("## Offsets outputs")
+    end = text.find("\n## ", start + 1)
+    section = text[start:] if end == -1 else text[start:end]
+    assert "local only" in section
+    assert "offsets gpkg" in section
+    assert EM_DASH not in section
+
+
+def test_findings_has_one_st_bb79_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-bb79 |")
+    ]
+    assert len(rows) == 1
+
+
 @pytest.mark.parametrize("path", [AGENTS, README, FINDINGS], ids=lambda p: p.name)
 def test_no_new_em_dashes(path: Path) -> None:
     relative = path.relative_to(ROOT).as_posix()

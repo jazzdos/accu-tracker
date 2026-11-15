@@ -28,12 +28,14 @@ from accu_tracker.export import (
     NO_TRANSFORMATION,
     REGISTER_SOURCE,
     SIMPLIFY_TOLERANCE,
+    TABLE_SOURCES,
     _cea_collection,
     _project_area_collection,
     cea_redistributable,
     cea_skip_reason,
     run_export,
 )
+from accu_tracker.offsets import OFFSETS_SOURCE
 
 LOGICAL_NAMES = {
     "trend.parquet",
@@ -760,3 +762,36 @@ def test_trend_withheld_count_is_zero_without_cea_rows(
     assert "trend: 0 CEA-masked row(s) withheld" in out
     assert files["trend.parquet"]["withheld_cea_rows"] == 0
     assert files["trend-by-project.json"]["withheld_cea_rows"] == 0
+
+
+def test_export_carries_nothing_about_offsets_while_the_offsets_row_is_false(
+    tmp_path: Path, offsets_warehouse: Paths
+) -> None:
+    """The offsets row is not redistributable, so no offsets file, manifest entry or source."""
+    shutil.copytree(offsets_warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
+    paths = Paths(root=tmp_path, duckdb_override=offsets_warehouse.duckdb)
+    sources_md = write_sources(tmp_path / "SOURCES.md")
+    sources.upsert(
+        sources_md,
+        sources.SourceRow(
+            OFFSETS_SOURCE,
+            "https://example.invalid/offsets",
+            "Custom test licence",
+            "2026-11-15",
+            "n/a",
+            "EPSG:7844",
+            "false",
+            "",
+        ),
+    )
+    run_export(paths, sources_md)
+    manifest = manifest_of(paths)
+    assert set(manifest["files"]) == LOGICAL_NAMES
+    assert not [f for f in paths.export_dir.iterdir() if "offset" in f.name.lower()]
+    assert not [name for name in manifest["files"] if "offset" in name.lower()]
+    assert not [
+        entry["file"] for entry in manifest["files"].values() if "offset" in entry["file"].lower()
+    ]
+    assert "offset" not in (paths.export_dir / "manifest.json").read_text("utf-8").lower()
+    assert not [name for name in TABLE_SOURCES if "offset" in name.lower()]
+    assert not [names for names in TABLE_SOURCES.values() if OFFSETS_SOURCE in names]

@@ -197,6 +197,38 @@ exists and otherwise one of:
 The dbt test `assert_one_offset_vegetation_summary_row_per_current_offset` checks that the summary
 has exactly one row per current offset in `marts.dim_offset`.
 
+## Offsets outputs
+
+The offsets outputs are local only. `accu-tracker offsets gpkg` writes one GeoPackage for viewing
+the offsets in a desktop GIS. The default path is `<data root>/reports/offsets/offsets-<as_of>.gpkg`,
+where `as_of` is the latest curated offsets geometry snapshot. `--out PATH` overrides the path and
+`--sources PATH` overrides the sources file (default `data/SOURCES.md`). The command needs
+`accu-tracker curate offsets`, `accu-tracker load` and `accu-tracker dbt build` first, because it
+reads the marts. It makes no network call and needs no `--yes`. It writes through a temporary file
+and a rename, so a rerun overwrites the file and leaves one file.
+
+Layers:
+
+- `offsets`: one multipolygon per current offset in `marts.dim_offset`, in EPSG:7844, with
+  `offset_id`, `project_number`, `project_name`, `proponent`, `statutory_part`, `offset_type`,
+  `condition_status`, `decision_date`, `stated_area_ha`, `computed_area_ha`, `polygon_count`,
+  `offset_bioregions`, `slope_per_year`, `trend_class`, `n_years`, `mean_before`, `mean_after`,
+  `pixel_count`, `is_small_site`, `no_trend_reason` and `as_of`. Areas are hectares, computed in
+  EPSG:3577. Fund-only offsets are included, with `trend_class` none and `no_trend_reason`
+  `fund_only`.
+- `offset_accu_overlap`: an attribute table with the rows of `marts.fct_offset_accu_overlap`.
+- `about`: key and value rows for the source name and URL, the licence as stated in
+  `data/SOURCES.md`, the `redistribute_public` value, the source CRS (EPSG:7844), the area CRS
+  (EPSG:3577), the area units (hectares), the NDVI window (1 August to 31 October) and years (2017
+  to 2026), the slope method (Theil-Sen) and its thresholds, the snapshot `as_of` and the time
+  written.
+
+The file is never written under `reports/export/`. `accu-tracker upload` does not read it and
+`accu-tracker export` does not include it. The licence statements for the offsets register
+conflict (see `docs/research/2026-11-15-wa-offsets-register-licence.md`), so the offsets row in
+`data/SOURCES.md` keeps `redistribute_public` false and nothing about offsets is published.
+`tests/test_export.py` holds that line.
+
 ## Quick start
 
 ```
@@ -217,6 +249,7 @@ accu-tracker monthly --yes                  # the whole refresh in one command (
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
+accu-tracker offsets gpkg                    # one local GeoPackage (layers offsets, offset_accu_overlap, about) under reports/offsets/; never read by export or upload; needs curate offsets, load and dbt build first; --out PATH, --sources PATH
 accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
