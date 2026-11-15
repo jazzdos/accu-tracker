@@ -28,8 +28,9 @@ flowchart LR
 ```
 
 Every layer is reproducible from the raw snapshots with no network. `dbt build` runs the data
-tests (key uniqueness, one current row per project, no overlapping validity, issuance cells
-summing to the register totals, measured area within 1% of the published area).
+tests (key uniqueness, one current row per project, at most one current row per offset, no
+overlapping validity, issuance cells summing to the register totals, measured area within 1% of
+the published area).
 
 `stg_register_tracked` decides what opens a history row. A change of text format in `method`,
 `proponent`, `agent` or `method_type` opens none, so a `snap_project` or `dim_project` history row
@@ -87,6 +88,30 @@ connection). The offsets row in data/SOURCES.md stays `redistribute_public` fals
 licence statements conflict, and an ingest never rewrites its licence or `redistribute_public`.
 The first real fetch needs Jarrod's say-so and is run after the estimate.
 
+`accu-tracker dbt snapshot-offsets` builds the WA offsets history. It runs the offsets staging
+models (`dbt run --select +stg_offsets`), drops `snapshots.snap_offset`, and replays every offsets
+`as_of` in `raw.offsets_rows`, oldest first, as `dbt snapshot --select snap_offset` with the dbt var
+`offsets_as_of`, which is separate from the register's `as_of` var. It then rebuilds
+`marts.dim_offset` and prints `snapshotted N offsets dates: ...`. It needs `accu-tracker curate
+offsets` and `accu-tracker load` first. Running it twice gives the same rows, and loading the
+snapshots in any order and then replaying gives the same history. The key is the offset ID. The
+tracked columns are the dbt var `offset_tracked_columns` (offset_type, condition_status,
+stated_area_ha, security_arrangements, governance_arrangements, delivery_agent, decision_date,
+decision_number, project_number, project_name, proponent, project_status, statutory_process and
+geometry_fingerprint), so a boundary change opens a history row through the fingerprint.
+`p_rimpact` (residual_impact) is not tracked. An offset absent from a snapshot gets a row in
+`snap_offset` with `on_register` false at that `as_of`, which closes its open row there.
+`dim_offset` leaves those rows out, so a removed offset has no current row, and an offset that
+returns opens a new row. dbt's `hard_deletes` snapshot setting is not used, because dbt 1.12 stamps
+the closing time from the clock of the run (`snapshot_get_time()`), not from `as_of`, so a replay
+from raw would differ from run to run and would not close a removed offset at the snapshot it left.
+History starts at the first snapshot; the register offers no past states. `accu-tracker dbt
+snapshot-all` snapshots only `snap_project` (`--select snap_project`) and `snapshot-offsets` only
+`snap_offset`, so neither disturbs the other history. A plain `dbt build` snapshots only the latest
+offsets `as_of`. The offsets history tests are tagged `offsets`:
+`assert_one_current_row_per_offset`, `assert_no_overlapping_offset_validity` and
+`assert_offset_valid_from_matches_as_of`.
+
 ## Quick start
 
 ```
@@ -101,6 +126,7 @@ accu-tracker ingest wayback --yes            # one-off backfill from Internet Ar
 accu-tracker curate boundaries
 accu-tracker load
 accu-tracker dbt snapshot-all
+accu-tracker dbt snapshot-offsets           # rebuilds the WA offsets history (snap_offset, then dim_offset) from empty, one offsets as_of at a time, oldest first; needs curate offsets and load first; leaves snap_project alone
 accu-tracker dbt build
 accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips

@@ -5,6 +5,10 @@ register ``as_of`` oldest first. The history is a function of the set of registe
 snapshots only: adding snapshots in any order gives the same rows as a fresh load, and
 running it again changes nothing.
 
+``snapshot_offsets`` does the same for the offsets history (``snap_offset``, ``dim_offset``)
+from the offsets snapshot dates. The two histories replay separately and neither driver runs
+the other's snapshot.
+
 ``ACCU_TRACKER_DUCKDB`` tells ``dbt/profiles.yml`` which DuckDB file to open.
 The dbt project lives in ``dbt/`` at the repo root, found relative to this
 file (editable install) unless ``project_dir`` is passed.
@@ -27,6 +31,7 @@ from accu_tracker.config import DUCKDB_ENV, Paths
 PROJECT_DIR = Path(__file__).resolve().parents[2] / "dbt"
 # Schema from dbt_project.yml (`+schema: snapshots`) plus the snapshot name.
 SNAPSHOT_RELATION = "snapshots.snap_project"
+OFFSET_SNAPSHOT_RELATION = "snapshots.snap_offset"
 
 
 class DbtError(RuntimeError):
@@ -81,15 +86,25 @@ def register_as_ofs(paths: Paths) -> list[str]:
     return [row[0].isoformat() for row in rows]
 
 
-def reset_snapshot_history(paths: Paths) -> None:
-    """Drop the snapshot table so the replay rebuilds history from empty.
+def offsets_as_ofs(paths: Paths) -> list[str]:
+    """Distinct offsets snapshot dates in ``raw.offsets_rows``, oldest first."""
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        rows = con.sql("select distinct as_of from raw.offsets_rows order by 1").fetchall()
+    finally:
+        con.close()
+    return [row[0].isoformat() for row in rows]
+
+
+def reset_snapshot_history(paths: Paths, relation: str = SNAPSHOT_RELATION) -> None:
+    """Drop a snapshot table (``snap_project`` by default) so the replay rebuilds from empty.
 
     A no-op when the schema or the table is absent. ``dbt snapshot`` recreates the
     table on its first run.
     """
     con = duckdb.connect(str(paths.duckdb))
     try:
-        con.execute(f"drop table if exists {SNAPSHOT_RELATION}")
+        con.execute(f"drop table if exists {relation}")
     finally:
         con.close()
 
@@ -99,17 +114,40 @@ def snapshot_all(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
 
     The snapshot table is dropped first and every ``as_of`` is replayed oldest first, so
     any set of register snapshots, added in any order, yields the same history and a
-    second call leaves it unchanged.
+    second call leaves it unchanged. Only ``snap_project`` is replayed; ``snap_offset`` is
+    left as it is.
     """
     run_dbt(["run", "--select", "+stg_register_tracked"], paths=paths, project_dir=project_dir)
     as_ofs = register_as_ofs(paths)
     reset_snapshot_history(paths)
     for as_of in as_ofs:
         run_dbt(
-            ["snapshot", "--vars", json.dumps({"as_of": as_of})],
+            ["snapshot", "--select", "snap_project", "--vars", json.dumps({"as_of": as_of})],
             paths=paths,
             project_dir=project_dir,
         )
+    return as_ofs
+
+
+def snapshot_offsets(paths: Paths, *, project_dir: Path = PROJECT_DIR) -> list[str]:
+    """Rebuild the offsets history: build ``stg_offsets``, empty ``snap_offset``, replay each date.
+
+    Every offsets ``as_of`` is replayed oldest first, so any set of offsets snapshots, added in
+    any order, yields the same history, and a second call leaves the rows unchanged.
+    ``dim_offset`` is rebuilt last to match. It never runs ``snap_project``. Returns the dates.
+    """
+    run_dbt(["run", "--select", "+stg_offsets"], paths=paths, project_dir=project_dir)
+    as_ofs = offsets_as_ofs(paths)
+    reset_snapshot_history(paths, OFFSET_SNAPSHOT_RELATION)
+    for as_of in as_ofs:
+        run_dbt(
+            ["snapshot", "--select", "snap_offset", "--vars", json.dumps({"offsets_as_of": as_of})],
+            paths=paths,
+            project_dir=project_dir,
+        )
+    if not as_ofs:
+        run_dbt(["snapshot", "--select", "snap_offset"], paths=paths, project_dir=project_dir)
+    run_dbt(["run", "--select", "dim_offset"], paths=paths, project_dir=project_dir)
     return as_ofs
 
 

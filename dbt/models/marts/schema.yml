@@ -123,3 +123,81 @@ models:
     columns:
       - name: project_id
         tests: [unique, not_null]
+  - name: dim_offset
+    description: >-
+      Type-2 history per WA offset; one row per offset per tracked change, including a change in
+      the normalised geometry fingerprint. An offset absent from a later snapshot has its last row
+      closed at that snapshot date and no current row; an offset that returns starts a new row.
+      History starts at the first offsets snapshot. Rebuilt by `accu-tracker dbt snapshot-offsets`.
+    columns:
+      - name: offset_sk
+        description: >-
+          Surrogate key of the history row (dbt_scd_id of snap_offset).
+        tests:
+          - unique:
+              config: {tags: [offsets]}
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id). Stable across snapshots.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offset_type
+        description: >-
+          Offset type text (o_type) with the wrapping single quotes removed; comma-separated tokens; null when blank.
+      - name: condition_status
+        description: >-
+          Condition status (o_con_st); null when blank.
+      - name: stated_area_ha
+        description: >-
+          Offset area in hectares as stated in the source (o_area); null when blank or not numeric.
+      - name: security_arrangements
+        description: >-
+          Security arrangements (o_sec_arg); null when blank.
+      - name: governance_arrangements
+        description: >-
+          Governance arrangements (o_gov_argmt); null when blank.
+      - name: delivery_agent
+        description: >-
+          Delivery agent (o_del_agent); null when blank.
+      - name: decision_date
+        description: >-
+          Decision date (d_date); null when blank, not a date, or the placeholder 2100-01-01.
+      - name: decision_number
+        description: >-
+          Decision statement number (d_mstmtno); null when blank.
+      - name: project_number
+        description: >-
+          Project number (p_number) as published; null when blank.
+      - name: project_name
+        description: >-
+          Project name (p_name); null when blank.
+      - name: proponent
+        description: >-
+          Proponent (p_propnent); null when blank.
+      - name: project_status
+        description: >-
+          Project status (p_p_status); null when blank.
+      - name: statutory_process
+        description: >-
+          Statutory process text (p_s_proc); null when blank.
+      - name: geometry_fingerprint
+        description: >-
+          Normalised coordinate fingerprint of the dissolved offset geometry. A change opens a row; a rotated ring start or float noise does not.
+      - name: valid_from
+        description: >-
+          Offsets snapshot date (as_of) at which this row's values first appear.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: valid_to
+        description: >-
+          as_of of the next change, or of the snapshot the offset left; null for the current row.
+      - name: is_current
+        description: >-
+          True for the open row of an offset on the latest snapshot; a removed offset has none.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}

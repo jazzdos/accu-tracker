@@ -36,7 +36,7 @@ from accu_tracker.offsets import (
     estimate_offsets,
     ingest_offsets,
 )
-from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all
+from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all, snapshot_offsets
 from accu_tracker.wayback import ingest_wayback
 
 METERED_MESSAGE = "refusing to download on a metered connection without --yes"
@@ -139,7 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     groups.add_parser("load", help="load every raw snapshot into DuckDB schema raw")
 
     dbt = groups.add_parser("dbt").add_subparsers(dest="command", required=True)
-    for command in ("snapshot-all", "build"):
+    for command in ("snapshot-all", "snapshot-offsets", "build"):
         dbt.add_parser(command).add_argument("--project-dir", type=Path, default=PROJECT_DIR)
 
     monthly = groups.add_parser(
@@ -409,6 +409,9 @@ def _dbt(args: argparse.Namespace, paths: Paths) -> int:
     if args.command == "snapshot-all":
         as_ofs = snapshot_all(paths, project_dir=args.project_dir)
         print(f"snapshotted {len(as_ofs)} register dates: {', '.join(as_ofs)}")
+    elif args.command == "snapshot-offsets":
+        as_ofs = snapshot_offsets(paths, project_dir=args.project_dir)
+        print(f"snapshotted {len(as_ofs)} offsets dates: {', '.join(as_ofs)}")
     else:
         for name in build(paths, project_dir=args.project_dir):
             print(f"dbt test warned: {name}")
