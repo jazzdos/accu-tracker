@@ -35,6 +35,26 @@ vars:
     - permanence_start
     - permanence_finish
     - project_suppressors
+  # Offsets snapshot date to replay in snapshots/snap_offset.sql; null means the latest as_of in
+  # stg_offsets. Separate from as_of so the register and offsets histories replay independently.
+  offsets_as_of: null
+  # Offset attributes that open a new history row. Read by snapshots/snap_offset.sql (check_cols,
+  # together with on_register) and models/marts/dim_offset.sql.
+  offset_tracked_columns:
+    - offset_type
+    - condition_status
+    - stated_area_ha
+    - security_arrangements
+    - governance_arrangements
+    - delivery_agent
+    - decision_date
+    - decision_number
+    - project_number
+    - project_name
+    - proponent
+    - project_status
+    - statutory_process
+    - geometry_fingerprint
 
 models:
   accu_tracker:

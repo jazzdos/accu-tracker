@@ -38,6 +38,28 @@ def test_findings_has_an_offsets_ingest_row() -> None:
     assert "ArcGIS REST" in rows[0]
 
 
+def test_readme_documents_snapshot_offsets_beside_snapshot_all() -> None:
+    text = README.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    offsets = next(
+        i for i, line in enumerate(lines) if line.startswith("accu-tracker dbt snapshot-offsets")
+    )
+    assert lines[offsets - 1].startswith("accu-tracker dbt snapshot-all")
+    for name in ("snap_offset", "dim_offset", "offset_tracked_columns", "on_register"):
+        assert name in text
+
+
+def test_findings_has_one_st_07f6_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-07f6 |")
+    ]
+    assert len(rows) == 1
+    for name in ("hard_deletes", "on_register", "snapshot-offsets"):
+        assert name in rows[0]
+
+
 @pytest.mark.parametrize("path", [AGENTS, README, FINDINGS], ids=lambda p: p.name)
 def test_no_new_em_dashes(path: Path) -> None:
     relative = path.relative_to(ROOT).as_posix()
