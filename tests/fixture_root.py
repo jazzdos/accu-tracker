@@ -2,15 +2,18 @@
 
 Used by conftest.py and by CI (``python tests/fixture_root.py <dest>``) to
 build ``raw/register/<as_of>/``, the zipped boundaries shapefile and the
-vegetation trend parquet without any network access.
+vegetation trend parquet without any network access. ``lay_offsets_snapshots`` writes the
+committed offsets fixture as ``raw/offsets/<as_of>/`` snapshots through the real storage code.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import geopandas as gpd
@@ -28,6 +31,8 @@ VEGETATION_CSV = FIXTURES / "vegetation_trend.csv"
 LAYER = "ACCU_ProjectAreas"
 REGISTER_FILENAME = "accu-scheme-project-register.csv"
 BOUNDARIES_FILENAME = "accu_projectareas.zip"
+OFFSETS_FIXTURES = FIXTURES / "offsets"
+OFFSETS_AS_OFS = ("2026-10-15", "2026-11-15")
 SUBDIRS = ("raw", "external", "interim", "curated", "reports")
 
 
@@ -75,6 +80,31 @@ def build_fixture_root(dest: Path) -> Path:
     write_boundary_zip(dest / "raw" / "boundaries" / BOUNDARIES_AS_OF / BOUNDARIES_FILENAME)
     write_vegetation_parquet(dest / "curated" / "vegetation_trend.parquet")
     return dest
+
+
+def lay_offsets_snapshots(dest: Path, as_ofs: Sequence[str] = OFFSETS_AS_OFS) -> list[Path]:
+    """Write the offsets fixture for each ``as_of`` under ``dest/raw/offsets/``; return the folders.
+
+    The layout comes from ``accu_tracker.offsets.store_offsets_snapshot``, so it matches what
+    the real ingest writes. No manifest line is added.
+    """
+    from accu_tracker.config import Paths
+    from accu_tracker.offsets import store_offsets_snapshot
+
+    paths = Paths(root=dest)
+    folders: list[Path] = []
+    for as_of in as_ofs:
+        source = OFFSETS_FIXTURES / as_of
+        if not source.is_dir():
+            raise ValueError(f"no offsets fixture for as_of {as_of!r} under {OFFSETS_FIXTURES}")
+        pages = [path.read_bytes() for path in sorted(source.glob("page-*.json"))]
+        count = int(json.loads((source / "count.json").read_text())["count"])
+        page_size = len(json.loads(pages[0])["features"])
+        snapshot = store_offsets_snapshot(
+            paths, as_of, pages, count=count, page_size=page_size, fetched_on=as_of
+        )
+        folders.append(snapshot.path)
+    return folders
 
 
 if __name__ == "__main__":

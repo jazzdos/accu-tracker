@@ -67,6 +67,26 @@ copyright policy as covering them (CER was not asked), so the CEA rows in data/S
 `redistribute_public` true. `ingest cea` records false on the first fetch when no row exists and
 never resets a row later edited in data/SOURCES.md.
 
+`accu-tracker ingest offsets --yes` fetches layer 58 (Offsets Register - Offsets, DWER-078) of
+the WA SLIP Environment ArcGIS map service. It requests the row count first, then pages with
+`where=1=1`, `outFields=*`, `outSR=7844`, `f=json`, `orderByFields=objectid`, `resultOffset` and
+`resultRecordCount`. `--page-size` sets the page size (default 500, service maximum 10000). It
+stores Esri JSON, not GeoJSON, because each page states its `spatialReference` and the project
+never infers a CRS from coordinates. A snapshot is `raw/offsets/<as_of>/` holding every page as
+received (`page-0001.json` and so on) and a sidecar `snapshot.json` (query URL, count, page size,
+page file names with SHA-256, fetch date); the snapshot checksum is the SHA-256 of the page bytes
+concatenated in page order. `as_of` is the fetch date, or `--as-of YYYY-MM-DD`. The ingest stores
+nothing when the feature total differs from the count, an `objectid` repeats, the count is 0, a
+page has an `error` key, a page's `spatialReference` is not 7844, or a page lacks any of the 30
+expected fields. `--estimate` with `--yes` requests the count and one page of at most 25
+features, prints the row count and an estimated size, and stores nothing. The layer held 1,813
+features on 2026-11-15 and is about 5 MB uncompressed (about 0.75 MB with gzip; the ingest sends
+no `Accept-Encoding`, so it downloads the uncompressed size), measured by the probe in
+`docs/research/2026-11-15-wa-offsets-service-probe.md`. The command needs `--yes` (metered
+connection). The offsets row in data/SOURCES.md stays `redistribute_public` false because the
+licence statements conflict, and an ingest never rewrites its licence or `redistribute_public`.
+The first real fetch needs Jarrod's say-so and is run after the estimate.
+
 ## Quick start
 
 ```
@@ -84,6 +104,8 @@ accu-tracker dbt snapshot-all
 accu-tracker dbt build
 accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
+accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
+accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
 accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 

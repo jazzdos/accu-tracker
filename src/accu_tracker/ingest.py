@@ -3,7 +3,8 @@
 Snapshots are append-only under ``raw/<dataset>/<as_of>/``. The register and the
 project areas are one file per snapshot folder; Carbon Estimation Area zips are
 one file per project (``raw/cea/<as_of>/<project_id>.zip``), deduplicated per
-project by SHA-256. Nothing here
+project by SHA-256. Offsets register pages are stored by ``accu_tracker.offsets``, not here;
+only the ``Dataset`` name is shared. Nothing here
 reaches the network unless the caller passes a ``fetch`` callable; the CLI
 only passes ``http_fetch`` after ``--yes`` (metered connection). Every fetch
 is logged to ``manifest/fetches.jsonl`` in the data root. The ``data/SOURCES.md``
@@ -52,7 +53,7 @@ BOUNDARIES_LICENCE = "CC BY 4.0 (CKAN license_id cc-by-4.0)"
 BOUNDARIES_CRS = "EPSG:7844"
 BOUNDARIES_MEMBER = "ACCU_ProjectAreas.shp"
 
-Dataset = Literal["register", "boundaries", "cea"]
+Dataset = Literal["register", "boundaries", "cea", "offsets"]
 PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 Fetch = Callable[[str], tuple[bytes, dict[str, str]]]
 
@@ -171,6 +172,8 @@ def boundaries_resource(package: dict[str, object]) -> dict[str, str | None]:
 def existing_checksums(paths: Paths, dataset: Dataset) -> dict[str, str]:
     if dataset == "cea":
         raise ValueError("cea snapshots are per project; use store_project_snapshot")
+    if dataset == "offsets":
+        raise ValueError("offsets snapshots are not single files; use its own store function")
     snapshots = paths.register_snapshots() if dataset == "register" else paths.boundary_snapshots()
     return {sha256sum(path): as_of for as_of, path in snapshots}
 
