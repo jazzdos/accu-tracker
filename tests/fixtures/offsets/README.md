@@ -1,0 +1,68 @@
+# Offsets register fixture
+
+This fixture is invented. It holds no real WA Offsets Register record. It copies only the response shape, field names, aliases and category spellings of the register's ArcGIS service (layer 58 of the SLIP Environment MapServer, `query` with `f=json`). Every name, text value, identifier and coordinate is made up, and every project name starts with `Fixture `.
+
+## Files
+
+- `make_offsets_fixture.py`: the generator. Its output is byte-deterministic (compact JSON, fixed key order, trailing newline, no timestamps, a fixed-seed `random.Random` used only for the snapshot 2 coordinate noise).
+- `2026-10-15/` and `2026-11-15/`: one folder per snapshot (as_of date). Each holds `count.json` (`{"count": 14}`), `page-0001.json` (8 features, `exceededTransferLimit` true) and `page-0002.json` (6 features, no `exceededTransferLimit` key). Features are ordered by `objectid`.
+
+## Scenario
+
+There are 11 offsets in 6 projects, and 14 polygon rows in each snapshot. Part IV applies only to project C. Offset IDs run from 900001. Every attribute repeats on each polygon row of an offset, and project attributes repeat across a project's offsets, except `p_rimpact` for 900009.
+
+| Role | Offset ID |
+| --- | --- |
+| Three polygon rows | 900001 (project A) |
+| Two-type value `'Restoration,Onground management'` | 900002 |
+| Fund-only (`'Offset funds'`) with two polygon rows | 900003 (project B) |
+| `'Offset funds,Onground management'` | 900004 |
+| Part IV with a non-blank `d_mstmtno` (`9001`), one polygon of 10 vertices | 900005 (project C) |
+| Decision date `2100-01-01` | 900006 (project D) |
+| Blank `o_area` | 900007 |
+| Self-intersecting bow-tie ring, the only invalid geometry | 900008 (project E) |
+| Two polygon rows with differing `p_rimpact` text | 900009 |
+| Intersects an ACCU project area | 900001, row 1, inside project ID ERF101365 of `tests/fixtures/boundaries_2026-09-17.csv`; no other polygon touches any of its five areas |
+| Intersects no ACCU project area | 900010 (project F) |
+| Present only in snapshot 2 | 900011 (project F) |
+
+## Snapshot 2 differences
+
+Snapshot 2 (`2026-11-15`) differs from snapshot 1 (`2026-10-15`) in these ways only, apart from the row identifiers:
+
+1. 900002 `o_con_st` changes from `Current` to `Complete`.
+2. 900003 row 1 has one non-closing vertex moved by 0.0005 degrees in longitude. The polygon stays valid.
+3. 900011 is new.
+4. 900007 is gone.
+5. 900005 has the same shape with its ring start vertex rotated and every coordinate perturbed by seeded uniform noise of at most 0.000000000001 degrees (1e-12). The snapshot 1 coordinates have at most 6 decimals, so the 1e-7 snapping grid of the geometry fingerprint is never crossed.
+
+Every `objectid` and `id` differs between snapshots: snapshot 1 uses `objectid` 1 to 14 and `id` 101 to 114, snapshot 2 uses `objectid` 1001 to 1014 and `id` 5001 to 5014. The relative row order within each offset is kept.
+
+## Value conventions
+
+- A blank value is a single space, `" "`. `p_version` and `o_loc_id` are always blank, and `d_mstmtno` is blank on Part V rows.
+- `p_status` is `Published`. `p_p_status` and `o_con_st` are `Current` or `Complete`.
+- `p_s_proc` is `EP Act Clearing (Part V)` or `EP Act Environmental Impact Assessment (Part IV)`.
+- `o_type` is wrapped in one pair of single quotes with tokens joined by commas and no space, for example `'Restoration,Onground management'`. The tokens are Land acquisition, Rehabilitation, Onground management, Restoration, Offset funds and Other.
+- `o_area` and `p_area` are decimal text such as `3.59`, or blank. `d_date` is `YYYY-MM-DD` text.
+- `objectid` and `id` are JSON integers. Every other attribute is a JSON string, including `o_id` (for example `"900001"`).
+- Coordinates are EPSG:7844 degrees inside Western Australia. Outer rings are clockwise and closed, and the polygons are about 0.005 to 0.02 degrees across. Each geometry has the single key `rings`.
+
+## Observed and assumed
+
+Observed on the live service by the probe in `docs/research/2026-11-15-wa-offsets-service-probe.md`: the top-level keys and their order, `geometryType` `esriGeometryPolygon`, `spatialReference` `{"wkid": 7844, "latestWkid": 7844}`, the 30 fields with their names, order and types, string length 255, the attribute keys equal to the field list, `objectid` and `id` as integers and everything else as strings, geometry with `rings` only, `exceededTransferLimit` true on page 1 and page 2, and the aliases recorded in `docs/plans/2026-11-15-offsets-register-design.md`.
+
+Assumed, not observed:
+
+- The aliases `OBJECTID` for `objectid` and `ID` for `id`.
+- The `displayFieldName` value `p_name`.
+- That the last page omits `exceededTransferLimit`. The probe did not reach the last page.
+- The error body of the service is not represented.
+
+## Regenerate
+
+```
+conda run -n accu-tracker python -I tests/fixtures/offsets/make_offsets_fixture.py
+```
+
+`--out <folder>` writes the two snapshot folders elsewhere.
