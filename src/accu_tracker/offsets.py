@@ -14,6 +14,12 @@ the concatenated page bytes) like an existing snapshot writes nothing. ``ingest_
 this to the data-root manifest and the ``data/SOURCES.md`` row. ``estimate_offsets`` makes two
 requests and stores nothing. Nothing here reaches the network unless the caller passes a
 ``fetch`` callable (the CLI does so only after ``--yes``).
+
+``curate_offsets`` turns one raw snapshot into two files under ``curated/offsets/``: a rows file
+(``rows/<as_of>.parquet``, every attribute of every polygon row exactly as received, no geometry)
+and a geometry file (``geometry/<as_of>.parquet``, one dissolved geometry per offset in
+EPSG:7844 with its area in hectares measured in EPSG:3577 and a coordinate fingerprint). All
+checks run before anything is written.
 """
 
 from __future__ import annotations
@@ -31,6 +37,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import geopandas as gpd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pyogrio
+import shapely
+from geoframe.crs import expect_epsg
+
+from accu_tracker.boundaries import area_ha_3577, repair_geometries
 from accu_tracker.budget import format_bytes
 from accu_tracker.config import OFFSETS_SNAPSHOT_FILENAME, Paths
 from accu_tracker.fetchlog import record_fetch
@@ -77,6 +91,22 @@ FIXED_PARAMETERS = {
     "orderByFields": "objectid",
 }
 """The query parameters every page request carries; offset and record count vary."""
+
+AREA_EPSG = 3577
+FINGERPRINT_GRID = 1e-7
+"""Snapping grid in degrees for ``geometry_fingerprint``."""
+ROWS_COLUMNS: tuple[str, ...] = (*EXPECTED_FIELDS, "as_of")
+GEOMETRY_COLUMNS: tuple[str, ...] = (
+    "offset_id",
+    "as_of",
+    "polygon_count",
+    "repaired_count",
+    "computed_area_ha",
+    "area_crs",
+    "geometry_fingerprint",
+    "geometry",
+)
+INTEGER_FIELDS = ("objectid", "id")
 
 PAGE_PREFIX = "page-"
 PAGE_SUFFIX = ".json"
@@ -391,4 +421,201 @@ def estimate_offsets(fetch: Fetch, *, page_size: int = DEFAULT_PAGE_SIZE) -> Off
         pages=pages,
         page_size=page_size,
         estimated_bytes=round(pages * envelope + count * per_feature),
+    )
+
+
+def geometry_fingerprint(geometry: shapely.Geometry) -> str:
+    """SHA-256 hex digest of the geometry's coordinates snapped to a 1e-7 degree grid.
+
+    The geometry is snapped with ``shapely.set_precision``, put in canonical form with
+    ``shapely.normalize`` and hashed as WKB. The digest is equal for identical coordinates under
+    a rotated ring start, a reversed ring direction and reordered parts.
+
+    Its tolerance of float noise is best effort only. Snapping to a grid flips any coordinate that
+    noise moves across a rounding boundary: an offline test showed noise of 0.000000001 degrees
+    changed the digest in 376 of 400 trials on a 200-vertex polygon. The digest holds for
+    coordinates with at most 6 decimals plus noise of at most 1e-12 degrees (the fixture's case)
+    but not in general. No tolerance comparison between snapshots is built.
+    """
+    snapped = shapely.set_precision(geometry, FINGERPRINT_GRID)
+    return hashlib.sha256(shapely.to_wkb(shapely.normalize(snapped))).hexdigest()
+
+
+@dataclass(frozen=True)
+class OffsetsCurated:
+    as_of: str
+    polygon_rows: int
+    offsets: int
+    repaired: int
+    rows_path: Path
+    geometry_path: Path
+
+    def summary(self) -> str:
+        return (
+            f"offsets {self.as_of}: {self.polygon_rows} polygon rows, {self.offsets} offsets, "
+            f"{self.repaired} repaired -> {self.rows_path}, {self.geometry_path}"
+        )
+
+
+def _polygonal_parts(geometry: shapely.Geometry, objectids: str) -> list[shapely.Polygon]:
+    """The non-empty polygons inside a repaired geometry; raise when none remain."""
+    parts = [
+        part
+        for part in shapely.get_parts(geometry)
+        if isinstance(part, shapely.Polygon) and not part.is_empty
+    ]
+    if not parts:
+        raise ValueError(f"offsets geometry for objectid {objectids} has no polygon after repair")
+    return parts
+
+
+def _read_pages(folder: Path) -> tuple[list[dict[str, Any]], list[shapely.Geometry]]:
+    """Attributes and geometry of every feature, page by page; checks CRS, order and count."""
+    pages = page_files(folder)
+    if not pages:
+        raise ValueError(f"offsets snapshot folder {folder} has no page files")
+    attributes: list[dict[str, Any]] = []
+    geometries: list[shapely.Geometry] = []
+    for page_path in pages:
+        page = json.loads(page_path.read_text(encoding="utf-8"))
+        spatial = page.get("spatialReference") if isinstance(page, dict) else None
+        if not isinstance(spatial, dict) or OFFSETS_EPSG not in (
+            spatial.get("wkid"),
+            spatial.get("latestWkid"),
+        ):
+            raise ValueError(
+                f"{page_path} spatialReference as received is {json.dumps(spatial)}, "
+                f"expected EPSG:{OFFSETS_EPSG}"
+            )
+        features = page["features"]
+        frame = pyogrio.read_dataframe(page_path)
+        expect_epsg(frame.crs, OFFSETS_EPSG)
+        expected_ids = [feature["attributes"]["objectid"] for feature in features]
+        if len(frame) != len(features) or frame["objectid"].tolist() != expected_ids:
+            raise ValueError(f"{page_path} geometry read does not match its features in order")
+        for feature in features:
+            row = feature["attributes"]
+            missing = [name for name in EXPECTED_FIELDS if name not in row]
+            if missing:
+                raise ValueError(
+                    f"{page_path} objectid {row.get('objectid')} is missing {', '.join(missing)}"
+                )
+            attributes.append({name: row[name] for name in EXPECTED_FIELDS})
+        geometries.extend(frame.geometry.tolist())
+    return attributes, geometries
+
+
+def _check_rows(attributes: list[dict[str, Any]], geometries: list[shapely.Geometry]) -> None:
+    for row, geometry in zip(attributes, geometries, strict=True):
+        objectid = row["objectid"]
+        offset_id = row["o_id"]
+        if not isinstance(offset_id, str) or not offset_id.strip():
+            raise ValueError(f"offsets objectid {objectid} has a blank or missing o_id")
+        if geometry is None or geometry.is_empty:
+            raise ValueError(f"offsets objectid {objectid} has a null or empty geometry")
+
+
+def _offset_order(offset_ids: Iterable[str]) -> list[str]:
+    unique = set(offset_ids)
+    if all(value.isdigit() for value in unique):
+        return sorted(unique, key=int)
+    return sorted(unique)
+
+
+def _dissolve(
+    attributes: list[dict[str, Any]], geometries: list[shapely.Geometry], as_of: str
+) -> gpd.GeoDataFrame:
+    rows = gpd.GeoDataFrame(
+        {
+            "o_id": [row["o_id"].strip() for row in attributes],
+            "objectid": [row["objectid"] for row in attributes],
+        },
+        geometry=geometries,
+        crs=f"EPSG:{OFFSETS_EPSG}",
+    )
+    repaired = repair_geometries(rows)
+    records: list[dict[str, Any]] = []
+    for offset_id in _offset_order(repaired["o_id"]):
+        group = repaired[repaired["o_id"] == offset_id]
+        parts: list[shapely.Polygon] = []
+        for objectid, geometry in zip(group["objectid"], group.geometry, strict=True):
+            parts.extend(_polygonal_parts(geometry, str(objectid)))
+        dissolved = shapely.union_all(parts)
+        records.append(
+            {
+                "offset_id": offset_id,
+                "as_of": as_of,
+                "polygon_count": len(group),
+                "repaired_count": int(group["geometry_repaired"].sum()),
+                "geometry_fingerprint": geometry_fingerprint(dissolved),
+                "geometry": dissolved,
+            }
+        )
+    gdf = gpd.GeoDataFrame(records, geometry="geometry", crs=f"EPSG:{OFFSETS_EPSG}")
+    gdf["computed_area_ha"] = area_ha_3577(gdf)
+    gdf["area_crs"] = f"EPSG:{AREA_EPSG}"
+    gdf = gdf[list(GEOMETRY_COLUMNS)]
+    expect_epsg(gdf.crs, OFFSETS_EPSG)
+    return gdf
+
+
+def _rows_table(attributes: list[dict[str, Any]], as_of: str) -> pa.Table:
+    fields = [
+        pa.field(name, pa.int64() if name in INTEGER_FIELDS else pa.string())
+        for name in ROWS_COLUMNS
+    ]
+    columns = {name: [row[name] for row in attributes] for name in EXPECTED_FIELDS}
+    columns["as_of"] = [as_of] * len(attributes)
+    return pa.table(columns, schema=pa.schema(fields))
+
+
+def _replace_atomically(path: Path, write: Any) -> None:
+    """Write through ``write(temporary_path)`` in the target folder, then rename into place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        write(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def curate_offsets(paths: Paths, as_of: str) -> OffsetsCurated:
+    """Curate ``raw/offsets/<as_of>/`` into a rows file and a dissolved geometry file.
+
+    Reads and checks every page before writing, so a failure leaves no output. A rerun
+    overwrites both files.
+    """
+    folder = paths.offsets_dir / as_of
+    if not folder.is_dir():
+        raise FileNotFoundError(f"no offsets snapshot folder {folder}")
+    attributes, geometries = _read_pages(folder)
+    snapshot_file = folder / OFFSETS_SNAPSHOT_FILENAME
+    if snapshot_file.exists():
+        count = json.loads(snapshot_file.read_text(encoding="utf-8")).get("count")
+        if count != len(attributes):
+            raise ValueError(
+                f"{snapshot_file} count is {count} but the pages hold {len(attributes)} features"
+            )
+    _check_rows(attributes, geometries)
+    geometry_frame = _dissolve(attributes, geometries, as_of)
+    table = _rows_table(attributes, as_of)
+
+    rows_path = paths.offsets_rows_parquet(as_of)
+    geometry_path = paths.offsets_geometry_parquet(as_of)
+    _replace_atomically(
+        rows_path,
+        # pyarrow ships incomplete type stubs for write_table
+        lambda target: pq.write_table(table, target),  # type: ignore[no-untyped-call]
+    )
+    _replace_atomically(
+        geometry_path, lambda target: geometry_frame.to_parquet(target, index=False)
+    )
+    return OffsetsCurated(
+        as_of=as_of,
+        polygon_rows=len(attributes),
+        offsets=len(geometry_frame),
+        repaired=int(geometry_frame["repaired_count"].sum()),
+        rows_path=rows_path,
+        geometry_path=geometry_path,
     )
