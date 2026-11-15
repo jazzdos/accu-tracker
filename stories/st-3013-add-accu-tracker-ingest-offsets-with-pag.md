@@ -5,7 +5,7 @@ type: feature
 epic: st-64d0
 priority: P2
 depends_on: [st-8eb5, st-a744]
-touches: [src/accu_tracker/offsets.py, src/accu_tracker/ingest.py, src/accu_tracker/config.py, src/accu_tracker/cli.py, tests/test_offsets_ingest.py, tests/fixture_root.py, AGENTS.md, README.md, docs/research/framework-findings.md]
+touches: [AGENTS.md, README.md, docs/research/framework-findings.md, src/accu_tracker/cli.py, src/accu_tracker/config.py, src/accu_tracker/ingest.py, src/accu_tracker/offsets.py, tests/fixture_root.py, tests/offsets_service.py, tests/test_cli_offsets.py, tests/test_fixture_root.py, tests/test_offsets.py, tests/test_offsets_docs.py]
 exclusive: false
 created: 2026-11-15
 updated: 2026-11-15
@@ -43,3 +43,23 @@ Do not run the real fetch in this story. Standing rules: tests use no network an
 ## Implementation Notes
 
 - 2026-11-15T00:57:27.310Z: Live probe of the service on 2026-11-15, approved by Jarrod; facts in docs/research/2026-11-15-wa-offsets-service-probe.md. The requests this story specifies work on the service as written. The count request returned {"count": 1813}. Pages requested with where=1=1, outFields=*, outSR=7844, f=json, orderByFields=objectid, resultOffset and resultRecordCount=25 returned objectid 1 to 25 and then 26 to 50, with exceededTransferLimit true and spatialReference {"wkid": 7844, "latestWkid": 7844}. A repeated request was byte-identical. Size: about 2,800 B per feature uncompressed (about 5.1 MB for the layer) and about 410 B per feature with gzip. ingest.http_fetch sends no Accept-Encoding header, so the ingest downloads the uncompressed size; do not add compression in this story. The form of exceededTransferLimit on the last page and an error body were not observed, so the tests cover a last page with the key absent and one with it false.
+
+## Implementation Plan
+
+# st-3013 plan: ingest of the WA Offsets Register (layer 58)
+
+Verified in the worktree `/Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-3013` (HEAD a1a0039): `src/accu_tracker/offsets.py` does not exist; `cea.py`, `ingest.py` (`Fetch`, `http_fetch`, `Snapshot`, `Dataset`, `validate_as_of`, `_today`, `existing_checksums`), `fetchlog.record_fetch(keep_existing_terms=...)`, `config.Paths`, `cli.py` (`METERED_MESSAGE`, `_positive_int`, `main` catching `ValueError`/`FileExistsError` as exit 1), `budget.format_bytes`, the invented fixture `tests/fixtures/offsets/{2026-10-15,2026-11-15}/{count.json,page-0001.json,page-0002.json}` (14 features, pages of 8 and 6, page 1 has `exceededTransferLimit` true, page 2 omits the key) and the SOURCES.md row `WA Offsets Register - Offsets (DWER-078)` (URL = layer URL without `/query`, CRS `EPSG:7844`, `redistribute_public` false) all exist as the story says. The probe note `docs/research/2026-11-15-wa-offsets-service-probe.md` is present. No prerequisite is missing.
+
+Key design decisions
+- Pages are validated entirely in memory before anything is written, so every failure leaves `raw/offsets/` and the manifest untouched. The snapshot folder is built in a hidden temp folder inside `raw/offsets/` and renamed into place, so a crash cannot leave a half snapshot.
+- Paging rule: request `resultOffset` 0, N, 2N, ...; stop after a page with no features or whose `exceededTransferLimit` is absent or false; stop with an error if more than `ceil(count/page_size)+1` pages are requested. Then compare the feature total with the count.
+- `Snapshot.path` for offsets is the snapshot folder, so the manifest `path` is `raw/offsets/<as_of>`. The manifest `url` is the query endpoint (no parameters). The checksum is the SHA-256 of the page bytes concatenated in page order. Existing snapshots are re-hashed from their page files (not from the sidecar) for the duplicate check.
+- `--estimate` reuses the page validation, makes exactly two requests (count, one page of 25) and estimates total bytes as `pages * envelope + count * bytes_per_feature`, where the envelope is the page bytes minus the compact-JSON bytes of its features. Uncompressed size, because `http_fetch` sends no `Accept-Encoding`.
+
+## Steps
+
+1. `src/accu_tracker/config.py`, `src/accu_tracker/ingest.py`, new `src/accu_tracker/offsets.py`, new `tests/offsets_service.py` (fake service helper), new `tests/test_offsets.py`. Batch 1, task `core`. Tests prove: request URLs and parameters, page validation failures write nothing, count and objectid checks, byte-for-byte snapshot with sidecar, manifest line fields, dedupe and append-only behaviour, SOURCES.md left byte-identical when the row exists and written with `redistribute_public` false when absent, `as_of` validation, estimate makes two requests and stores nothing.
+2. `src/accu_tracker/cli.py`, `tests/test_cli_offsets.py`. Batch 2, task `cli`. Tests prove: no `--yes` exits 2 with the metered message and makes no request (for the ingest and for `--estimate`), `--estimate --yes` makes two requests and writes nothing, exit codes 1 with messages naming the numbers, invalid `--as-of` refused, `--page-size` reaches the requests.
+3. `tests/fixture_root.py`, `tests/test_fixture_root.py`. Batch 2, task `fixture-helper`. Test proves the helper lays the fixture snapshots in the same tree a real ingest produces.
+4. `AGENTS.md`, `README.md`, `docs/research/framework-findings.md`. Batch 2, task `docs`. A small test in `tests/test_offsets_docs.py` pins the AGENTS.md and README wording and the absence of em dashes in the new text.
+5. Verification after both batches, in order, one command per line: `conda activate accu-tracker`, `ruff check src tests notebooks`, `ruff format --check src tests notebooks`, `mypy src`, `pytest -q`. The real fetch is never run.
