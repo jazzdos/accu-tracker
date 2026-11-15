@@ -22,3 +22,14 @@ sources:
         description: >-
           Annual NDVI zonal statistics per project from `accu-tracker s2 run`. A project-year that
           failed has status 'failed', null statistics and a failure string; status is 'ok' otherwise.
+      - name: offsets_rows
+        description: >-
+          One row per source polygon row of the WA offsets layer, written by
+          `accu-tracker curate offsets` and loaded by `accu-tracker load`. The geometry column is
+          not loaded. Empty until offsets are curated. Blank source values are a single space.
+      - name: offset_geometry
+        description: >-
+          One row per offset and snapshot with polygon and repaired-polygon counts, area in
+          hectares measured in area_crs and a geometry fingerprint, written by
+          `accu-tracker curate offsets`. The geometry column is not loaded. Empty until offsets
+          are curated.

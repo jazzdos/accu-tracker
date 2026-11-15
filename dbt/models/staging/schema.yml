@@ -75,3 +75,166 @@ models:
               field: as_of
               config:
                 severity: warn
+  - name: stg_offset_rows
+    description: >-
+      One row per source polygon row of the WA offsets layer, cleaned: blanks are null, the
+      quotes around offset_type are removed and type flags are derived. Empty until offsets are
+      curated.
+    columns:
+      - name: as_of
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offset_id
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+  - name: stg_offsets
+    description: >-
+      One row per offset and snapshot, built from the polygon rows with any_value, joined to
+      the curated geometry facts. residual_impact is not carried because it differs between the
+      rows of a few real offsets. Empty until offsets are curated.
+    tests:
+      - unique:
+          column_name: "cast(as_of as varchar) || ':' || offset_id"
+          config: {tags: [offsets]}
+    columns:
+      - name: as_of
+        description: >-
+          Snapshot date of the offsets layer the row comes from.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id). Stable across snapshots.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: project_ref
+        description: >-
+          Source project reference (p_id) of the project the offset belongs to.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: project_number
+        description: >-
+          Project number (p_number) as published; null when blank.
+      - name: project_name
+        description: >-
+          Project name (p_name); null when blank.
+      - name: proponent
+        description: >-
+          Proponent (p_propnent); null when blank.
+      - name: project_status
+        description: >-
+          Project status (p_p_status); null when blank.
+      - name: statutory_process
+        description: >-
+          Statutory process text (p_s_proc); null when blank.
+      - name: statutory_part
+        description: >-
+          Part IV or Part V of the Environmental Protection Act, read from the bracketed text in statutory_process; null when neither appears.
+        tests:
+          - accepted_values:
+              values: [Part IV, Part V]
+              config: {tags: [offsets]}
+      - name: offset_type
+        description: >-
+          Offset type text (o_type) with the wrapping single quotes removed; comma-separated tokens; null when blank.
+      - name: condition_status
+        description: >-
+          Condition status (o_con_st); null when blank.
+      - name: stated_area_ha
+        description: >-
+          Offset area in hectares as stated in the source (o_area); null when blank or not numeric.
+      - name: project_area_ha
+        description: >-
+          Project area in hectares as stated in the source (p_area); null when blank or not numeric.
+      - name: security_arrangements
+        description: >-
+          Security arrangements (o_sec_arg); null when blank.
+      - name: governance_arrangements
+        description: >-
+          Governance arrangements (o_gov_argmt); null when blank.
+      - name: delivery_agent
+        description: >-
+          Delivery agent (o_del_agent); null when blank.
+      - name: decision_id
+        description: >-
+          Decision identifier (d_id); null when blank.
+      - name: decision_date
+        description: >-
+          Decision date (d_date); null when blank, not a date, or the placeholder 2100-01-01.
+      - name: decision_date_is_placeholder
+        description: >-
+          True when the source decision date is the placeholder 2100-01-01.
+      - name: decision_number
+        description: >-
+          Decision statement number (d_mstmtno); null when blank.
+      - name: offset_bioregions
+        description: >-
+          Bioregions of the offset (o_bioreg); null when blank.
+      - name: offset_location
+        description: >-
+          Offset location text (o_loc_text); null when blank.
+      - name: project_location
+        description: >-
+          Project location (p_location); null when blank.
+      - name: project_bioregions
+        description: >-
+          Bioregions of the project (p_bioreg); null when blank.
+      - name: assessment_criterion
+        description: >-
+          Assessment criterion (p_ass_crt); null when blank.
+      - name: offset_conditions
+        description: >-
+          Offset conditions (p_off_con); null when blank.
+      - name: rationale
+        description: >-
+          Offset rationale (o_rationle); null when blank.
+      - name: published_status
+        description: >-
+          Published status (p_status); null when blank.
+      - name: is_land_acquisition
+        description: >-
+          True when offset_type lists Land acquisition. False when offset_type is null.
+      - name: is_rehabilitation
+        description: >-
+          True when offset_type lists Rehabilitation. False when offset_type is null.
+      - name: is_onground_management
+        description: >-
+          True when offset_type lists Onground management. False when offset_type is null.
+      - name: is_restoration
+        description: >-
+          True when offset_type lists Restoration. False when offset_type is null.
+      - name: is_offset_funds
+        description: >-
+          True when offset_type lists Offset funds. False when offset_type is null.
+      - name: is_other
+        description: >-
+          True when offset_type lists Other. False when offset_type is null.
+      - name: is_fund_only
+        description: >-
+          True when Offset funds is the only token in offset_type.
+      - name: polygon_row_count
+        description: >-
+          Number of source polygon rows in stg_offset_rows for the offset and snapshot.
+      - name: polygon_count
+        description: >-
+          Number of polygons curated for the offset and snapshot (raw.offset_geometry).
+      - name: repaired_count
+        description: >-
+          Number of those polygons that needed geometry repair.
+      - name: computed_area_ha
+        description: >-
+          Area in hectares of the offset's repaired geometry, measured in area_crs.
+      - name: area_crs
+        description: >-
+          CRS the computed area was measured in (EPSG:3577).
+      - name: geometry_fingerprint
+        description: >-
+          Fingerprint of the repaired geometry, used to detect geometry changes between snapshots.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}

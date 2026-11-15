@@ -9,7 +9,11 @@ column a capture lacks from a blank cell. A cp1252 file is decoded in Python to 
 copy, because DuckDB's reader has no cp1252 without an extension and its latin-1 option corrupts
 0x80 to 0x9f. Raw files are never changed. Curated boundaries and CEA polygons are loaded without
 geometry (DuckDB spatial is not loaded); ``raw.cea`` is empty until ``accu-tracker curate cea``
-has run. Extension auto-install and auto-load are switched off so nothing reaches the network
+has run. ``raw.offsets_rows`` and ``raw.offset_geometry`` hold the curated WA offsets rows and
+per-offset geometry summaries, also without geometry, and are empty until
+``accu-tracker curate offsets`` has run; a curated offsets file that lacks an expected column fails
+the whole load with an error naming the file and the missing columns, and the transaction rolls
+back. Extension auto-install and auto-load are switched off so nothing reaches the network
 (metered connection).
 """
 
@@ -22,6 +26,7 @@ from pathlib import Path
 import duckdb
 
 from accu_tracker.config import Paths
+from accu_tracker.offsets import EXPECTED_FIELDS, GEOMETRY_COLUMNS, ROWS_COLUMNS
 from accu_tracker.schema import (
     REGISTER_COLUMNS,
     check_header,
@@ -84,6 +89,27 @@ create or replace table raw.cea (
     source_file varchar
 )
 """
+INTEGER_OFFSET_FIELDS = ("objectid", "id")
+OFFSETS_ROWS_DDL = (
+    "create or replace table raw.offsets_rows (\n"
+    + ",\n".join(
+        f"    {name} {'bigint' if name in INTEGER_OFFSET_FIELDS else 'varchar'}"
+        for name in EXPECTED_FIELDS
+    )
+    + ",\n    as_of date\n)"
+)
+OFFSET_GEOMETRY_DDL = """
+create or replace table raw.offset_geometry (
+    offset_id varchar,
+    as_of date,
+    polygon_count bigint,
+    repaired_count bigint,
+    computed_area_ha double,
+    area_crs varchar,
+    geometry_fingerprint varchar
+)
+"""
+GEOMETRY_TABLE_COLUMNS = tuple(name for name in GEOMETRY_COLUMNS if name != "geometry")
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -180,12 +206,42 @@ def load_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     return _count(con, "raw.vegetation_trend")
 
 
+def _insert_offsets_files(
+    con: duckdb.DuckDBPyConnection, table: str, folder: Path, columns: tuple[str, ...]
+) -> None:
+    """Insert every curated parquet file in ``folder`` into ``table``, never reading geometry."""
+    selected = ", ".join(name for name in columns if name != "as_of")
+    for file in sorted(folder.glob("*.parquet")):
+        present = con.sql(f"select * from read_parquet({_literal(file)}) limit 0").columns
+        missing = [name for name in columns if name not in present]
+        if missing:
+            raise ValueError(f"{file}: missing columns {missing!r}")
+        con.execute(
+            f"insert into {table} by name "
+            f"select {selected}, as_of::date as as_of from read_parquet({_literal(file)})"
+        )
+
+
+def load_offsets_rows(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(OFFSETS_ROWS_DDL)
+    _insert_offsets_files(con, "raw.offsets_rows", paths.offsets_curated / "rows", ROWS_COLUMNS)
+    return _count(con, "raw.offsets_rows")
+
+
+def load_offset_geometry(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(OFFSET_GEOMETRY_DDL)
+    _insert_offsets_files(
+        con, "raw.offset_geometry", paths.offsets_curated / "geometry", GEOMETRY_TABLE_COLUMNS
+    )
+    return _count(con, "raw.offset_geometry")
+
+
 def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
     row = con.sql(f"select count(*) from {table}").fetchone()
     return int(row[0]) if row else 0
 
 
-def load_all(paths: Paths) -> dict[str, int]:
+def load_tables(paths: Paths) -> dict[str, int]:
     """(Re)build every ``raw`` table from the data root in one transaction; returns row counts.
 
     Any failure rolls back, so ``raw`` keeps the previous load and dbt never sees a half-built
@@ -200,6 +256,8 @@ def load_all(paths: Paths) -> dict[str, int]:
                 "boundaries": load_boundaries(con, paths),
                 "cea": load_cea(con, paths),
                 "vegetation_trend": load_vegetation_trend(con, paths),
+                "offsets_rows": load_offsets_rows(con, paths),
+                "offset_geometry": load_offset_geometry(con, paths),
             }
         except BaseException:
             con.rollback()
@@ -208,3 +266,12 @@ def load_all(paths: Paths) -> dict[str, int]:
         return counts
     finally:
         con.close()
+
+
+LOAD_ALL_KEYS = ("register_snapshots", "boundaries", "cea", "vegetation_trend")
+
+
+def load_all(paths: Paths) -> dict[str, int]:
+    """``load_tables`` restricted to the original four tables' counts."""
+    counts = load_tables(paths)
+    return {key: counts[key] for key in LOAD_ALL_KEYS}
