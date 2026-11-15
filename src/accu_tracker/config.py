@@ -108,6 +108,10 @@ class Paths:
     def cea_parquet(self) -> Path:
         return self.curated / "cea.parquet"
 
+    @property
+    def offset_accu_overlap_parquet(self) -> Path:
+        return self.curated / "offset_accu_overlap.parquet"
+
     def boundaries_parquet(self, as_of: str) -> Path:
         return self.boundaries_curated / f"{as_of}.parquet"
 

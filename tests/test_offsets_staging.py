@@ -17,7 +17,14 @@ from accu_tracker.boundaries import curate
 from accu_tracker.cli import main
 from accu_tracker.config import Paths
 from accu_tracker.load import load_all, load_tables
-from accu_tracker.offsets import EXPECTED_FIELDS, GEOMETRY_COLUMNS, ROWS_COLUMNS, curate_offsets
+from accu_tracker.offsets import (
+    EXPECTED_FIELDS,
+    GEOMETRY_COLUMNS,
+    OVERLAP_COLUMNS,
+    ROWS_COLUMNS,
+    curate_offset_accu_overlap,
+    curate_offsets,
+)
 from accu_tracker.snapshots import DbtError, run_dbt, warned_tests
 from tests.fixture_root import build_fixture_root, lay_offsets_snapshots
 
@@ -111,7 +118,7 @@ def test_load_all_keeps_four_keys_and_offsets_tables_start_empty(tmp_path: Path)
         con.close()
 
 
-def test_load_tables_returns_all_six_counts(loaded_root: Paths) -> None:
+def test_load_tables_returns_all_seven_counts(loaded_root: Paths) -> None:
     counts = load_tables(loaded_root)
     assert list(counts) == [
         "register_snapshots",
@@ -120,9 +127,11 @@ def test_load_tables_returns_all_six_counts(loaded_root: Paths) -> None:
         "vegetation_trend",
         "offsets_rows",
         "offset_geometry",
+        "offset_accu_overlap",
     ]
     assert counts["offsets_rows"] == 28
     assert counts["offset_geometry"] == 20
+    assert counts["offset_accu_overlap"] == 0
 
 
 def _tampered_root(loaded_root: Paths, tmp_path: Path) -> Paths:
@@ -174,6 +183,48 @@ def test_load_tables_rejects_geometry_file_missing_a_column_and_rolls_back(
     with pytest.raises(ValueError, match="geometry_fingerprint"):
         load_tables(paths)
     assert _register_content(paths) == before
+
+
+def test_load_without_an_overlap_file_creates_an_empty_table(loaded_root: Paths) -> None:
+    assert not loaded_root.offset_accu_overlap_parquet.exists()
+    load_tables(loaded_root)
+    con = duckdb.connect(str(loaded_root.duckdb), read_only=True)
+    try:
+        assert _count(con, "raw.offset_accu_overlap") == 0
+        assert list(_columns(con, "offset_accu_overlap")) == list(OVERLAP_COLUMNS)
+    finally:
+        con.close()
+
+
+def test_load_reads_the_curated_overlap_file(loaded_root: Paths, tmp_path: Path) -> None:
+    paths = _tampered_root(loaded_root, tmp_path)
+    curate_offset_accu_overlap(paths)
+    counts = load_tables(paths)
+    assert counts["offset_accu_overlap"] == 1
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        columns = _columns(con, "offset_accu_overlap")
+        assert columns["offsets_as_of"] == "DATE"
+        assert columns["boundaries_as_of"] == "DATE"
+        assert columns["is_sliver"] == "BOOLEAN"
+        assert columns["touches_cea"] == "BOOLEAN"
+        row = con.execute(
+            "select offset_id, project_id, offsets_as_of::varchar, area_crs "
+            "from raw.offset_accu_overlap"
+        ).fetchall()
+        assert row == [("900001", "ERF101365", "2026-11-15", "EPSG:3577")]
+    finally:
+        con.close()
+
+
+def test_load_tables_rejects_overlap_file_missing_a_column(
+    loaded_root: Paths, tmp_path: Path
+) -> None:
+    paths = _tampered_root(loaded_root, tmp_path)
+    curate_offset_accu_overlap(paths)
+    _drop_column(paths.offset_accu_overlap_parquet, "is_sliver")
+    with pytest.raises(ValueError, match="offset_accu_overlap.parquet.*is_sliver"):
+        load_tables(paths)
 
 
 OLD, NEW = "2026-10-15", "2026-11-15"
