@@ -184,8 +184,9 @@ side has no years; an offset decided before 2018 has none before. `trend_class` 
 and `falling` below the negative of the dbt var `offset_trend_threshold` (0.005 NDVI per year, the
 site map's threshold; the comparison is strict with a 1e-9 tolerance), `flat` otherwise, and `none`
 with fewer than two usable years. `is_small_site` is true when `pixel_count` is below the dbt var
-`offset_min_pixels` and null when the offset has no measured pixels. The default of 20 pixels is
-provisional until the first real snapshot is profiled. `no_trend_reason` is null when a trend
+`offset_min_pixels` and null when the offset has no measured pixels. The default of 50 pixels is
+taken from the profile of the first real snapshot in
+docs/research/2026-11-16-wa-offsets-first-snapshot.md. `no_trend_reason` is null when a trend
 exists and otherwise one of:
 
 - `fund_only`: the offset type is only `Offset funds`, so there is no site to measure.
