@@ -9,6 +9,7 @@ touches: [docs/research/**, docs/ops-log.md]
 exclusive: false
 created: 2026-11-15
 updated: 2026-11-16
+parked_complexity: routine
 ---
 ## Description
 
@@ -37,3 +38,8 @@ Standing rules: docs are flat factual prose with no em dashes; nothing about off
 ## Implementation Notes
 
 - 2026-11-16T00:08:16.030Z: From st-7400 (docs/research/2026-11-16-wa-offsets-first-snapshot.md, Regional polygons): 5 offsets are above 100,000 ha and hold 95.2 percent of the computed area; 3 are fund only and get no trend. The other 2 hold 1,865,660 ha, 93.8 percent of the 1,989,842 ha of the 553 offsets that are not fund only, about 186.6 million pixels at 10 m, so they dominate the offsets NDVI byte estimate. Run s2 estimate first and decide whether to cap, defer or skip them.
+- 2026-11-16T08:51:03.365Z: Step 1 estimate, 2026-11-16, on luminosity at bf336ba (offline, nothing downloaded; logs in /mnt/data/accu-tracker/logs/st-0c64): accu-tracker s2 estimate --subject offsets --full gives 553 offsets (current, not fund-only, with a polygon), 756 load units, 2,643 blocks of 512 px, 10 years, 25 observations per window, estimated download 806.6 GB (default cap 1000 GB). Hectares: 1,989,842.36 ha in all. Memory at the 4.0 GiB budget: 751 units fit unchunked, 5 are chunked, none refused; the largest unit is 360.6 Mpx, chunked at 1536 px with a 3.9 GiB estimated peak. The two largest offsets (1,717,012.94 ha and 148,646.69 ha, 1,865,659.63 ha together) drive most of it: the other 551 offsets (124,182.74 ha, 754 load units) estimate at 369.0 GB, and the 549 offsets of 10,000 ha or less (60,705.09 ha, 751 load units) at 338.7 GB. For scale, the Milestone 2 ACCU full run measured 176.6 GB against an estimate of 311.9 GB (ratio 0.566). Before the run, curated/vegetation_trend.parquet sha256 is 588cd850b9e9c6fdf9d57b65ef785c36ee8302b4610eadaefbee430e88bd9bdf.
+
+## Questions
+
+- 2026-11-16T08:51:03.433Z: Offsets NDVI download on luminosity (offline estimate, 2026-11-16, 10 years, 25 observations, memory budget 4 GiB, nothing refused): all 553 offsets, 756 load units, 1,989,842 ha, about 806.6 GB; or the 551 offsets without the two largest (1,717,013 ha and 148,647 ha, likely regional polygons), 754 load units, 124,183 ha, about 369.0 GB; or the 549 offsets of 10,000 ha or less, 751 load units, 60,705 ha, about 338.7 GB. The Milestone 2 ACCU run measured 0.566 of its estimate. The run would use MemoryMax=4G with MemorySwapMax=0 and --cap-gb set to the chosen estimate, as in the Milestone 2 entries, then accu-tracker load and dbt build --select tag:offsets. Which do you want: all 553, the 551 without the two largest, the 549 of 10,000 ha or less, or nothing for now?
