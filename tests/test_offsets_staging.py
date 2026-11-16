@@ -500,6 +500,46 @@ def test_unknown_type_token_warns_and_the_stored_failure_names_it(
     assert failures == [(NEW, "900001", "Land acquisition,Mystery token", "Mystery token")]
 
 
+def _add_research_and_mystery(frame: pd.DataFrame) -> None:
+    frame.loc[frame["o_id"] == "900001", "o_type"] = "'Land acquisition,Research'"
+    frame.loc[frame["o_id"] == "900002", "o_type"] = "'Restoration,Mystery token'"
+
+
+def _make_research_the_only_token(frame: pd.DataFrame) -> None:
+    frame.loc[frame["o_id"] == "900001", "o_type"] = "'Research'"
+
+
+def test_research_token_is_known_and_a_made_up_token_still_warns(
+    loaded_root: Paths, tmp_path: Path
+) -> None:
+    paths = _tamper_and_build(loaded_root, tmp_path, _add_research_and_mystery)
+    assert "warn_unknown_offset_type_token" in warned_tests()
+    flag_sql = "select is_research from staging.stg_offsets where offset_id = ? and as_of = ?"
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        failures = con.execute(TOKEN_FAILURES_SQL).fetchall()
+        research_flag = _one(con, flag_sql, 900001, NEW)
+        mystery_flag = _one(con, flag_sql, 900002, NEW)
+    finally:
+        con.close()
+    assert failures == [(NEW, "900002", "Restoration,Mystery token", "Mystery token")]
+    assert research_flag == (True,)
+    assert mystery_flag == (False,)
+
+
+def test_research_alone_leaves_the_warning_test_empty(loaded_root: Paths, tmp_path: Path) -> None:
+    paths = _tamper_and_build(loaded_root, tmp_path, _make_research_the_only_token)
+    assert "warn_unknown_offset_type_token" not in warned_tests()
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        failure_count = _one(
+            con, "select count(*) from dbt_test__audit.warn_unknown_offset_type_token"
+        )
+    finally:
+        con.close()
+    assert failure_count == (0,)
+
+
 def test_unparseable_area_fails_the_parse_test(loaded_root: Paths, tmp_path: Path) -> None:
     with pytest.raises(DbtError) as excinfo:
         _tamper_and_build(loaded_root, tmp_path, lambda f: _set_cell(f, 1001, "o_area", "abc"))
