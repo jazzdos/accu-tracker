@@ -8,7 +8,7 @@ depends_on: [st-7400, st-8c74]
 touches: [docs/research/**, docs/ops-log.md]
 exclusive: false
 created: 2026-11-15
-updated: 2026-11-15
+updated: 2026-11-16
 ---
 ## Description
 
@@ -33,3 +33,7 @@ Standing rules: docs are flat factual prose with no em dashes; nothing about off
 - [ ] The note states the window limitation for northern and arid bioregions and how many measured offsets are in them
 - [ ] On luminosity, `curated/vegetation_trend.parquet` has the same checksum before and after the run; the note records both
 - [ ] The note contains no register row and nothing is added under `reports/export/`
+
+## Implementation Notes
+
+- 2026-11-16T00:08:16.030Z: From st-7400 (docs/research/2026-11-16-wa-offsets-first-snapshot.md, Regional polygons): 5 offsets are above 100,000 ha and hold 95.2 percent of the computed area; 3 are fund only and get no trend. The other 2 hold 1,865,660 ha, 93.8 percent of the 1,989,842 ha of the 553 offsets that are not fund only, about 186.6 million pixels at 10 m, so they dominate the offsets NDVI byte estimate. Run s2 estimate first and decide whether to cap, defer or skip them.
