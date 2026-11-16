@@ -44,7 +44,7 @@ Every `objectid` and `id` differs between snapshots: snapshot 1 uses `objectid` 
 - A blank value is a single space, `" "`. `p_version` and `o_loc_id` are always blank, and `d_mstmtno` is blank on Part V rows.
 - `p_status` is `Published`. `p_p_status` and `o_con_st` are `Current` or `Complete`.
 - `p_s_proc` is `EP Act Clearing (Part V)` or `EP Act Environmental Impact Assessment (Part IV)`.
-- `o_type` is wrapped in one pair of single quotes with tokens joined by commas and no space, for example `'Restoration,Onground management'`. The tokens are Land acquisition, Rehabilitation, Onground management, Restoration, Offset funds and Other.
+- `o_type` is wrapped in one pair of single quotes with tokens joined by commas and no space, for example `'Restoration,Onground management'`. The tokens are Land acquisition, Rehabilitation, Onground management, Restoration, Offset funds, Other and Research.
 - `o_area` and `p_area` are decimal text such as `3.59`, or blank. `d_date` is `YYYY-MM-DD` text.
 - `objectid` and `id` are JSON integers. Every other attribute is a JSON string, including `o_id` (for example `"900001"`).
 - Coordinates are EPSG:7844 degrees inside Western Australia. Outer rings are clockwise and closed, and the polygons are about 0.005 to 0.02 degrees across. Each geometry has the single key `rings`.

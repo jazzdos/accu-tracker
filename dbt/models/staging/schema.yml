@@ -214,6 +214,9 @@ models:
       - name: is_other
         description: >-
           True when offset_type lists Other. False when offset_type is null.
+      - name: is_research
+        description: >-
+          True when offset_type lists Research. False when offset_type is null.
       - name: is_fund_only
         description: >-
           True when Offset funds is the only token in offset_type.

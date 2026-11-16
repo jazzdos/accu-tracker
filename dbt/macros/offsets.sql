@@ -6,7 +6,7 @@
     nullif(trim({{ col }}), '')
 {%- endmacro %}
 
-{# The six offset type tokens the source is known to use. stg_offset_rows builds one is_<token>
+{# The seven offset type tokens the source is known to use. stg_offset_rows builds one is_<token>
    flag per entry, and dbt/tests/warn_unknown_offset_type_token.sql reads the same list. #}
 {% macro offset_type_tokens() -%}
     {{ return([
@@ -15,7 +15,8 @@
         'Onground management',
         'Restoration',
         'Offset funds',
-        'Other'
+        'Other',
+        'Research'
     ]) }}
 {%- endmacro %}
 
@@ -56,6 +57,7 @@
         'is_restoration',
         'is_offset_funds',
         'is_other',
+        'is_research',
         'is_fund_only'
     ]) }}
 {%- endmacro %}
