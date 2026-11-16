@@ -209,8 +209,9 @@ def test_small_site_flag_uses_the_pixel_count_of_the_ok_rows(
     assert summary["900011"]["pixel_count"] == 12
     assert summary["900011"]["is_small_site"] is True
     assert summary["900002"]["pixel_count"] == 20
-    assert summary["900002"]["is_small_site"] is False
+    assert summary["900002"]["is_small_site"] is True
     assert summary["900001"]["is_small_site"] is False
+    assert summary["900004"]["is_small_site"] is False
 
 
 def test_offset_attributes_equal_the_latest_staged_values(

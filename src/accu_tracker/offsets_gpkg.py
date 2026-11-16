@@ -40,7 +40,7 @@ TREND_THRESHOLD = 0.005
 """NDVI per year; mirrors dbt var ``offset_trend_threshold`` in ``dbt/dbt_project.yml``."""
 MIN_OBSERVATIONS = 3
 """Clear observations per year; mirrors dbt var ``min_observations``."""
-SMALL_SITE_MIN_PIXELS = 20
+SMALL_SITE_MIN_PIXELS = 50
 """Pixel count below which a site is small; mirrors dbt var ``offset_min_pixels``."""
 
 OFFSET_COLUMNS = (

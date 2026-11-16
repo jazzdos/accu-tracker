@@ -7,7 +7,7 @@
 -- var('min_observations') clear observations are dropped first.
 {% set min_obs = var('min_observations', 3) %}
 {% set threshold = var('offset_trend_threshold', 0.005) %}
-{% set min_pixels = var('offset_min_pixels', 20) %}
+{% set min_pixels = var('offset_min_pixels', 50) %}
 -- The 1e-9 tolerance matches SLOPE_EPSILON in site/dashboard.js, so a slope of exactly the
 -- threshold that carries float error stays flat.
 

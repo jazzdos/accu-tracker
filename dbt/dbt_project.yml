@@ -18,9 +18,10 @@ vars:
   # NDVI per year, the threshold of the site map in site/dashboard.js. Read by
   # models/marts/fct_offset_vegetation_summary.sql.
   offset_trend_threshold: 0.005
-  # Pixel count below which an offset site is flagged small; provisional until the first real
-  # offsets snapshot is profiled. Read by models/marts/fct_offset_vegetation_summary.sql.
-  offset_min_pixels: 20
+  # Pixel count below which an offset site is flagged small. 50 follows
+  # docs/research/2026-11-16-wa-offsets-first-snapshot.md. Read by
+  # models/marts/fct_offset_vegetation_summary.sql.
+  offset_min_pixels: 50
   # tests/warn_mass_change_on_one_column.sql warns when a tracked column differs between the last
   # two captures for more than this share of projects and at least this many projects.
   mass_change_min_share: 0.05

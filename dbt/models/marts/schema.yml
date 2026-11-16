@@ -426,8 +426,9 @@ models:
       years with fewer than var min_observations (3) clear observations are dropped. trend_class
       uses the threshold var offset_trend_threshold (0.005 NDVI per year, strict, with a 1e-9
       tolerance) and is 'none' when fewer than two years remain. is_small_site uses var
-      offset_min_pixels, whose default of 20 is provisional until the first real snapshot is
-      profiled, and is null when there is no pixel_count. no_trend_reason is null when a trend
+      offset_min_pixels, whose default is 50, chosen from the profile of the first real WA
+      offsets snapshot in docs/research/2026-11-16-wa-offsets-first-snapshot.md, and is null
+      when there is no pixel_count. no_trend_reason is null when a trend
       exists and otherwise one of fund_only (the only offset type is Offset funds), no_geometry
       (no polygon in the latest snapshot), not_measured (no result rows, or only failed rows
       without a no-valid-pixels failure), no_valid_pixels (every result row failed and one failed
