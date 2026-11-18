@@ -25,14 +25,23 @@ from accu_tracker.config import Paths
 from accu_tracker.export import (
     AREAS_SOURCE,
     DEA_S2_SOURCE,
+    FORMAT_VERSION,
     NO_TRANSFORMATION,
+    OFFSET_FEATURE_FIELDS,
+    OFFSET_OVERLAP_FIELDS,
+    OFFSET_TREND_FIELDS,
+    OFFSET_WITHHELD_FIELDS,
+    OFFSETS_ATTRIBUTION,
     REGISTER_SOURCE,
+    REQUIRED_TABLE_SOURCES,
     SIMPLIFY_TOLERANCE,
     TABLE_SOURCES,
     _cea_collection,
     _project_area_collection,
     cea_redistributable,
     cea_skip_reason,
+    offsets_redistributable,
+    offsets_skip_reason,
     run_export,
 )
 from accu_tracker.offsets import OFFSETS_SOURCE
@@ -767,7 +776,7 @@ def test_trend_withheld_count_is_zero_without_cea_rows(
 def test_export_carries_nothing_about_offsets_while_the_offsets_row_is_false(
     tmp_path: Path, offsets_warehouse: Paths
 ) -> None:
-    """The offsets row is not redistributable, so no offsets file, manifest entry or source."""
+    """The offsets row is not redistributable, so no offsets file or manifest entry."""
     shutil.copytree(offsets_warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
     paths = Paths(root=tmp_path, duckdb_override=offsets_warehouse.duckdb)
     sources_md = write_sources(tmp_path / "SOURCES.md")
@@ -792,6 +801,495 @@ def test_export_carries_nothing_about_offsets_while_the_offsets_row_is_false(
     assert not [
         entry["file"] for entry in manifest["files"].values() if "offset" in entry["file"].lower()
     ]
-    assert "offset" not in (paths.export_dir / "manifest.json").read_text("utf-8").lower()
-    assert not [name for name in TABLE_SOURCES if "offset" in name.lower()]
-    assert not [names for names in TABLE_SOURCES.values() if OFFSETS_SOURCE in names]
+    # Changed when the offsets files landed: the manifest now records why the offsets were
+    # skipped (so it does mention offsets), and TABLE_SOURCES now has offsets keys, which
+    # must all name the offsets source.
+    reason = manifest["skipped"]["offsets"]
+    assert isinstance(reason, str)
+    assert OFFSETS_SOURCE in reason
+    assert "false" in reason
+    offsets_keys = [name for name in TABLE_SOURCES if "offset" in name.lower()]
+    assert offsets_keys
+    assert all(OFFSETS_SOURCE in TABLE_SOURCES[name] for name in offsets_keys)
+
+
+# --- WA offsets files -------------------------------------------------------------------------
+
+OFFSETS_AS_OF = "2026-11-15"
+OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+OFFSETS_FEATURES_QUERY = (
+    "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
+    "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
+    "s.slope_per_year, s.is_small_site "
+    "from marts.fct_offset_vegetation_summary s "
+    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
+)
+
+
+def offsets_sources(tmp_path: Path, redistribute: str | None = "true") -> Path:
+    sources_md = write_sources(tmp_path / "SOURCES.md")
+    if redistribute is not None:
+        sources.upsert(
+            sources_md,
+            sources.SourceRow(
+                OFFSETS_SOURCE,
+                "https://example.invalid/offsets",
+                "CC BY-NC 4.0",
+                "2026-11-18",
+                "n/a",
+                "EPSG:7844",
+                redistribute,
+                "",
+            ),
+        )
+    return sources_md
+
+
+@pytest.fixture
+def offsets_paths(tmp_path: Path, offsets_warehouse: Paths) -> Paths:
+    """A private data root with the curated boundaries and offsets of ``offsets_warehouse``."""
+    shutil.copytree(offsets_warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
+    shutil.copytree(offsets_warehouse.offsets_curated, tmp_path / "curated" / "offsets")
+    return Paths(root=tmp_path, duckdb_override=offsets_warehouse.duckdb)
+
+
+def mart_rows(paths: Paths, query: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.execute(query, params or []).fetchall()
+    finally:
+        con.close()
+
+
+def export_offsets(paths: Paths, tmp_path: Path) -> dict[str, Any]:
+    return run_export(paths, offsets_sources(tmp_path))
+
+
+def exported_json(paths: Paths, manifest: dict[str, Any], logical: str) -> Any:
+    return json.loads((paths.export_dir / manifest["files"][logical]["file"]).read_text("utf-8"))
+
+
+def digit_key(offset_id: str) -> int:
+    return int(offset_id)
+
+
+def test_offsets_constants() -> None:
+    assert FORMAT_VERSION == 1
+    assert OFFSET_FEATURE_FIELDS == (
+        "offset_id",
+        "offset_type",
+        "statutory_part",
+        "offset_bioregions",
+        "stated_area_ha",
+        "computed_area_ha",
+        "decision_year",
+        "trend_class",
+        "slope_per_year",
+        "is_small_site",
+    )
+    assert OFFSET_TREND_FIELDS == (
+        "offset_id",
+        "year",
+        "ndvi_median",
+        "valid_fraction",
+        "observation_count",
+    )
+    assert OFFSET_OVERLAP_FIELDS == (
+        "offset_id",
+        "project_id",
+        "project_name",
+        "overlap_ha",
+        "share_of_offset",
+        "share_of_project",
+        "touches_cea",
+        "is_sliver",
+    )
+    assert len(OFFSET_WITHHELD_FIELDS) == 11
+    assert {"proponent", "delivery_agent", "rationale", "offset_location"} <= set(
+        OFFSET_WITHHELD_FIELDS
+    )
+
+
+def test_offsets_table_sources() -> None:
+    assert TABLE_SOURCES["offsets"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
+    assert TABLE_SOURCES["offset-trend"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
+    assert TABLE_SOURCES["offset-overlap"] == (OFFSETS_SOURCE, REGISTER_SOURCE, AREAS_SOURCE)
+    for logical in (*OFFSET_LOGICALS, "cea"):
+        assert logical not in REQUIRED_TABLE_SOURCES
+    assert set(REQUIRED_TABLE_SOURCES) == set(TABLE_SOURCES) - {"cea", *OFFSET_LOGICALS}
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"), [("true", True), ("false", False), (None, False)], ids=str
+)
+def test_offsets_redistributable_and_skip_reason_agree(
+    tmp_path: Path, row: str | None, expected: bool
+) -> None:
+    sources_md = offsets_sources(tmp_path, row)
+    result = offsets_redistributable(sources_md)
+    assert isinstance(result, bool)
+    assert result is expected
+    reason = offsets_skip_reason(sources_md)
+    if expected:
+        assert reason is None
+    else:
+        assert isinstance(reason, str)
+        assert reason.startswith("offsets files skipped: ")
+        assert OFFSETS_SOURCE in reason
+
+
+def test_offsets_files_written_with_matching_manifest_entries(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    assert manifest == manifest_of(offsets_paths)
+    assert manifest["format_version"] == 1
+    assert manifest["skipped"] == {}
+    assert set(manifest["files"]) == LOGICAL_NAMES | set(OFFSET_LOGICALS)
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    counts = {
+        "offsets": len(features),
+        "offset-trend": mart_rows(
+            offsets_paths, "select count(*) from marts.fct_offset_vegetation_trend"
+        )[0][0],
+        "offset-overlap": mart_rows(
+            offsets_paths, "select count(*) from marts.fct_offset_accu_overlap"
+        )[0][0],
+    }
+    summary_count = mart_rows(
+        offsets_paths, "select count(*) from marts.fct_offset_vegetation_summary"
+    )[0][0]
+    assert counts["offsets"] == summary_count > 0
+    assert counts["offset-trend"] > 0
+    assert counts["offset-overlap"] > 0
+    ext = {"offsets": "geojson", "offset-trend": "json", "offset-overlap": "json"}
+    for logical in OFFSET_LOGICALS:
+        entry = manifest["files"][logical]
+        written = offsets_paths.export_dir / entry["file"]
+        assert written.is_file()
+        digest = hashlib.sha256(written.read_bytes()).hexdigest()
+        assert entry["sha256"] == digest
+        assert entry["file"] == f"{logical}-{digest[:8]}.{ext[logical]}"
+        assert entry["rows"] == counts[logical]
+    assert (offsets_paths.export_dir / "manifest.json").stat().st_mtime_ns >= max(
+        (offsets_paths.export_dir / manifest["files"][n]["file"]).stat().st_mtime_ns
+        for n in OFFSET_LOGICALS
+    )
+
+
+def test_offsets_features_carry_only_the_allowlist_and_match_the_marts(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    collection = exported_json(offsets_paths, manifest, "offsets")
+    assert collection["type"] == "FeatureCollection"
+    features = collection["features"]
+    ids = [f["properties"]["offset_id"] for f in features]
+    assert ids == sorted(ids, key=digit_key)
+    expected = {
+        row[0]: dict(zip(OFFSET_FEATURE_FIELDS, row, strict=True))
+        for row in mart_rows(offsets_paths, OFFSETS_FEATURES_QUERY, [OFFSETS_AS_OF])
+    }
+    assert set(ids) == set(expected)
+    classes = set()
+    for feature in features:
+        assert set(feature["properties"]) == set(OFFSET_FEATURE_FIELDS)
+        want = expected[feature["properties"]["offset_id"]]
+        for key in ("trend_class", "slope_per_year", "is_small_site"):
+            assert feature["properties"][key] == want[key]
+        for key in ("computed_area_ha", "stated_area_ha"):
+            assert feature["properties"][key] == pytest.approx(want[key])
+        classes.add(feature["properties"]["trend_class"])
+    assert len(classes) > 1
+    small = {f["properties"]["is_small_site"] for f in features}
+    assert {True, False} <= small
+
+
+def test_offsets_features_are_not_vacuous_about_areas(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    assert all(isinstance(f["properties"]["computed_area_ha"], float) for f in features)
+
+
+def test_offset_trend_and_overlap_records(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    trend = exported_json(offsets_paths, manifest, "offset-trend")
+    overlap = exported_json(offsets_paths, manifest, "offset-overlap")
+    assert trend
+    assert overlap
+    assert all(set(r) == set(OFFSET_TREND_FIELDS) for r in trend)
+    assert all(set(r) == set(OFFSET_OVERLAP_FIELDS) for r in overlap)
+    assert [(r["offset_id"], r["year"]) for r in trend] == sorted(
+        (r["offset_id"], r["year"]) for r in trend
+    )
+    assert [(r["offset_id"], r["project_id"]) for r in overlap] == sorted(
+        (r["offset_id"], r["project_id"]) for r in overlap
+    )
+    want_trend = mart_rows(
+        offsets_paths,
+        "select offset_id, year, ndvi_median, valid_fraction, observation_count "
+        "from marts.fct_offset_vegetation_trend order by offset_id, year",
+    )
+    assert [tuple(r[k] for k in OFFSET_TREND_FIELDS) for r in trend] == want_trend
+    want_overlap = mart_rows(
+        offsets_paths,
+        "select offset_id, project_id, project_name, overlap_ha, share_of_offset, "
+        "share_of_project, touches_cea, is_sliver "
+        "from marts.fct_offset_accu_overlap order by offset_id, project_id",
+    )
+    assert [tuple(r[k] for k in OFFSET_OVERLAP_FIELDS) for r in overlap] == want_overlap
+
+
+def test_offsets_files_carry_no_withheld_text(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    dim_fields = ("proponent", "delivery_agent", "security_arrangements", "governance_arrangements")
+    stg_fields = ("rationale", "offset_conditions", "offset_location", "project_location")
+    values: dict[str, set[str]] = {}
+    for field in dim_fields:
+        rows = mart_rows(offsets_paths, f"select {field} from marts.dim_offset")
+        values[field] = {r[0].strip() for r in rows if r[0] and r[0].strip()}
+    for field in stg_fields:
+        rows = mart_rows(offsets_paths, f"select {field} from staging.stg_offsets")
+        values[field] = {r[0].strip() for r in rows if r[0] and r[0].strip()}
+    for field, found in values.items():
+        assert found, f"fixture has no non-blank {field}; the check would be vacuous"
+    blobs = (
+        b"".join(
+            (offsets_paths.export_dir / manifest["files"][n]["file"]).read_bytes()
+            for n in OFFSET_LOGICALS
+        )
+        + (offsets_paths.export_dir / "manifest.json").read_bytes()
+    )
+    text = blobs.decode("utf-8")
+    for field, found in values.items():
+        for value in found:
+            assert value not in text, f"{field} value {value!r} was published"
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    trend = exported_json(offsets_paths, manifest, "offset-trend")
+    overlap = exported_json(offsets_paths, manifest, "offset-overlap")
+    keys = {k for f in features for k in f["properties"]} | {k for r in trend for k in r}
+    assert not keys & set(OFFSET_WITHHELD_FIELDS)
+    # The overlap file's project_name is the ACCU project name, not the offset's own.
+    overlap_keys = {k for r in overlap for k in r}
+    assert not (overlap_keys & set(OFFSET_WITHHELD_FIELDS)) - {"project_name"}
+
+
+def test_offsets_geojson_crs_and_manifest_fields(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    assert features
+    for feature in features:
+        for lon, lat in coordinates(feature["geometry"]["coordinates"]):
+            assert 112 <= lon <= 130
+            assert -36 <= lat <= -13
+    entry = manifest["files"]["offsets"]
+    assert entry["offsets_as_of"] == OFFSETS_AS_OF
+    assert entry["source_crs"] == "EPSG:7844"
+    assert entry["target_crs"] == "EPSG:4326"
+    assert entry["area_crs"] == "EPSG:3577"
+    assert entry["area_unit"] == "ha"
+    assert entry["simplify_tolerance"] == SIMPLIFY_TOLERANCE
+    assert entry["simplify_unit"] == "degree"
+    assert entry["simplify_crs"] == "EPSG:7844"
+    assert entry["transformation"]
+    assert entry["transformation"] != NO_TRANSFORMATION
+    geometry_ids = set(
+        geopandas.read_parquet(offsets_paths.offsets_geometry_parquet(OFFSETS_AS_OF))["offset_id"]
+    )
+    current = {r[0] for r in mart_rows(offsets_paths, OFFSETS_FEATURES_QUERY, [OFFSETS_AS_OF])}
+    assert entry["fund_only_offsets"] == len(current - geometry_ids)
+
+
+def test_offsets_without_geometry_rows_are_counted_and_left_out(
+    offsets_paths: Paths, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    baseline = export_offsets(offsets_paths, tmp_path)
+    base_total = len(exported_json(offsets_paths, baseline, "offsets")["features"])
+    base_count = baseline["files"]["offsets"]["fund_only_offsets"]
+    fund_only = {
+        r[0]
+        for r in mart_rows(
+            offsets_paths,
+            "select offset_id from staging.stg_offsets "
+            "where is_fund_only and as_of = (select max(as_of) from staging.stg_offsets)",
+        )
+    }
+    target = sorted(fund_only)[0]
+    other = next(
+        r[0]
+        for r in mart_rows(offsets_paths, "select offset_id from marts.fct_offset_area")
+        if r[0] not in fund_only
+    )
+    for dropped, warned in ((target, False), (other, True)):
+        path = offsets_paths.offsets_geometry_parquet(OFFSETS_AS_OF)
+        gdf = geopandas.read_parquet(path)
+        shutil.copy(path, tmp_path / "geometry-backup.parquet")
+        gdf[gdf["offset_id"] != dropped].to_parquet(path)
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="accu_tracker.export"):
+            manifest = run_export(offsets_paths, offsets_sources(tmp_path))
+        shutil.copy(tmp_path / "geometry-backup.parquet", path)
+        total = len(exported_json(offsets_paths, manifest, "offsets")["features"])
+        assert total == base_total - 1
+        assert manifest["files"]["offsets"]["fund_only_offsets"] == base_count + 1
+        ids = {
+            f["properties"]["offset_id"]
+            for f in exported_json(offsets_paths, manifest, "offsets")["features"]
+        }
+        assert dropped not in ids
+        mentioned = [r for r in caplog.records if dropped in r.getMessage()]
+        assert bool(mentioned) is warned
+
+
+def test_offset_trend_entry_records_grid_and_window(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    entry = manifest["files"]["offset-trend"]
+    assert entry["crs"] == ["EPSG:3577"]
+    assert entry["resolution_m"] == [10.0]
+    assert entry["resolution_unit"] == "metre"
+    low, high = mart_rows(
+        offsets_paths,
+        "select min(window_start), max(window_end) from marts.fct_offset_vegetation_trend",
+    )[0]
+    assert entry["window_start"] == low.isoformat()
+    assert entry["window_end"] == high.isoformat()
+    for record in exported_json(offsets_paths, manifest, "offset-trend"):
+        assert not {"crs", "resolution_m", "window_start", "window_end"} & set(record)
+
+
+def test_offsets_entries_carry_licence_and_attribution(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    for logical in OFFSET_LOGICALS:
+        entry = manifest["files"][logical]
+        assert entry["licence"] == "CC BY-NC 4.0"
+        assert entry["attribution"] == OFFSETS_ATTRIBUTION
+        assert entry["offsets_as_of"] == OFFSETS_AS_OF
+        assert entry["area_crs"] == "EPSG:3577"
+        assert entry["area_unit"] == "ha"
+        for phrase in (
+            "Department of Water and Environmental Regulation",
+            "WA Offsets Register (DWER-078)",
+            "https://creativecommons.org/licenses/by-nc/4.0/",
+            "modified",
+        ):
+            assert phrase in entry["attribution"]
+
+
+def test_offsets_rerun_keeps_names(offsets_paths: Paths, tmp_path: Path) -> None:
+    first = export_offsets(offsets_paths, tmp_path)
+    second = export_offsets(offsets_paths, tmp_path)
+    for logical in OFFSET_LOGICALS:
+        assert first["files"][logical]["file"] == second["files"][logical]["file"]
+
+
+def assert_offsets_skipped(paths: Paths, manifest: dict[str, Any], *causes: str) -> str:
+    assert set(manifest["files"]) == LOGICAL_NAMES
+    assert not [f for f in paths.export_dir.iterdir() if "offset" in f.name.lower()]
+    reason = manifest["skipped"]["offsets"]
+    assert isinstance(reason, str)
+    assert reason.startswith("offsets files skipped: ")
+    for cause in causes:
+        assert cause in reason
+    return reason
+
+
+def test_offsets_skipped_when_row_missing(
+    offsets_paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = run_export(offsets_paths, offsets_sources(tmp_path, None))
+    reason = assert_offsets_skipped(offsets_paths, manifest, OFFSETS_SOURCE)
+    assert str(tmp_path / "SOURCES.md") not in reason
+    out = capsys.readouterr().out
+    assert reason not in out
+    assert str(tmp_path / "SOURCES.md") in out
+    assert OFFSETS_SOURCE in out
+
+
+@pytest.mark.parametrize("value", ["false", "no"])
+def test_offsets_skipped_when_row_not_true(
+    offsets_paths: Paths, tmp_path: Path, value: str
+) -> None:
+    manifest = run_export(offsets_paths, offsets_sources(tmp_path, value))
+    assert_offsets_skipped(offsets_paths, manifest, OFFSETS_SOURCE, value)
+
+
+def test_offsets_skipped_when_marts_absent(
+    paths: Paths, warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain = tmp_path / "plain.duckdb"
+    shutil.copy(warehouse.duckdb, plain)
+    con = duckdb.connect(str(plain))
+    try:
+        rows = con.execute(
+            "select table_name, table_type from information_schema.tables "
+            "where table_schema = 'marts' and table_name like '%offset%'"
+        ).fetchall()
+        for name, kind in rows:
+            noun = "view" if kind == "VIEW" else "table"
+            con.execute(f"drop {noun} marts.{name}")
+    finally:
+        con.close()
+    plain_paths = Paths(root=paths.root, duckdb_override=plain)
+    manifest = run_export(plain_paths, offsets_sources(tmp_path))
+    assert set(manifest["files"]) == LOGICAL_NAMES
+    reason = assert_offsets_skipped(plain_paths, manifest, "fct_offset_area")
+    assert str(plain) not in reason
+    assert str(plain) in capsys.readouterr().out
+
+
+def test_offsets_skipped_when_geometry_parquet_absent(
+    offsets_warehouse: Paths, tmp_path: Path
+) -> None:
+    shutil.copytree(offsets_warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
+    paths = Paths(root=tmp_path, duckdb_override=offsets_warehouse.duckdb)
+    manifest = run_export(paths, offsets_sources(tmp_path))
+    reason = assert_offsets_skipped(paths, manifest, "geometry", OFFSETS_AS_OF)
+    assert str(tmp_path) not in reason
+    assert f"curated/offsets/geometry/{OFFSETS_AS_OF}.parquet" in reason
+
+
+@pytest.mark.parametrize("cause", ["row_missing", "marts_absent", "geometry_absent"])
+def test_offsets_skip_reasons_leave_no_home_path_in_the_manifest(
+    offsets_warehouse: Paths, tmp_path: Path, cause: str
+) -> None:
+    """The manifest is uploaded, so a skip reason must pass the preflip leak check."""
+    root = tmp_path / "home" / "someone" / "data"
+    sources_dir = tmp_path / "home" / "someone" / "repo" / "data"
+    sources_dir.mkdir(parents=True)
+    root.mkdir(parents=True)
+    shutil.copytree(offsets_warehouse.boundaries_curated, root / "curated" / "boundaries")
+    duckdb_path = offsets_warehouse.duckdb
+    if cause == "marts_absent":
+        duckdb_path = root / "plain.duckdb"
+        shutil.copy(offsets_warehouse.duckdb, duckdb_path)
+        con = duckdb.connect(str(duckdb_path))
+        try:
+            rows = con.execute(
+                "select table_name, table_type from information_schema.tables "
+                "where table_schema = 'marts' and table_name like '%offset%'"
+            ).fetchall()
+            for name, kind in rows:
+                con.execute(f"drop {'view' if kind == 'VIEW' else 'table'} marts.{name}")
+        finally:
+            con.close()
+    paths = Paths(root=root, duckdb_override=duckdb_path)
+    sources_md = offsets_sources(sources_dir, None if cause == "row_missing" else "true")
+    assert "/home/" in str(sources_md)
+    assert "/home/" in str(paths.root)
+    if cause == "marts_absent":
+        assert "/home/" in str(paths.duckdb)
+    manifest = run_export(paths, sources_md)
+    assert manifest["skipped"]["offsets"].startswith("offsets files skipped: ")
+    assert "/home/" not in (paths.export_dir / "manifest.json").read_text(encoding="utf-8")
+    failures = preflip.check_leaks(tmp_path / "no-site", paths.export_dir, [])
+    assert failures == []
+
+
+def test_data_root_that_never_built_offsets_still_exports_accu_files(
+    paths: Paths, tmp_path: Path
+) -> None:
+    manifest = run_export(paths, write_sources(tmp_path / "SOURCES.md"))
+    assert set(manifest["files"]) == LOGICAL_NAMES
+    assert manifest["skipped"]["offsets"].startswith("offsets files skipped: ")

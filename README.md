@@ -227,7 +227,29 @@ Layers:
   written.
 
 The file is never written under `reports/export/`, and `accu-tracker upload` does not read it.
-`accu-tracker export` does not write offsets files yet; a later story under epic st-94ef adds them.
+`accu-tracker export` writes three separate WA offsets files beside the ACCU files, from the offsets
+marts and the curated offsets geometry, never from the GeoPackage. `offsets-<sha8>.geojson` has one
+feature per current offset at the latest offsets `as_of` that has a polygon, with the properties
+`offset_id`, `offset_type`, `statutory_part`, `offset_bioregions`, `stated_area_ha`,
+`computed_area_ha`, `decision_year`, `trend_class`, `slope_per_year` and `is_small_site`. The
+geometry is simplified in EPSG:7844 with the ACCU tolerance and transformed once to EPSG:4326.
+Fund-only offsets have no polygon, so they are left out and counted as `fund_only_offsets` in
+`manifest.json`. `offset-trend-<sha8>.json` has the rows `offset_id`, `year`, `ndvi_median`,
+`valid_fraction` and `observation_count`; its manifest entry records `crs`, `resolution_m`,
+`window_start` and `window_end` once. `offset-overlap-<sha8>.json` has the rows `offset_id`,
+`project_id`, `project_name`, `overlap_ha`, `share_of_offset`, `share_of_project`, `touches_cea` and
+`is_sliver`. The manifest names them `offsets`, `offset-trend` and `offset-overlap`; each entry
+records `offsets_as_of`, the source CRS EPSG:7844, the target CRS EPSG:4326, the area CRS EPSG:3577,
+area units in hectares, the licence `CC BY-NC 4.0` and an attribution that names the Department of
+Water and Environmental Regulation, the layer WA Offsets Register (DWER-078), the licence URL
+https://creativecommons.org/licenses/by-nc/4.0/ and that the data was modified. The files are
+written only when the offsets row in `data/SOURCES.md` has `redistribute_public` true. Otherwise,
+or when the offsets marts or the curated offsets geometry are absent, they are skipped, the export
+still succeeds, and the reason is recorded in `manifest.json` under `skipped.offsets` (path-free,
+because the manifest is uploaded) and printed to stdout with full paths.
+These fields are never published: proponent, delivery agent, security and governance arrangements,
+rationale, offset conditions, offset and project location text, and the offset's own project name,
+project number and decision number. `format_version` stays 1.
 
 ## Quick start
 
@@ -251,7 +273,7 @@ accu-tracker ingest cea --yes               # needs the marts for the subset; do
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
 accu-tracker offsets gpkg                    # one local GeoPackage (layers offsets, offset_accu_overlap, about) under reports/offsets/; never read by export or upload; needs curate offsets, load and dbt build first; --out PATH, --sources PATH
-accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), with manifest.json last, under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), plus three WA offsets files (offsets GeoJSON, offset trend and offset overlap JSON; written only when the offsets row is redistribute_public true and the offsets marts and curated geometry exist, otherwise skipped with a printed reason and a `skipped.offsets` entry in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing

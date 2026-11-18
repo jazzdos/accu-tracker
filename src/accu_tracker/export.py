@@ -32,6 +32,22 @@ whose ``extent`` is not ``cea``, a line ``trend: N CEA-masked row(s) withheld`` 
 the reason, and both manifest entries record ``withheld_cea_rows: N``. When the row is true
 nothing is withheld and ``withheld_cea_rows`` is 0. Each point in ``trend-by-project.json``
 carries its ``extent`` so a reader can tell which rows are CEA-masked.
+
+Three WA offsets files follow the ACCU files: ``offsets-<sha8>.geojson`` (one dissolved,
+simplified feature per current offset at the latest offsets ``as_of`` that has a curated
+geometry, in EPSG:4326), ``offset-trend-<sha8>.json`` and ``offset-overlap-<sha8>.json``. They
+are all-or-nothing and never a refusal. They are skipped, with the reason printed to stdout
+(full paths) and recorded under ``skipped.offsets`` in the
+manifest (path-free, because the manifest is uploaded; ``skipped`` is always present, ``{}``
+when nothing is skipped), when the offsets row in ``data/SOURCES.md`` is missing or not
+``redistribute_public`` true, when an offsets mart is absent from the DuckDB file, when
+``marts.fct_offset_area`` has no ``as_of``, or when the curated geometry parquet for that
+``as_of`` is missing. Only the fields in ``OFFSET_FEATURE_FIELDS``, ``OFFSET_TREND_FIELDS`` and
+``OFFSET_OVERLAP_FIELDS`` are published; the free-text and party fields in
+``OFFSET_WITHHELD_FIELDS`` are never written. Each offsets manifest entry records the offsets
+``as_of``, the CRS pair, the area CRS and unit, the licence and the attribution. Current
+offsets with no curated geometry (the fund-only offsets) are left out of the GeoJSON and counted
+in ``fund_only_offsets``.
 """
 
 from __future__ import annotations
@@ -41,7 +57,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -58,6 +74,7 @@ from shapely.geometry import mapping
 from accu_tracker import sources
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.config import Paths
+from accu_tracker.offsets import OFFSETS_SOURCE
 from accu_tracker.s2_trend import EXTENT_CEA
 
 log = logging.getLogger(__name__)
@@ -77,10 +94,16 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "trend": (AREAS_SOURCE, DEA_S2_SOURCE),
     "project-areas": (AREAS_SOURCE, REGISTER_SOURCE),
     "cea": (CEA_SOURCE,),
+    "offsets": (OFFSETS_SOURCE, DEA_S2_SOURCE),
+    "offset-trend": (OFFSETS_SOURCE, DEA_S2_SOURCE),
+    "offset-overlap": (OFFSETS_SOURCE, REGISTER_SOURCE, AREAS_SOURCE),
 }
-# CEA is optional: a false or missing row skips cea.geojson instead of refusing the export.
+OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+# CEA and the offsets files are optional: a false or missing row skips them instead of refusing
+# the export.
+OPTIONAL_TABLES = frozenset({"cea", *OFFSET_LOGICALS})
 REQUIRED_TABLE_SOURCES: dict[str, tuple[str, ...]] = {
-    k: v for k, v in TABLE_SOURCES.items() if k != "cea"
+    k: v for k, v in TABLE_SOURCES.items() if k not in OPTIONAL_TABLES
 }
 
 FORMAT_VERSION = 1
@@ -107,9 +130,84 @@ BOUNDARIES_AS_OF_QUERY = "select max(boundary_as_of) from marts.fct_project_area
 SIMPLIFY_TOLERANCE = 0.0001
 SIMPLIFY_UNIT = "degree"
 SOURCE_EPSG = 7844
+AREA_EPSG = 3577
 TARGET_EPSG = 4326
 COORDINATE_PRECISION = 1e-6
 NO_TRANSFORMATION = "none: no features transformed"
+
+# The published fields of the offsets files; nothing else is written.
+OFFSET_FEATURE_FIELDS = (
+    "offset_id",
+    "offset_type",
+    "statutory_part",
+    "offset_bioregions",
+    "stated_area_ha",
+    "computed_area_ha",
+    "decision_year",
+    "trend_class",
+    "slope_per_year",
+    "is_small_site",
+)
+OFFSET_TREND_FIELDS = ("offset_id", "year", "ndvi_median", "valid_fraction", "observation_count")
+OFFSET_OVERLAP_FIELDS = (
+    "offset_id",
+    "project_id",
+    "project_name",
+    "overlap_ha",
+    "share_of_offset",
+    "share_of_project",
+    "touches_cea",
+    "is_sliver",
+)
+# Fields that must never be published. Used by tests only; the queries select by name.
+OFFSET_WITHHELD_FIELDS = (
+    "proponent",
+    "delivery_agent",
+    "security_arrangements",
+    "governance_arrangements",
+    "rationale",
+    "offset_conditions",
+    "offset_location",
+    "project_location",
+    "project_name",
+    "project_number",
+    "decision_number",
+)
+OFFSETS_MARTS = (
+    "dim_offset",
+    "fct_offset_area",
+    "fct_offset_vegetation_summary",
+    "fct_offset_vegetation_trend",
+    "fct_offset_accu_overlap",
+)
+OFFSETS_LICENCE = "CC BY-NC 4.0"
+OFFSETS_ATTRIBUTION = (
+    'Source: Department of Water and Environmental Regulation, layer "WA Offsets Register '
+    '(DWER-078)", licensed under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/). '
+    "The data was modified: fields were selected, areas, vegetation trends and ACCU overlaps "
+    "were computed, and geometries were dissolved, simplified and reprojected."
+)
+OFFSETS_SKIP_PREFIX = "offsets files skipped: "
+SOURCES_MD_NAME = "SOURCES.md"
+OFFSETS_FEATURES_QUERY = (
+    "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
+    "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
+    "s.slope_per_year, s.is_small_site "
+    "from marts.fct_offset_vegetation_summary s "
+    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
+)
+OFFSET_TREND_QUERY = (
+    "select offset_id, year, ndvi_median, valid_fraction, observation_count "
+    "from marts.fct_offset_vegetation_trend order by offset_id, year"
+)
+OFFSET_OVERLAP_QUERY = (
+    "select offset_id, project_id, project_name, overlap_ha, share_of_offset, "
+    "share_of_project, touches_cea, is_sliver "
+    "from marts.fct_offset_accu_overlap order by offset_id, project_id"
+)
+OFFSET_TREND_GRID_QUERY = (
+    "select crs, resolution_m, window_start, window_end from marts.fct_offset_vegetation_trend"
+)
 
 
 CEA_WITHHELD_REASON = "the CEA source row is not redistributable"
@@ -153,16 +251,24 @@ def _redistributable(row: sources.SourceRow) -> bool:
 
 
 def check_redistributable(
-    sources_md: Path, tables: dict[str, tuple[str, ...]] = REQUIRED_TABLE_SOURCES
+    sources_md: Path,
+    tables: dict[str, tuple[str, ...]] = REQUIRED_TABLE_SOURCES,
+    *,
+    where: str | None = None,
 ) -> None:
-    """Raise ``ExportRefused`` naming every table with a source that is missing or not true."""
+    """Raise ``ExportRefused`` naming every table with a source that is missing or not true.
+
+    ``where`` replaces the SOURCES.md path in the message, for text that is published.
+    """
     by_source = {row.source: row for row in sources.read_rows(sources_md)}
     lines: list[str] = []
     for table, needed in tables.items():
         for source in needed:
             row = by_source.get(source)
             if row is None:
-                lines.append(f"table '{table}': source '{source}' has no row in {sources_md}")
+                lines.append(
+                    f"table '{table}': source '{source}' has no row in {where or sources_md}"
+                )
             elif not _redistributable(row):
                 lines.append(
                     f"table '{table}': source '{source}' has redistribute_public "
@@ -187,6 +293,29 @@ def cea_skip_reason(sources_md: Path) -> str | None:
         check_redistributable(sources_md, {"cea": TABLE_SOURCES["cea"]})
     except ExportRefused as exc:
         return f"cea.geojson skipped: {exc}"
+    return None
+
+
+def offsets_redistributable(sources_md: Path) -> bool:
+    """True when the offsets source row exists and is redistribute_public true."""
+    by_source = {row.source: row for row in sources.read_rows(sources_md)}
+    row = by_source.get(OFFSETS_SOURCE)
+    return row is not None and _redistributable(row)
+
+
+def offsets_skip_reason(sources_md: Path, *, public: bool = False) -> str | None:
+    """Why the offsets files must not be written, or None when their source is redistributable.
+
+    The default text names full paths, for stdout. ``public=True`` gives the path-free text
+    that goes in the manifest, which is uploaded.
+    """
+    if offsets_redistributable(sources_md):
+        return None
+    where = SOURCES_MD_NAME if public else str(sources_md)
+    try:
+        check_redistributable(sources_md, {"offsets": (OFFSETS_SOURCE,)}, where=where)
+    except ExportRefused as exc:
+        return f"{OFFSETS_SKIP_PREFIX}{exc}; set redistribute_public to true in {where}"
     return None
 
 
@@ -328,13 +457,14 @@ def _project_area_collection(
 
 
 def _web_features(
-    items: list[tuple[dict[str, Any], Any]], layer: str
+    items: list[tuple[dict[str, Any], Any]], layer: str, id_key: str = "project_id"
 ) -> tuple[list[dict[str, Any]], str]:
     """GeoJSON features in EPSG:4326 from (properties, simplified EPSG:7844 geometry) pairs.
 
     Returns the features and the description of the transformation pyproj actually used, or
     ``NO_TRANSFORMATION`` when no feature was transformed. Only polygonal parts are kept; an
-    item whose geometry has none is dropped with a logged reason naming ``layer``.
+    item whose geometry has none is dropped with a logged reason naming ``layer``; the item is
+    identified by ``properties[id_key]``.
     """
     expect_epsg(pyproj.CRS.from_epsg(TARGET_EPSG), TARGET_EPSG)
     transformer = pyproj.Transformer.from_crs(SOURCE_EPSG, TARGET_EPSG, always_xy=True)
@@ -343,21 +473,23 @@ def _web_features(
         x, y = transformer.transform(coords[:, 0], coords[:, 1])
         return np.column_stack([x, y])
 
+    noun = id_key.removesuffix("_id")
     features: list[dict[str, Any]] = []
     transformed = False
     for properties, source_geometry in items:
-        project_id = properties["project_id"]
+        item_id = properties[id_key]
         geometry = _polygonal(source_geometry)
         if geometry is None:
-            log.warning("project %s dropped from %s: no polygonal geometry", project_id, layer)
+            log.warning("%s %s dropped from %s: no polygonal geometry", noun, item_id, layer)
             continue
         geometry = shapely.transform(geometry, reproject)
         transformed = True
         geometry = _polygonal(shapely.set_precision(geometry, COORDINATE_PRECISION))
         if geometry is None:
             log.warning(
-                "project %s dropped from %s: geometry empty after rounding to %s degree",
-                project_id,
+                "%s %s dropped from %s: geometry empty after rounding to %s degree",
+                noun,
+                item_id,
                 layer,
                 COORDINATE_PRECISION,
             )
@@ -398,6 +530,167 @@ def _cea_collection(
     features, description = _web_features(items, "cea")
     as_of = str(kept["as_of"].max()) if len(kept) else ""
     return {"type": "FeatureCollection", "features": features}, description, as_of
+
+
+def _offsets_data_skip_reason(
+    con: duckdb.DuckDBPyConnection, paths: Paths
+) -> tuple[tuple[str, str] | None, str]:
+    """Why the offsets files cannot be built from the warehouse, and the offsets ``as_of``.
+
+    The reason is a (manifest text, stdout text) pair: the manifest text is path-free, the
+    stdout text names the full paths.
+
+    Checks the marts exist before any query so a missing one is a skip, not a CatalogException.
+    """
+    present = {
+        row[0]
+        for row in con.execute(
+            "select table_name from information_schema.tables where table_schema = 'marts'"
+        ).fetchall()
+    }
+    absent = [name for name in OFFSETS_MARTS if name not in present]
+    if absent:
+        listed = ", ".join(f"marts.{name}" for name in absent)
+        hint = "run `accu-tracker dbt build --offsets` first"
+        return (
+            (
+                f"{OFFSETS_SKIP_PREFIX}{listed} not in the DuckDB file; {hint}",
+                f"{OFFSETS_SKIP_PREFIX}{listed} not in {paths.duckdb}; {hint}",
+            ),
+            "",
+        )
+    row = con.execute("select max(as_of) from marts.fct_offset_area").fetchone()
+    if row is None or row[0] is None:
+        text = (
+            f"{OFFSETS_SKIP_PREFIX}marts.fct_offset_area has no as_of; "
+            "run `accu-tracker dbt build --offsets` first"
+        )
+        return (text, text), ""
+    as_of = row[0].isoformat()
+    geometry = paths.offsets_geometry_parquet(as_of)
+    if not geometry.is_file():
+        hint = "run `accu-tracker curate offsets`"
+        relative = geometry.relative_to(paths.root).as_posix()
+        return (
+            (
+                f"{OFFSETS_SKIP_PREFIX}no curated offsets geometry at {relative} "
+                f"under the data root; {hint}",
+                f"{OFFSETS_SKIP_PREFIX}no curated offsets geometry at {geometry}; {hint}",
+            ),
+            as_of,
+        )
+    return None, as_of
+
+
+def _offset_order(offset_id: str) -> tuple[int, int, str]:
+    """Numeric order for all-digit ids, string order otherwise; a total order either way."""
+    return (0, int(offset_id), offset_id) if offset_id.isdigit() else (1, 0, offset_id)
+
+
+def _offsets_collection(
+    con: duckdb.DuckDBPyConnection, geometry_path: Path, as_of: str
+) -> tuple[dict[str, Any], str, int]:
+    """GeoJSON FeatureCollection of the current offsets in EPSG:4326.
+
+    Returns the collection, the transformation description and the number of current offsets
+    with no curated geometry. A missing geometry that is not a fund-only offset is logged.
+    """
+    cursor = con.execute(OFFSETS_FEATURES_QUERY, [date.fromisoformat(as_of)])
+    attributes = [dict(zip(OFFSET_FEATURE_FIELDS, row, strict=True)) for row in cursor.fetchall()]
+    ordered = sorted(attributes, key=lambda attrs: _offset_order(attrs["offset_id"]))
+    gdf = geopandas.read_parquet(geometry_path, columns=["offset_id", "geometry"])
+    expect_epsg(gdf.crs, SOURCE_EPSG)
+    # Simplify while still in the source CRS, where the tolerance is in degrees.
+    simplified = gdf.set_index("offset_id").geometry.simplify(
+        SIMPLIFY_TOLERANCE, preserve_topology=True
+    )
+    fund_only = {
+        row[0]
+        for row in con.execute(
+            "select offset_id from staging.stg_offsets "
+            "where is_fund_only and as_of = (select max(as_of) from staging.stg_offsets)"
+        ).fetchall()
+    }
+    items: list[tuple[dict[str, Any], Any]] = []
+    without_geometry = 0
+    for attrs in ordered:
+        offset_id = attrs["offset_id"]
+        if offset_id not in simplified.index:
+            without_geometry += 1
+            if offset_id not in fund_only:
+                log.warning(
+                    "offset %s left out of offsets: no curated geometry and not fund-only",
+                    offset_id,
+                )
+            continue
+        items.append((attrs, simplified.loc[offset_id]))
+    features, description = _web_features(items, "offsets", id_key="offset_id")
+    return {"type": "FeatureCollection", "features": features}, description, without_geometry
+
+
+def _offsets_area_crs(con: duckdb.DuckDBPyConnection, as_of: str) -> str:
+    """The area CRS recorded in ``marts.fct_offset_area`` at ``as_of``, asserted EPSG:3577."""
+    rows = con.execute(
+        "select distinct area_crs from marts.fct_offset_area where as_of = ?",
+        [date.fromisoformat(as_of)],
+    ).fetchall()
+    for (value,) in rows:
+        expect_epsg(pyproj.CRS.from_user_input(value), AREA_EPSG)
+    return f"EPSG:{AREA_EPSG}"
+
+
+def _write_offsets(
+    con: duckdb.DuckDBPyConnection,
+    paths: Paths,
+    as_of: str,
+    record: Callable[[str, tuple[str, str], int], None],
+    files: dict[str, dict[str, Any]],
+) -> None:
+    """Write the three offsets files and add their manifest entries to ``files``."""
+    collection, transformation, fund_only = _offsets_collection(
+        con, paths.offsets_geometry_parquet(as_of), as_of
+    )
+    trend = _records(con, OFFSET_TREND_QUERY)
+    overlap = _records(con, OFFSET_OVERLAP_QUERY)
+    grid = con.execute(OFFSET_TREND_GRID_QUERY).fetchall()
+    common = {
+        "offsets_as_of": as_of,
+        "source_crs": f"EPSG:{SOURCE_EPSG}",
+        "target_crs": f"EPSG:{TARGET_EPSG}",
+        "area_crs": _offsets_area_crs(con, as_of),
+        "area_unit": "ha",
+        "licence": OFFSETS_LICENCE,
+        "attribution": OFFSETS_ATTRIBUTION,
+    }
+    written = _write_json(collection, paths.export_dir, "offsets", ext="geojson")
+    record("offsets", written, len(collection["features"]))
+    files["offsets"].update(
+        {
+            **common,
+            "transformation": transformation,
+            "simplify_tolerance": SIMPLIFY_TOLERANCE,
+            "simplify_unit": SIMPLIFY_UNIT,
+            "simplify_crs": f"EPSG:{SOURCE_EPSG}",
+            "fund_only_offsets": fund_only,
+        }
+    )
+    written = _write_json(trend, paths.export_dir, "offset-trend")
+    record("offset-trend", written, len(trend))
+    starts = [row[2] for row in grid if row[2] is not None]
+    ends = [row[3] for row in grid if row[3] is not None]
+    files["offset-trend"].update(
+        {
+            **common,
+            "crs": sorted({row[0] for row in grid}),
+            "resolution_m": sorted({float(row[1]) for row in grid}),
+            "resolution_unit": "metre",
+            "window_start": _jsonable(min(starts)) if starts else None,
+            "window_end": _jsonable(max(ends)) if ends else None,
+        }
+    )
+    written = _write_json(overlap, paths.export_dir, "offset-overlap")
+    record("offset-overlap", written, len(overlap))
+    files["offset-overlap"].update(common)
 
 
 def _sha256(path: Path) -> str:
@@ -442,6 +735,8 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     withhold_cea = not cea_redistributable(sources_md)
     skip_reason = cea_skip_reason(sources_md) if withhold_cea else None
+    offsets_reason = offsets_skip_reason(sources_md, public=True)
+    offsets_stdout = offsets_skip_reason(sources_md)
     con = duckdb.connect(str(paths.duckdb), read_only=True)
     try:
         try:
@@ -498,6 +793,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
         }
         paths.export_dir.mkdir(parents=True, exist_ok=True)
         files: dict[str, dict[str, Any]] = {}
+        skipped: dict[str, str] = {}
 
         def record(logical: str, written: tuple[str, str], rows: int) -> None:
             name, digest = written
@@ -545,6 +841,15 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
                     "cea_as_of": cea_as_of,
                 }
             )
+        if offsets_reason is None:
+            data_reason, offsets_as_of = _offsets_data_skip_reason(con, paths)
+            if data_reason is not None:
+                offsets_reason, offsets_stdout = data_reason
+        if offsets_reason is None:
+            _write_offsets(con, paths, offsets_as_of, record, files)
+        else:
+            skipped["offsets"] = offsets_reason
+            print(offsets_stdout, flush=True)
     finally:
         con.close()
 
@@ -553,6 +858,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
         "generated_at": stamp,
         "as_of": as_of,
         "files": files,
+        "skipped": skipped,
     }
     tmp = paths.export_dir / ".manifest.tmp.json"
     try:

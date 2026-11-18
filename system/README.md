@@ -74,6 +74,8 @@ Add a luminosity inventory entry and an ops log entry, following `profiles/ops.m
 
 The service passes `--publish`, so after a successful build the monthly run exports the site data and uploads it. The bucket, distribution id and optional prefix reach the command as `ACCU_TRACKER_UPLOAD_BUCKET`, `ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION` and `ACCU_TRACKER_UPLOAD_PREFIX` (default `data/`).
 
+The export also writes and uploads the WA offsets files (`offsets`, `offset-trend`, `offset-overlap`) when the offsets row in `data/SOURCES.md` has `redistribute_public` true, and otherwise records the reason under `skipped.offsets` in `manifest.json`. The monthly export runs before the offsets steps, so it carries the offsets build of the previous month; a manual `accu-tracker export && accu-tracker upload` after an offsets build publishes the new one.
+
 ### Uploader credential file
 
 The file `~/.config/credstore/accu-tracker-aws-uploader` exists on luminosity. It is mode 0600 and in AWS shared credentials format, with a `[default]` profile that holds the access key of the uploader IAM user. The source copy is in the 1Password `Infra` vault. The file lives outside this repository and its content is never put in the repository. Like the Kuma credential in step 3, it sits in `~/.config/credstore`, which is mode 0700.

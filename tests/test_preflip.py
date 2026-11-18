@@ -12,6 +12,7 @@ import pytest
 from accu_tracker import cli, preflip, sources
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.export import AREAS_SOURCE, DEA_S2_SOURCE, REGISTER_SOURCE
+from accu_tracker.offsets import OFFSETS_SOURCE
 
 LOGICAL_NAMES = (
     "trend.parquet",
@@ -98,9 +99,17 @@ def make_export(directory: Path, trend_extents: Sequence[str] = ("project_area",
     return directory
 
 
-def make_sources(path: Path, public: dict[str, str] | None = None, cea: str | None = None) -> Path:
+def make_sources(
+    path: Path,
+    public: dict[str, str] | None = None,
+    cea: str | None = None,
+    offsets: str | None = None,
+) -> Path:
     public = public or {}
     names = [REGISTER_SOURCE, AREAS_SOURCE, DEA_S2_SOURCE]
+    if offsets is not None:
+        public = {**public, OFFSETS_SOURCE: offsets}
+        names.append(OFFSETS_SOURCE)
     if cea is not None:
         public = {**public, CEA_SOURCE: cea}
         names.append(CEA_SOURCE)
@@ -119,6 +128,28 @@ def make_sources(path: Path, public: dict[str, str] | None = None, cea: str | No
             ),
         )
     return path
+
+
+OFFSETS_FILES = {
+    "offsets": "offsets-0123abcd.geojson",
+    "offset-trend": "offset-trend-0123abcd.json",
+    "offset-overlap": "offset-overlap-0123abcd.json",
+}
+
+
+def add_offsets_entries(export: Path) -> Path:
+    """Add the three offsets files and their manifest entries to an export from make_export."""
+    manifest_path = export / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for logical, file in OFFSETS_FILES.items():
+        if file.endswith(".geojson"):
+            payload: object = {"type": "FeatureCollection", "features": []}
+        else:
+            payload = []
+        (export / file).write_text(json.dumps(payload), encoding="utf-8")
+        manifest["files"][logical] = {"file": file, "sha256": "0" * 64, "rows": 0}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return export
 
 
 @pytest.fixture
@@ -197,6 +228,41 @@ def test_manifest_without_files_dict_fails(tmp_path: Path) -> None:
     (export / "manifest.json").write_text(json.dumps({"files": []}), encoding="utf-8")
     failures = preflip.check_sources(export, make_sources(tmp_path / "S.md"))
     assert [f.file for f in failures] == ["manifest.json"]
+
+
+# offsets tables
+
+
+def test_offsets_entries_pass_when_all_sources_public(tmp_path: Path) -> None:
+    export = add_offsets_entries(make_export(tmp_path / "export"))
+    sources_md = make_sources(tmp_path / "S.md", offsets="true")
+    assert preflip.check_sources(export, sources_md) == []
+
+
+def test_offsets_false_fails_each_offsets_file(tmp_path: Path) -> None:
+    export = add_offsets_entries(make_export(tmp_path / "export"))
+    sources_md = make_sources(tmp_path / "S.md", offsets="false")
+    failures = preflip.check_sources(export, sources_md)
+    assert {f.file for f in failures} == set(OFFSETS_FILES.values())
+    assert all(f.check == "sources" and OFFSETS_SOURCE in f.detail for f in failures)
+
+
+def test_offsets_row_missing_fails_each_offsets_file(tmp_path: Path) -> None:
+    export = add_offsets_entries(make_export(tmp_path / "export"))
+    sources_md = make_sources(tmp_path / "S.md")
+    failures = preflip.check_sources(export, sources_md)
+    assert {f.file for f in failures} == set(OFFSETS_FILES.values())
+    assert all("has no row" in f.detail and OFFSETS_SOURCE in f.detail for f in failures)
+
+
+def test_offsets_dea_false_fails_trend_but_not_overlap(tmp_path: Path) -> None:
+    export = add_offsets_entries(make_export(tmp_path / "export"))
+    sources_md = make_sources(tmp_path / "S.md", {DEA_S2_SOURCE: "false"}, offsets="true")
+    failures = [
+        f for f in preflip.check_sources(export, sources_md) if f.file in OFFSETS_FILES.values()
+    ]
+    assert {f.file for f in failures} == {OFFSETS_FILES["offsets"], OFFSETS_FILES["offset-trend"]}
+    assert all(DEA_S2_SOURCE in f.detail and OFFSETS_SOURCE not in f.detail for f in failures)
 
 
 # CEA-masked trend rows
