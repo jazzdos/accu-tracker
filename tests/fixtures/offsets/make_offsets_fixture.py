@@ -121,7 +121,7 @@ PROJECTS: Final = {
         "FX-200",
         "Fixture Quarry Expansion",
         "Fixture Shire Two",
-        "Avon Wheatbelt",
+        "Avon Wheatbelt,Mallee",
         PART_V,
         "Fixture clearing of 30 ha for a quarry.",
         "30.0",
@@ -161,7 +161,7 @@ PROJECTS: Final = {
         "FX-600",
         "Fixture Rail Siding",
         "Fixture Shire Five",
-        "Pilbara",
+        "",
         PART_V,
         "Fixture clearing of 8 ha for a siding.",
         "8.0",
@@ -184,6 +184,17 @@ OFFSETS: Final = {
     900009: Offset("E", "2021-05-20", BLANK, "Current", "'Rehabilitation'", "75.25"),
     900010: Offset("F", "2022-09-09", BLANK, "Current", "'Land acquisition'", "11.00"),
     900011: Offset("F", "2022-09-09", BLANK, "Current", "'Land acquisition'", "4.75"),
+}
+
+# Assessment criterion per project: quoted, quoted with an inner comma, unquoted, or a
+# blank sent as two quotes.
+CRITERIA: Final = {
+    "A": "'Fixture assessment criterion'",
+    "B": "'Fixture assessment criterion'",
+    "C": "'Fixture assessment criterion'",
+    "D": "'Fixture criterion, with a comma'",
+    "E": "Fixture assessment criterion",
+    "F": "''",
 }
 
 # Residual impact text of the second polygon row of offset 900009, which differs from the first.
@@ -264,6 +275,10 @@ def _snapshot_rows(snapshot: str) -> list[tuple[int, int, Ring]]:
     return [(offset, row, ring) for offset in sorted(rows) for row, ring in enumerate(rows[offset])]
 
 
+def _quoted(value: str) -> str:
+    return f"'{value}'"
+
+
 def _attributes(
     offset_id: int, row: int, snapshot: str, objectid: int, row_id: int
 ) -> dict[str, Any]:
@@ -286,8 +301,8 @@ def _attributes(
         "p_version": BLANK,
         "p_propnent": "Fixture Proponent Pty Ltd",
         "p_location": project.location,
-        "p_bioreg": project.bioregion,
-        "p_ass_crt": "Fixture assessment criterion",
+        "p_bioreg": _quoted(project.bioregion),
+        "p_ass_crt": CRITERIA[offset.project],
         "p_rimpact": residual_impact,
         "p_off_con": "Fixture offset conditions",
         "p_s_proc": project.process,
@@ -303,7 +318,7 @@ def _attributes(
         "o_loc_id": BLANK,
         "o_loc_text": f"Fixture offset location {offset_id}",
         "o_area": offset.area,
-        "o_bioreg": project.bioregion,
+        "o_bioreg": _quoted(project.bioregion),
         "o_gov_argmt": "Fixture governance arrangement",
         "o_del_agent": "Fixture Delivery Agent",
     }

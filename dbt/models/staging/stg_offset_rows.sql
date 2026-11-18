@@ -1,7 +1,8 @@
 {{ config(tags=['offsets']) }}
 
 -- One row per source polygon row of the WA offsets layer, cleaned. Source blanks are a single
--- space and become null. o_type arrives wrapped in single quotes. p_version, o_loc_id and the
+-- space and become null. o_type, o_bioreg, p_bioreg and p_ass_crt arrive wrapped in single quotes
+-- (the criterion only sometimes), and a bare pair of quotes is blank. p_version, o_loc_id and the
 -- regenerated id are always blank or meaningless and are not carried.
 with src as (
 
@@ -34,11 +35,11 @@ cleaned as (
         {{ offset_blank('d_id') }} as decision_id,
         {{ offset_blank('d_date') }} as decision_date_text,
         {{ offset_blank('d_mstmtno') }} as decision_number,
-        {{ offset_blank('o_bioreg') }} as offset_bioregions,
+        {{ offset_unquote('o_bioreg') }} as offset_bioregions,
         {{ offset_blank('o_loc_text') }} as offset_location,
         {{ offset_blank('p_location') }} as project_location,
-        {{ offset_blank('p_bioreg') }} as project_bioregions,
-        {{ offset_blank('p_ass_crt') }} as assessment_criterion,
+        {{ offset_unquote('p_bioreg') }} as project_bioregions,
+        {{ offset_unquote('p_ass_crt') }} as assessment_criterion,
         {{ offset_blank('p_rimpact') }} as residual_impact,
         {{ offset_blank('p_off_con') }} as offset_conditions,
         {{ offset_blank('o_rationle') }} as rationale,

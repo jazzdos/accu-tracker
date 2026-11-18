@@ -176,6 +176,33 @@ def test_snapshot_1_attribute_roles_are_set_by_offset_id() -> None:
     assert {o_id for o_id, values in impacts.items() if len(values) != 1} == {"900009"}
 
 
+def test_snapshot_1_bioregion_and_criterion_values_are_quoted_as_the_service_sends_them() -> None:
+    grouped = _rows_by_offset(SNAPSHOT_1)
+
+    def values(offset_id: str, name: str) -> set[str]:
+        return {row.attributes[name] for row in grouped[offset_id]}
+
+    assert values("900002", "o_bioreg") == {"'Swan Coastal Plain'"}
+    assert values("900002", "p_bioreg") == {"'Swan Coastal Plain'"}
+    for offset_id in ("900003", "900004"):
+        assert values(offset_id, "o_bioreg") == {"'Avon Wheatbelt,Mallee'"}
+        assert values(offset_id, "p_bioreg") == {"'Avon Wheatbelt,Mallee'"}
+    for name in ("o_bioreg", "p_bioreg", "p_ass_crt"):
+        assert values("900010", name) == {"''"}
+    for offset_id in ("900001", "900002", "900003", "900004", "900005"):
+        assert values(offset_id, "p_ass_crt") == {"'Fixture assessment criterion'"}
+    for offset_id in ("900006", "900007"):
+        assert values(offset_id, "p_ass_crt") == {"'Fixture criterion, with a comma'"}
+    for offset_id in ("900008", "900009"):
+        assert values(offset_id, "p_ass_crt") == {"Fixture assessment criterion"}
+
+    for feature in _features(SNAPSHOT_1):
+        for name in ("o_bioreg", "p_bioreg"):
+            value = feature["attributes"][name]
+            assert value.startswith("'")
+            assert value.endswith("'")
+
+
 def test_snapshot_1_value_conventions_hold_on_every_row() -> None:
     for feature in _features(SNAPSHOT_1):
         attributes = feature["attributes"]
