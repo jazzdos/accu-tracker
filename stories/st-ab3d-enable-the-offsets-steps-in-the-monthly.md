@@ -8,7 +8,7 @@ depends_on: [st-e8d2, st-7400]
 touches: [system/**, tests/test_system_units.py, docs/ops-log.md]
 exclusive: false
 created: 2026-11-15
-updated: 2026-11-16
+updated: 2026-11-18
 parked_complexity: routine
 ---
 ## Description
@@ -32,3 +32,7 @@ Standing rules: docs are flat factual prose with no em dashes; install no packag
 ## Questions
 
 - 2026-11-16T11:29:40.424Z: Enable --offsets in the monthly unit on luminosity (ExecStart becomes accu-tracker monthly --yes --publish --offsets)? The Milestone 1 story st-82cd waits on the timer run of Wednesday 2 December 2026. With the flag, that run would also fetch the WA Offsets Register (about 8.6 MB measured on 2026-11-15) and run curate, load, offset history replay and dbt build for the tag offsets after the ACCU publish and build marker; an offsets failure exits 4 and leaves the ACCU outputs standing. No Sentinel-2 download is part of it. The change also needs a push of main (10 commits ahead of origin) and a pull on luminosity before reinstalling the unit with system/install.sh. Options: enable before the 2 December run, enable after it, or leave it off for now.
+
+## Implementation Notes
+
+- 2026-11-18T05:57:55.991Z: 2026-11-18 ~14:00 AWST: Jarrod's say-so: 'turn on now' (answer to the park question: enable --offsets in the monthly unit now, before the 2 December 2026 timer run). Taken as covering the whole option the question named: ops-log entry first, ExecStart change and test, push of main, git pull --ff-only on luminosity, reinstall with system/install.sh using the publishing options (--upload-bucket jazzdos-accu-tracker-data --distribution-id E4JUOXE3BTAS2), confirm the installed unit and timer. Waits for st-608a to close (both touch tests/**); never interrupt a run in progress.

@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-12
+updated: 2026-11-18
 parked_complexity: routine
 ---
 ## Description
@@ -36,6 +36,7 @@ Human steps (Jarrod, not stories):
 - 2026-11-03T10:40:32.110Z: 2026-11-03, on Jarrod's approval: human step 6 done on luminosity (ingest wayback --yes: created 13, skipped 2 truncated captures; 14 register dates from 2024-04-12; dbt build passed). Human step 4 done up to the timer: install.sh run with publishing on, manual start finished with Result=success including the Kuma push. Human step 5: docs/ops-log.md and the luminosity inventory written. Still open for the done condition: the timer running once unattended, first firing 2026-12-02 04:30 UTC, and monitor #20 reporting it.
 - 2026-11-05T23:45:18.810Z: 2026-11-06: --publish removed from the installed monthly unit on luminosity at Jarrod's ask (no publish). The 2 Dec run builds without export or upload, so the 'published manifest changed' done condition cannot be met as written. Backup ~/.config/systemd/user/accu-tracker.service.bak-20261106; ops-log entry d537b2b.
 - 2026-11-12T03:11:23.335Z: Jarrod, 2026-11-12: closure option (b). A worker closes this epic with --allow-empty once Jarrod confirms its done condition is met. It stays parked until then.
+- 2026-11-18T06:42:11.879Z: 2026-11-18 ~14:10 AWST: Jarrod chose to wait for the unattended timer run of 2026-12-02 15:30 AEDT rather than accept the manual start of 2026-11-03 in its place. That run is also the first unattended run with --offsets (st-ab3d, approved 2026-11-18). Epic stays parked.
 
 ## Questions
 
