@@ -6,11 +6,13 @@ A map of the Western Australian ACCU Scheme project areas, coloured by Sentinel-
 
 ## Files
 
-- `index.html`: the page. It loads the ArcGIS Maps SDK, then `config.js`, `dashboard.js` and `app.js`.
+- `index.html`: the ACCU page. It loads the ArcGIS Maps SDK, then `config.js`, `dashboard.js` and `app.js`. Its header links to `offsets.html`.
+- `offsets.html`: the offsets page. It loads the ArcGIS Maps SDK, then `config.js` and `offsets.js`, and links back to `index.html`.
 - `style.css`: layout and colours. The default SDK attribution widget is not styled or hidden.
 - `config.js`: runtime settings, committed without a key.
 - `dashboard.js`: the page logic (data loading, tables, popup, renderer, notices). Tested under node.
 - `app.js`: the SDK glue (map, project layer, basemap).
+- `offsets.js`: the page logic and SDK glue for the offsets page, in one classic script. Tested under node by `tests/test_offsets_site.py`.
 
 Not committed (both are in `.gitignore`): `config.local.js` and `data/`.
 
@@ -38,12 +40,30 @@ The popup adds two sentences:
 - Under the NDVI median trend line, where it was measured: `Measured inside the project's Carbon Estimation Areas.` when the series' points carry extent `cea`; `Measured over the whole project area.` for `project_area` or no extent; `Measured over a mix of Carbon Estimation Areas and the whole project area.` when both occur.
 - After `No NDVI trend for this project.`, the reason: `It was left out of the Sentinel-2 run.` for environmental plantings and plantation forestry; `NDVI is measured only for environmental plantings and plantation forestry projects.` for every other family, including a missing one.
 
+## Offsets page
+
+`offsets.html` maps the Western Australian offset areas, coloured by NDVI trend, with a table of all offsets, a per-offset NDVI table and the list of overlaps with ACCU projects. It shares `style.css`, `config.js` and the SDK pin with the ACCU page; `dashboard.js` and `app.js` are unchanged.
+
+Data contract: `offsets.js` fetches `data/manifest.json` (`no-cache`), checks `format_version` 1, then fetches only the files named by three manifest entries: `offsets` (`offsets-<sha8>.geojson`, EPSG:4326), `offset-trend` (`offset-trend-<sha8>.json`) and `offset-overlap` (`offset-overlap-<sha8>.json`). Unsafe file names are rejected as `dashboard.js` rejects them. The export writes the three files all or nothing. When the manifest has no `offsets` entry (the export skipped them), the page shows `The WA offsets data is not published yet.` and makes no further fetch. A missing `offset-trend` or `offset-overlap` entry next to `offsets` is a data error.
+
+Colours and legend: offsets are coloured by `trend_class` with the ACCU page's colours (rising rgb 0,158,115; flat 240,228,66; falling 204,121,167; none 94,114,128). The legend names Rising, Flat, Falling and No trend with each class's count.
+
+Trend: the class and the slope come from the export (`marts.fct_offset_vegetation_summary`). The slope is the Theil-Sen slope of the annual median NDVI from the decision year on, and the class threshold is 0.005 per year from the dbt var `offset_trend_threshold` (strict, with a 1e-9 tolerance). The page never recomputes them; the ACCU page's least-squares slope is a different estimator. `TREND_THRESHOLD` in `offsets.js` is used for the legend text only, and a test keeps it equal to the dbt default.
+
+Selection: a map click or the id button in the table selects an offset. The panel shows its type, statutory part, bioregions, stated and computed area (ha), decision year, trend class, slope and small-site flag, and a table of NDVI median, valid fraction and observations by year.
+
+Table and overlaps: the table of all offsets sorts when a column heading is selected; missing values sort last. The overlap list shows the offset id, the ACCU project id and name, the overlap (ha), its share of the offset and of the project, whether it touches a Carbon Estimation Area, and whether it is a sliver. The section links to `index.html`, because the ACCU page has no deep link.
+
+Coordinate systems: a note read from the manifest states source EPSG:7844, simplified then transformed to EPSG:4326, areas and overlaps in EPSG:3577 in ha, EPSG:3857 for display only, and the EPSG:3577 NDVI grid.
+
+Footer credit: "WA Offsets Register (DWER-078) (c) Government of Western Australia, Department of Water and Environmental Regulation, licensed under CC BY-NC 4.0", with the licence URL https://creativecommons.org/licenses/by-nc/4.0/ as visible text, then a statement that the data was modified (fields selected; areas dissolved, simplified and reprojected; areas, NDVI trends and ACCU overlaps derived), then the CER, DEA (with "Contains modified Copernicus Sentinel data 2015-present.") and Esri paragraphs exactly as on `index.html`. The layer copyright is "Department of Water and Environmental Regulation (CC BY-NC 4.0)".
+
 ## ArcGIS Maps SDK pin
 
 The page loads `https://js.arcgis.com/5.1.27/` and the matching `esri/themes/light/main.css`.
 
 - Why an exact patch: since 5.0 the CDN serves `MAJOR.MINOR.PATCH` paths, and `MAJOR.MINOR` alone floats to the newest patch.
-- How to bump: `npm view @arcgis/core dist-tags` reads registry metadata only. Change both URLs in `index.html`, run `pytest -q tests/test_site.py`, then check in a browser.
+- How to bump: `npm view @arcgis/core dist-tags` reads registry metadata only. The bump changes both URLs in `index.html` and in `offsets.html`; then run `pytest -q tests/test_site.py tests/test_offsets_site.py` and check in a browser.
 - There is no npm install, no build step and no SRI hash (hashes cannot be computed offline).
 
 ## API key
@@ -64,7 +84,7 @@ python -m tests.test_site site/data
 python -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw.
+Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw. The fixture preview data has no offsets entries (the fixture export has no offsets row), so `http://127.0.0.1:8000/offsets.html` shows the not-published message there.
 
 ## When the basemap is blocked
 
@@ -72,11 +92,11 @@ With no key, a refused key or the monthly allowance used up, the basemap notice 
 
 ## Attribution
 
-The default attribution widget is kept (Powered by Esri and the data providers). The project layer's copyright adds the Clean Energy Regulator. The footer credits the CER and DEA (with licences) and Esri. Keep these in step with `data/SOURCES.md`; the DEA row is pending story st-236f. The preflip check (st-2960) looks for these strings.
+The default attribution widget is kept (Powered by Esri and the data providers). The project layer's copyright adds the Clean Energy Regulator. The footer credits the CER and DEA (with licences) and Esri. The offsets page adds the WA Offsets Register (DWER-078) credit to the Department of Water and Environmental Regulation under CC BY-NC 4.0, and its layer copyright is "Department of Water and Environmental Regulation (CC BY-NC 4.0)". Keep these in step with `data/SOURCES.md`; the DEA row is pending story st-236f. The preflip check (st-2960) looks for these strings.
 
 ## Pre-flip check
 
-Before `var.public = true`, run `accu-tracker preflip --site site/ --export <export dir> [--sources data/SOURCES.md] [--deny TERM]`. It runs three checks: every source behind a table in the export manifest has `redistribute_public` true in `data/SOURCES.md`; `index.html` carries the CER, DEA and Esri attribution strings; and no site file or export JSON/GeoJSON holds a home path, an email address or a `--deny` term (owner user name or local hostname; repeatable, also read from the comma-separated env var `ACCU_TRACKER_PREFLIP_DENY`). The sources check also fails when `trend.parquet` or `trend-by-project.json` holds rows with `extent` `cea` while the CEA source row is not true; the failure names the file and the row count. Exit code 0 means every check passed, 1 means at least one failed (each failure is printed to stderr with its file) or an input directory or the manifest is missing. On real data check 1 fails for the trend table until the DEA row exists in `data/SOURCES.md` (story st-236f).
+Before `var.public = true`, run `accu-tracker preflip --site site/ --export <export dir> [--sources data/SOURCES.md] [--deny TERM]`. It runs three checks: every source behind a table in the export manifest has `redistribute_public` true in `data/SOURCES.md`; `index.html` carries the CER, DEA and Esri attribution strings, and `offsets.html` does too when it exists in the site folder, together with the "WA Offsets Register (DWER-078)" and "CC BY-NC 4.0" strings; and no site file or export JSON/GeoJSON holds a home path, an email address or a `--deny` term (owner user name or local hostname; repeatable, also read from the comma-separated env var `ACCU_TRACKER_PREFLIP_DENY`). The sources check also fails when `trend.parquet` or `trend-by-project.json` holds rows with `extent` `cea` while the CEA source row is not true; the failure names the file and the row count. Exit code 0 means every check passed, 1 means at least one failed (each failure is printed to stderr with its file) or an input directory or the manifest is missing. On real data check 1 fails for the trend table until the DEA row exists in `data/SOURCES.md` (story st-236f).
 
 ### CEA-masked trend rows
 
@@ -91,8 +111,12 @@ Cloud sessions cannot reach `js.arcgis.com`, so confirm in a browser:
 - the polygons draw coloured, with popups;
 - the Colour by switch changes the polygon colours and the legend, with NDVI trend selected on load;
 - the attribution widget shows;
-- a wrong key shows the basemap notice with no sign-in prompt.
+- a wrong key shows the basemap notice with no sign-in prompt;
+- on the offsets page, the offset polygons draw coloured by trend class with the legend;
+- on the offsets page, a map click and a table id each select an offset and fill its NDVI table;
+- on the offsets page, the column headings sort the table;
+- the link to the ACCU page works from the offsets page, and the link to the offsets page works from the ACCU page.
 
 ## Tests
 
-`pytest -q tests/test_site.py`. The node checks skip when node is missing.
+`pytest -q tests/test_site.py tests/test_offsets_site.py`. The node checks skip when node is missing.

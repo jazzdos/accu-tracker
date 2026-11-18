@@ -393,3 +393,5 @@ the site paths (`/`, `/index.html` and the page's own files) and never `/data/*`
 Code: MIT. Register and project-area data: Clean Energy Regulator, CC BY 4.0. "Based on Clean
 Energy Regulator material licensed under a Creative Commons Attribution 4.0 licence." Sentinel-2
 ARD: Digital Earth Australia, CC BY 4.0.
+WA offsets data on the offsets page and in the offsets export files: WA Offsets Register (DWER-078),
+Department of Water and Environmental Regulation, CC BY-NC 4.0.

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ROOT / "AGENTS.md"
 README = ROOT / "README.md"
 FINDINGS = ROOT / "docs" / "research" / "framework-findings.md"
+SITE_README = ROOT / "site" / "README.md"
 EM_DASH = "—"
 
 
@@ -227,3 +228,42 @@ def test_findings_has_one_st_e8d2_row() -> None:
     ]
     assert len(rows) == 1
     assert "--offsets" in rows[0]
+
+
+def test_site_readme_documents_the_offsets_page() -> None:
+    text = SITE_README.read_text(encoding="utf-8")
+    for name in (
+        "offsets.html",
+        "offsets.js",
+        "`offsets`",
+        "offset-trend",
+        "offset-overlap",
+        "The WA offsets data is not published yet.",
+        "Theil-Sen",
+        "offset_trend_threshold",
+        "Department of Water and Environmental Regulation",
+        "CC BY-NC 4.0",
+        "https://creativecommons.org/licenses/by-nc/4.0/",
+        "tests/test_offsets_site.py",
+    ):
+        assert name in text
+    assert EM_DASH not in text
+
+
+def test_findings_has_an_offsets_page_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-60a1 |")
+    ]
+    assert len(rows) == 1
+    assert "offsets.html" in rows[0]
+    assert "P-313" in rows[0]
+    assert EM_DASH not in rows[0]
+
+
+def test_readme_licences_name_the_offsets_licence() -> None:
+    text = README.read_text(encoding="utf-8")
+    licences = text[text.index("## Licences") :]
+    assert "DWER-078" in licences
+    assert "CC BY-NC 4.0" in licences
