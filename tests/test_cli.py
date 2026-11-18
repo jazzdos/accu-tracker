@@ -51,7 +51,7 @@ def test_s2_estimate_prints_the_budget(
     assert main(["--data-root", str(warehouse.root), "s2", "estimate", "--full"]) == 0
     out = capsys.readouterr().out
     assert "projects: 5" in out
-    assert "cap 1000.0 GB" in out
+    assert "cap 1000.0 GiB" in out
     assert "block size: 512" in out
     assert "approximate" in out
 

@@ -246,11 +246,11 @@ def build_parser() -> argparse.ArgumentParser:
             "--cap-gb",
             type=float,
             default=budget.DEFAULT_CAP_GB,
-            help="download cap in GB (default %(default)s). s2 run refuses to start when the "
-            "estimate is over it (exit 2) and stops when measured downloads reach it (exit 3). "
-            "The measured check is per invocation, so a rerun starts a fresh count; it counts "
-            "GDAL raster bytes, not STAC searches; a project-year in flight finishes, so a run "
-            "may overshoot by one project-year",
+            help="download cap in GiB (binary, 1024**3 bytes; default %(default)s). s2 run "
+            "refuses to start when the estimate is over it (exit 2) and stops when measured "
+            "downloads reach it (exit 3). The measured check is per invocation, so a rerun "
+            "starts a fresh count; it counts GDAL raster bytes, not STAC searches; a "
+            "project-year in flight finishes, so a run may overshoot by one project-year",
         )
         sub.add_argument("--observations", type=int, default=budget.ASSUMED_OBS_PER_WINDOW)
         sub.add_argument(
@@ -266,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
             type=_positive_float,
             default=budget.DEFAULT_MEMORY_GB,
             metavar="GB",
-            help="memory budget for one load in binary GB (default %(default)s, matching "
+            help="memory budget for one load in GiB (default %(default)s, matching "
             "luminosity's MemoryMax=4G). Units whose estimated peak exceeds it are loaded in "
             "dask chunks, the others unchunked; s2 run refuses to start (exit 2) when a unit "
             "cannot fit one --block-size chunk at one worker",
@@ -546,7 +546,7 @@ def _refusal_message(
 ) -> str:
     shown = refused[:5]
     lines = [
-        f"{len(refused)} load unit(s) cannot fit the {args.memory_gb} GB memory budget "
+        f"{len(refused)} load unit(s) cannot fit the {args.memory_gb} GiB memory budget "
         f"(observations used: {args.observations}, from --observations; s2 run uses each "
         "unit's searched count):"
     ]
@@ -614,7 +614,7 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     if estimate.over_cap:
         print(
             f"estimate {budget.format_bytes(estimate.total_bytes)} exceeds the cap of "
-            f"{args.cap_gb} GB; raise --cap-gb or shrink the selection",
+            f"{args.cap_gb} GiB; raise --cap-gb or shrink the selection",
             file=sys.stderr,
         )
         return 2
@@ -648,7 +648,7 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         print(f"wrote {stop.written} project-year rows to {out}")
         print(
             f"stopped: measured {budget.format_bytes(stop.measured_bytes)} reached the cap of "
-            f"{args.cap_gb} GB; {stop.not_started} project-years not started; rerun to continue",
+            f"{args.cap_gb} GiB; {stop.not_started} project-years not started; rerun to continue",
             file=sys.stderr,
         )
         return 3

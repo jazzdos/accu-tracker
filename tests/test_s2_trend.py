@@ -1901,7 +1901,7 @@ def test_cli_s2_run_exits_3_at_the_cap_and_prints_the_measured_bytes_and_the_cap
     assert "wrote 1 project-year rows" in captured.out
     assert "total: 1 projects" in captured.out
     assert (
-        "stopped: measured 1.0 GB reached the cap of 1.0 GB; 3 project-years not started"
+        "stopped: measured 1.0 GiB reached the cap of 1.0 GiB; 3 project-years not started"
         in captured.err
     )
     files = list((tmp_path / "reports").glob("s2_bytes_*.csv"))

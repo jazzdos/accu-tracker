@@ -13,6 +13,8 @@ downloaded (``MeasuredBytes``, printed and written as CSV under ``<data root>/re
 and the block size read from the first item's COG header is printed beside the
 configured one (``block_size_line``). The cap also stops the run once the measured bytes
 reach it (``s2_trend.Metering.cap_bytes``, the same ``cap_gb * 1024**3`` as ``estimate``).
+``cap_gb`` is binary gibibytes (GiB, 1024**3 bytes) and byte counts are labelled in binary
+units (KiB, MiB, GiB, TiB).
 """
 
 from __future__ import annotations
@@ -103,8 +105,9 @@ def estimate_bytes(pixels: int, *, years: int, observations: int = ASSUMED_OBS_P
 
 
 def format_bytes(n: int) -> str:
+    """Format a byte count in binary units (divisor 1024), for example ``806.6 GiB``."""
     value = float(n)
-    units = ("B", "KB", "MB", "GB", "TB")
+    units = ("B", "KiB", "MiB", "GiB", "TiB")
     index = 0
     while value >= 1024 and index < len(units) - 1:
         value /= 1024
@@ -148,7 +151,7 @@ class Estimate:
                 f"block size: {self.block_px} px ({metres} m) on the EPSG:3577 10 m grid",
                 f"years: {self.years}, observations per window: {self.observations_per_window}",
                 f"estimated download: {format_bytes(self.total_bytes)} "
-                f"(cap {cap_gb:.1f} GB, {verdict})",
+                f"(cap {cap_gb:.1f} GiB, {verdict})",
                 "note: approximate; the estimate uses the EPSG:3577 block grid while DEA "
                 "files are UTM-tiled",
             ]
@@ -164,6 +167,7 @@ def estimate(
     cap_gb: float = DEFAULT_CAP_GB,
     project_count: int | None = None,
 ) -> Estimate:
+    """Estimate download bytes for ``units``; ``cap_gb`` is binary GiB (1024**3 bytes each)."""
     year_count = len(list(years))
     blocks = sum(project_blocks(units, block_px).values())
     if project_count is None:
