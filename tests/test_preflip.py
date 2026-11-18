@@ -31,6 +31,18 @@ FOOTER = {
     "DEA": '<a href="https://www.dea.ga.gov.au/">Digital Earth Australia</a> data',
     "Esri": "Basemap <b>Powered by Esri</b>",
 }
+OFFSETS_FOOTER: dict[str, str] = {
+    "DWER": (
+        "WA Offsets Register (DWER-078) &copy; Government of Western Australia, "
+        '<a href="https://www.wa.gov.au/">Department of Water and\n  Environmental Regulation</a>'
+    ),
+    "DWER licence": "licensed under <b>CC BY-NC 4.0</b>",
+    **FOOTER,
+}
+OFFSETS_DISCLAIMER = (
+    "Not endorsed by the Department of Water and Environmental Regulation, "
+    "the Clean Energy Regulator, Geoscience Australia or Esri."
+)
 PLAIN = {
     "CER": "Based on Clean Energy Regulator material",
     "DEA": "Digital Earth Australia",
@@ -48,6 +60,17 @@ def make_site(directory: Path, *, drop: Iterable[str] = (), split: bool = True) 
         encoding="utf-8",
     )
     return directory
+
+
+def make_offsets_page(site: Path, *, drop: Iterable[str] = ()) -> Path:
+    kept = [text for label, text in OFFSETS_FOOTER.items() if label not in set(drop)]
+    body = "".join(f"<p>{text}</p>" for text in kept) + f"<p>{OFFSETS_DISCLAIMER}</p>"
+    page = site / "offsets.html"
+    page.write_text(
+        f'<!doctype html><html><body><footer id="credits">{body}</footer></body></html>',
+        encoding="utf-8",
+    )
+    return page
 
 
 def write_trend_parquet(path: Path, extents: Sequence[str], *, with_extent: bool = True) -> None:
@@ -366,6 +389,50 @@ def test_missing_index_fails(tmp_path: Path) -> None:
     assert failures[0].check == "attributions"
 
 
+def test_offsets_attributions_constants() -> None:
+    assert set(preflip.ATTRIBUTIONS) == {"CER", "DEA", "Esri"}
+    assert preflip.OFFSETS_ATTRIBUTIONS["DWER"] == "WA Offsets Register (DWER-078)"
+    assert preflip.OFFSETS_ATTRIBUTIONS["DWER licence"] == "CC BY-NC 4.0"
+    for label, string in preflip.ATTRIBUTIONS.items():
+        assert preflip.OFFSETS_ATTRIBUTIONS[label] == string
+    assert preflip.OFFSETS_PAGE == "offsets.html"
+
+
+def test_offsets_page_with_every_credit_passes(tmp_path: Path) -> None:
+    site = make_site(tmp_path / "site")
+    make_offsets_page(site)
+    assert preflip.check_attributions(site) == []
+
+
+@pytest.mark.parametrize("label", ["DWER", "DWER licence", "CER", "DEA", "Esri"])
+def test_offsets_page_missing_a_credit_fails(tmp_path: Path, label: str) -> None:
+    site = make_site(tmp_path / "site")
+    make_offsets_page(site, drop=[label])
+    failures = preflip.check_attributions(site)
+    assert len(failures) == 1
+    assert failures[0].check == "attributions"
+    assert failures[0].file == "offsets.html"
+    assert label in failures[0].render()
+    if label == "DWER licence":
+        assert "CC BY-NC 4.0" in failures[0].render()
+
+
+def test_site_without_offsets_page_checks_index_only(tmp_path: Path) -> None:
+    assert preflip.check_attributions(make_site(tmp_path / "site")) == []
+    failures = preflip.check_attributions(make_site(tmp_path / "other", drop=["DEA"]))
+    assert len(failures) == 1
+    assert failures[0].file == "index.html"
+
+
+def test_unreadable_offsets_page_fails(tmp_path: Path) -> None:
+    site = make_site(tmp_path / "site")
+    (site / "offsets.html").mkdir()
+    failures = preflip.check_attributions(site)
+    assert len(failures) == 1
+    assert failures[0].file == "offsets.html"
+    assert "cannot read offsets.html" in failures[0].detail
+
+
 def test_repo_site_has_attributions() -> None:
     root = Path(__file__).resolve().parents[1]
     assert preflip.check_attributions(root / "site") == []
@@ -404,6 +471,17 @@ def test_site_leak_fails(clean: tuple[Path, Path, Path]) -> None:
     assert "app.js" in text
     assert "/Users/" in text
     assert "site/" in text
+
+
+def test_site_leaks_in_offsets_files_fail(clean: tuple[Path, Path, Path]) -> None:
+    site, export, _ = clean
+    (site / "offsets.js").write_text("const p = '/Users/someone/data';\n", encoding="utf-8")
+    (site / "offsets.html").write_text("<p>name@example.org</p>", encoding="utf-8")
+    text = rendered(preflip.check_leaks(site, export, []))
+    assert "site/offsets.js" in text
+    assert "/Users/" in text
+    assert "site/offsets.html" in text
+    assert "name@example.org" in text
 
 
 def test_site_and_export_roots_distinguishable(clean: tuple[Path, Path, Path]) -> None:
@@ -571,6 +649,27 @@ def test_cli_missing_attribution_names_dea(
     sources_md = make_sources(tmp_path / "SOURCES.md")
     assert run_cli(cli_args(site, export, sources_md)) == 1
     assert "DEA" in capsys.readouterr().err
+
+
+def test_cli_offsets_page_without_dwer_credit_fails(
+    clean: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_offsets_page(clean[0], drop=["DWER"])
+    assert run_cli(cli_args(*clean)) == 1
+    err = capsys.readouterr().err
+    assert "offsets.html" in err
+    assert "DWER" in err
+
+
+def test_cli_offsets_page_with_every_credit_passes(
+    clean: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_offsets_page(clean[0])
+    code = run_cli(cli_args(*clean))
+    out = capsys.readouterr()
+    assert code == 0
+    assert out.err == ""
+    assert out.out.startswith("preflip: pass")
 
 
 @pytest.mark.parametrize(

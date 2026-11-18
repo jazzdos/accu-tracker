@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ACCU tracker: WA offsets</title>
+  <meta name="description" content="Western Australian environmental offsets from the WA Offsets Register, coloured by Sentinel-2 NDVI trend, with their overlaps with ACCU Scheme project areas.">
+  <link rel="stylesheet" href="https://js.arcgis.com/5.1.27/esri/themes/light/main.css">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="https://js.arcgis.com/5.1.27/"></script>
+  <script defer src="config.js"></script>
+  <script defer src="offsets.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Environmental offsets in Western Australia</h1>
+    <p class="subtitle">Offset areas from the WA Offsets Register coloured by Sentinel-2 NDVI trend. Offsets as of <span id="offsets-as-of"></span>.</p>
+    <p class="page-nav"><a href="index.html">ACCU Scheme projects map</a></p>
+  </header>
+  <main>
+    <p id="offsets-notice" class="notice" role="status" hidden></p>
+    <p id="data-error" class="notice notice-error" role="alert" hidden></p>
+    <div id="offsets-content">
+      <section>
+        <p id="basemap-notice" class="notice" role="status" hidden></p>
+        <p id="map-notice" class="notice notice-error" role="alert" hidden></p>
+        <div id="map" class="map"></div>
+        <ul id="legend" class="legend"></ul>
+        <p id="offsets-summary"></p>
+      </section>
+      <section>
+        <h2>Selected offset</h2>
+        <p id="detail-hint">Select an offset on the map, or its id in the table, to see its NDVI by year.</p>
+        <dl id="offset-detail" class="details"></dl>
+        <div class="table-wrap"><table id="offset-ndvi-table"></table></div>
+        <p>The slope is a Theil-Sen slope (the median of the pairwise slopes) of the annual median NDVI over the years from the offset's decision year on, or over all years when it has no decision year. Years with too few clear observations are left out. The table lists every measured year.</p>
+      </section>
+      <section>
+        <h2>All offsets</h2>
+        <p>Select a column heading to sort.</p>
+        <div class="table-wrap"><table id="offsets-table"></table></div>
+      </section>
+      <section>
+        <h2>Offsets that overlap ACCU project areas</h2>
+        <p>Shared area only; it states no other relationship between an offset and a project. The projects are on the <a href="index.html">ACCU Scheme projects map</a>.</p>
+        <div class="table-wrap"><table id="overlap-table"></table></div>
+      </section>
+      <section>
+        <h2>Data and coordinate systems</h2>
+        <p id="crs-note"></p>
+      </section>
+    </div>
+  </main>
+  <footer id="credits">
+    <p>WA offsets: WA Offsets Register (DWER-078) &copy; Government of Western Australia, Department of Water and Environmental Regulation, licensed under CC BY-NC 4.0 (<a href="https://creativecommons.org/licenses/by-nc/4.0/">https://creativecommons.org/licenses/by-nc/4.0/</a>). This page uses a modified copy: fields were selected, the offset areas were dissolved, simplified and reprojected, and the areas, NDVI trends and ACCU overlaps were derived from them.</p>
+    <p>Register and project areas: <a href="https://cer.gov.au/document/accu-scheme-project-register-0">ACCU Scheme project register</a> and <a href="https://data.gov.au/data/dataset/4eac1209-869f-466f-b583-70ffded90a56">ACCU Scheme project areas</a>, Clean Energy Regulator. Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 International licence (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p>
+    <p>Vegetation trend: computed from <a href="https://www.dea.ga.gov.au/">Digital Earth Australia</a> Sentinel-2 analysis ready data, &copy; Commonwealth of Australia (Geoscience Australia), licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Contains modified Copernicus Sentinel data 2015-present.</p>
+    <p>Map: ArcGIS Maps SDK for JavaScript. Basemap Powered by Esri; the map's attribution lists the basemap data providers.</p>
+    <p>Not endorsed by the Department of Water and Environmental Regulation, the Clean Energy Regulator, Geoscience Australia or Esri. The trends and overlaps describe the published data; they make no claim about whether any offset meets its conditions or whether any project's credits are justified.</p>
+  </footer>
+</body>
+</html>

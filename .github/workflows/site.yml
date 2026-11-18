@@ -40,4 +40,4 @@ jobs:
         run: aws s3 sync site/ "s3://${{ vars.SITE_BUCKET }}" --delete --exclude "data/*" --exclude "config.local.js" --exclude "README.md"
 
       - name: Invalidate changed paths in CloudFront
-        run: aws cloudfront create-invalidation --distribution-id "${{ vars.DISTRIBUTION_ID }}" --paths "/" "/index.html" "/app.js" "/dashboard.js" "/style.css" "/config.js"
+        run: aws cloudfront create-invalidation --distribution-id "${{ vars.DISTRIBUTION_ID }}" --paths "/" "/index.html" "/app.js" "/dashboard.js" "/style.css" "/config.js" "/offsets.html" "/offsets.js"

@@ -2,9 +2,10 @@
 
 Three checks over local files only: every exported table's source datasets are marked
 ``redistribute_public`` true (and trend rows masked to Carbon Estimation Areas, extent ``cea``,
-are absent unless the CEA source row is true), the site footer carries the required
-attributions, and neither the site nor the export JSON leaks a home path, an email address or a
-denied term. The module prints nothing; callers render the returned ``Failure`` list.
+are absent unless the CEA source row is true), the footer of ``index.html``, and of
+``offsets.html`` when present, carries the required attributions, and neither the site nor the
+export JSON leaks a home path, an email address or a denied term. The module prints nothing;
+callers render the returned ``Failure`` list.
 """
 
 from __future__ import annotations
@@ -35,6 +36,12 @@ ATTRIBUTIONS: dict[str, str] = {
     "CER": "Based on Clean Energy Regulator material",
     "DEA": "Digital Earth Australia",
     "Esri": "Powered by Esri",
+}
+OFFSETS_PAGE = "offsets.html"
+OFFSETS_ATTRIBUTIONS: dict[str, str] = {
+    "DWER": "WA Offsets Register (DWER-078)",
+    "DWER licence": "CC BY-NC 4.0",
+    **ATTRIBUTIONS,
 }
 TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}
 
@@ -143,18 +150,26 @@ def check_sources(export_dir: Path, sources_md: Path) -> list[Failure]:
     return failures
 
 
-def check_attributions(site: Path) -> list[Failure]:
-    """The rendered text of ``index.html`` contains each required attribution."""
+def _missing_attributions(site: Path, page: str, required: dict[str, str]) -> list[Failure]:
     try:
-        raw = (site / "index.html").read_text(encoding="utf-8")
+        raw = (site / page).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        return [Failure("attributions", "index.html", f"cannot read index.html: {exc}")]
+        return [Failure("attributions", page, f"cannot read {page}: {exc}")]
     text = " ".join(html.unescape(_TAG_RE.sub("", raw)).split())
     return [
-        Failure("attributions", "index.html", f"missing {label} attribution: {string!r}")
-        for label, string in ATTRIBUTIONS.items()
+        Failure("attributions", page, f"missing {label} attribution: {string!r}")
+        for label, string in required.items()
         if string not in text
     ]
+
+
+def check_attributions(site: Path) -> list[Failure]:
+    """The rendered text of ``index.html``, and of ``offsets.html`` when it exists, contains
+    each required attribution."""
+    failures = _missing_attributions(site, "index.html", ATTRIBUTIONS)
+    if (site / OFFSETS_PAGE).exists():
+        failures += _missing_attributions(site, OFFSETS_PAGE, OFFSETS_ATTRIBUTIONS)
+    return failures
 
 
 def parse_deny(terms: Sequence[str], env_value: str | None) -> list[str]:
