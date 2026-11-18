@@ -7,7 +7,11 @@ Reading of the licence wording for the WA Offsets Register, layer DWER-078 "Offs
 - Four statements were found. The WA catalogue record states "Custom (Active Acceptance)". The map service description states "Creative Commons Non-Commercial (Any)". The data.gov.au dataset page displays "Licence Not Specified", while the same copy's metadata (CKAN API and embedded JSON-LD) says `custom_active_acceptance`. The register site copyright page states a separate reuse rule for material on that website.
 - The statements conflict. Custom (Active Acceptance) is stricter than a Creative Commons Non-Commercial licence on distribution: it allows internal business, academic or personal use only and requires the Licensor's prior permission for publication of the Information or products derived from it (clause 4). No page says which statement governs. The WA catalogue is the data owner's own record and carries the full agreement text, and the data.gov.au metadata agrees with it.
 - The map service description names no deed or version ("Any"). The Creative Commons column in the permissions table rests on the CC BY-NC 4.0 legal code, which the WA catalogue licence list links for the `cc-nc` identifier. That mapping is an assumption.
-- `redistribute_public` stays false for the WA offsets row in `data/SOURCES.md`. Nothing read here supports publishing the polygons or derived tables without the Licensor's permission under the Active Acceptance agreement. Only Jarrod changes that value.
+- `redistribute_public` stays false for the WA offsets row in `data/SOURCES.md`. Nothing read here supports publishing the polygons or derived tables without the Licensor's permission under the Active Acceptance agreement. Only Jarrod changes that value. Superseded on 2026-11-18, see Decision of 2026-11-18.
+
+## Decision of 2026-11-18
+
+On 2026-11-18 Jarrod ruled that the SLIP map service layer's "Creative Commons Non-Commercial (Any)" statement governs the WA Offsets Register (layer DWER-078), read as CC BY-NC 4.0. DWER was not asked. The offsets row in `data/SOURCES.md` now has `redistribute_public` true, following the CEA precedent of 2026-11-14. Only that cell and the Notes changed. This decision supersedes the Summary bullet "`redistribute_public` stays false ..." and the Unresolved items on which statement governs and which Creative Commons licence is meant. The readings above are kept as written.
 
 ## WA data catalogue record
 
@@ -61,6 +65,8 @@ Each cell starts with `allowed`, `not allowed` or `not stated`, followed by the 
 | Commercial use | not stated (Permitted Use allows "internal business" use and bars "sale"; the word commercial does not appear in the agreement) | not allowed (BY-NC 4.0 section 2(a)(1), "for NonCommercial purposes only", and the definition of NonCommercial in section 1) | not stated (data.gov.au dataset page and CKAN `license_title`; no terms text) | not allowed (copyright page, reuse allowed for "private, non-commercial or in-house use"; otherwise consent is required) |
 
 ## Unresolved
+
+See Decision of 2026-11-18: the first two items below (which statement governs, which Creative Commons licence) are superseded.
 
 - Which statement governs: the catalogue's Custom (Active Acceptance), the map service description's Creative Commons Non-Commercial (Any), or the register site copyright page. The data owner is the same for all of them. The catalogue record carries the full agreement and the data.gov.au metadata matches it, but no page ranks one above the others.
 - Which Creative Commons licence "Non-Commercial (Any)" means. No version or deed is linked, and the variants (with or without ShareAlike or NoDerivatives) differ. CC BY-NC 4.0 was read only as the nearest deed.

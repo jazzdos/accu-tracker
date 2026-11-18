@@ -157,13 +157,18 @@ def test_repo_sources_has_the_wa_offsets_row() -> None:
         "SLIP_Public_Services/Environment/MapServer/58"
     )
     assert row.crs == "EPSG:7844"
-    assert row.redistribute_public == "false"
+    assert row.redistribute_public == "true"
     assert row.checksum == "n/a (paged service responses; per-fetch checksum in the manifest)"
     assert row.licence.strip()
     assert "Custom (Active Acceptance)" in row.licence
     assert "Creative Commons Non-Commercial (Any)" in row.licence
     assert "https://catalogue.data.wa.gov.au/dataset/offsets-register-offsets" in row.notes
     assert note_path in row.notes
+    assert "2026-11-18" in row.notes
+    assert "CC BY-NC 4.0" in row.notes
+    assert "DWER was not asked" in row.notes
+    assert "pending Jarrod's decision" not in row.notes
+    assert "no dataset fetch has happened" not in row.notes
     assert (REPO_SOURCES.parents[1] / note_path).is_file()
 
 

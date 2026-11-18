@@ -84,9 +84,11 @@ features, prints the row count and an estimated size, and stores nothing. The la
 features on 2026-11-15 and is about 5 MB uncompressed (about 0.75 MB with gzip; the ingest sends
 no `Accept-Encoding`, so it downloads the uncompressed size), measured by the probe in
 `docs/research/2026-11-15-wa-offsets-service-probe.md`. The command needs `--yes` (metered
-connection). The offsets row in data/SOURCES.md stays `redistribute_public` false because the
-licence statements conflict, and an ingest never rewrites its licence or `redistribute_public`.
-The first real fetch needs Jarrod's say-so and is run after the estimate.
+connection). The offsets row in data/SOURCES.md has `redistribute_public` true by Jarrod's
+decision of 2026-11-18: the SLIP layer's Creative Commons Non-Commercial (Any) statement governs,
+read as CC BY-NC 4.0, and DWER was not asked. An ingest never rewrites an existing row's licence or
+`redistribute_public`, and a fresh row with no decision records false. The first real fetch was the
+as_of 2026-11-15 snapshot (st-7400, fetched 2026-11-15 UTC); any further download still needs `--yes`.
 
 `accu-tracker dbt snapshot-offsets` builds the WA offsets history. It runs the offsets staging
 models (`dbt run --select +stg_offsets`), drops `snapshots.snap_offset`, and replays every offsets
@@ -200,7 +202,7 @@ has exactly one row per current offset in `marts.dim_offset`.
 
 ## Offsets outputs
 
-The offsets outputs are local only. `accu-tracker offsets gpkg` writes one GeoPackage for viewing
+The GeoPackage is local only. `accu-tracker offsets gpkg` writes one GeoPackage for viewing
 the offsets in a desktop GIS. The default path is `<data root>/reports/offsets/offsets-<as_of>.gpkg`,
 where `as_of` is the latest curated offsets geometry snapshot. `--out PATH` overrides the path and
 `--sources PATH` overrides the sources file (default `data/SOURCES.md`). The command needs
@@ -224,11 +226,8 @@ Layers:
   to 2026), the slope method (Theil-Sen) and its thresholds, the snapshot `as_of` and the time
   written.
 
-The file is never written under `reports/export/`. `accu-tracker upload` does not read it and
-`accu-tracker export` does not include it. The licence statements for the offsets register
-conflict (see `docs/research/2026-11-15-wa-offsets-register-licence.md`), so the offsets row in
-`data/SOURCES.md` keeps `redistribute_public` false and nothing about offsets is published.
-`tests/test_export.py` holds that line.
+The file is never written under `reports/export/`, and `accu-tracker upload` does not read it.
+`accu-tracker export` does not write offsets files yet; a later story under epic st-94ef adds them.
 
 ## Quick start
 
