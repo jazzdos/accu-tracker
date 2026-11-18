@@ -24,6 +24,20 @@ budget.format_bytes (src/accu_tracker/budget.py:105) divides by 1024 and labels 
 
 ## Implementation Plan
 
+Decision: keep the 1024 divisor and relabel to binary units (KiB, MiB, GiB, TiB). This matches the existing `cap_gb * 1024**3` conversion in budget.py (also used by s2_trend.Metering.cap_bytes via estimate), `budget.format_gib` (already prints 'GiB'), and the MemoryBudget conversion, so no numeric behaviour changes, only labels and help text. The `--cap-gb` flag name and `DEFAULT_CAP_GB` stay (renaming would break systemd/README usage and other tests); only their documented unit changes to GiB. Verified against the worktree: budget.py:105 format_bytes, :140-151 Estimate.summary prints 'cap {cap_gb:.1f} GB', :181 cap conversion, :15 docstring; cli.py:246-249 help text, :616-617 and :650-651 messages print '{args.cap_gb} GB'; offsets.py:408 uses format_bytes (label flows through automatically).
+
+Steps (TDD):
+1. tests/test_budget.py: update `test_window_and_estimate_bytes` format_bytes assertions (512 -> '512.0 B'; 12_500_000 -> '11.9 MiB'; 3*1024**3 -> '3.0 GiB'). Add a dedicated test `test_format_bytes_labels_match_binary_divisor` pinning one input per range: 2048 -> '2.0 KiB' (kilo); 5*1024**2 -> '5.0 MiB' (mega); 866_058_240_000 -> '806.6 GiB' (giga). Update `cap 1000.0 GB` to `cap 1000.0 GiB` (line ~114). Run: fails (red).
+2. src/accu_tracker/budget.py: units tuple -> ('B','KiB','MiB','GiB','TiB'); one-line docstring on format_bytes (binary, divisor 1024); Estimate.summary prints `cap {cap_gb:.1f} GiB`; update module docstring line 15 and `estimate()` to state cap_gb is binary gibibytes (1024**3 bytes).
+3. src/accu_tracker/cli.py: `--cap-gb` help 'download cap in GiB (binary, 1024**3 bytes; default ...)'; lines ~617 and ~651 print `{args.cap_gb} GiB`. Also `--memory-gb` help 'binary GB' -> 'GiB' and `_refusal_message` `{args.memory_gb} GB` -> `GiB` for consistency; update any test asserting that text.
+4. Other tests asserting old labels: tests/test_cli.py:54 'cap 1000.0 GB' -> 'GiB'; tests/test_s2_trend.py:1904 'measured 1.0 GB reached the cap of 1.0 GB' -> 'GiB' twice; tests/test_offsets.py:619 `"KB" in text or "MB" in text` -> 'KiB'/'MiB'.
+5. Docs: system/README.md:114 add GiB to the `--cap-gb` (default 1000, `cap_gb * 1024**3`) sentence; tests/test_system_readme.py phrases must still match. No framework-findings entry needed (internal labelling bug, no framework touchpoint).
+6. Verify in order: `conda activate accu-tracker`; `ruff check src tests notebooks`; `ruff format --check src tests notebooks`; `mypy src`; `pytest -q`. No network, no installs.
+
+What tests prove: format_bytes(866_058_240_000) == '806.6 GiB' (acceptance 1); kilo/mega/giga pins with matching labels (acceptance 3); summary and CLI messages and help print GiB so help text, the 1024**3 cap conversion and the label share one unit (acceptance 2).
+
 ## Implementation Notes
+
+- 2026-11-18T08:10:40.479Z: 2026-11-18: planner (sonnet, routine) chose binary labels: keep the 1024 divisor and cap_gb * 1024**3, print B/KiB/MiB/GiB/TiB, keep the --cap-gb name with help text saying GiB. build-flow wws3gsynl (run wf_aaf07107-42c) launched in .worktrees/st-7964.
 
 ## Questions
