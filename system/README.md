@@ -111,7 +111,7 @@ Without `ACCU_TRACKER_DATA`, the command reads `~/data/accu-tracker` and finds n
 
 ## Sentinel-2 download cap
 
-`accu-tracker s2 run` is a manual command; the monthly unit does not run it. `--cap-gb` (default 1000, converted as `cap_gb * 1024**3`) is checked twice, and `--retry-failed` runs obey both checks:
+`accu-tracker s2 run` is a manual command; the monthly unit does not run it. `--cap-gb` (default 1000 GiB, converted as `cap_gb * 1024**3`) is checked twice, and `--retry-failed` runs obey both checks:
 
 - Before the run, an estimate over the cap refuses to start (exit 2).
 - During the run, the measured bytes are read before each project-year. Once they reach the cap, no further project-year starts. The rows already finished are written, including those of a partly finished project, that project is recorded in the byte report with the years it finished, the report and its total line are written, and the command prints the measured bytes, the cap and the count of project-years not started and stops with exit 3. Rerun the command to continue: finished project-years are skipped.

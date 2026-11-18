@@ -20,9 +20,15 @@ def test_pixels_for_one_hectare_at_ten_metres() -> None:
 def test_window_and_estimate_bytes() -> None:
     assert budget.window(2020) == "2020-08-01/2020-10-31"
     assert budget.estimate_bytes(10_000, years=10, observations=25) == 12_500_000
-    assert budget.format_bytes(12_500_000) == "11.9 MB"
+    assert budget.format_bytes(12_500_000) == "11.9 MiB"
     assert budget.format_bytes(512) == "512.0 B"
-    assert budget.format_bytes(3 * 1024**3) == "3.0 GB"
+    assert budget.format_bytes(3 * 1024**3) == "3.0 GiB"
+
+
+def test_format_bytes_labels_match_binary_divisor() -> None:
+    assert budget.format_bytes(2048) == "2.0 KiB"
+    assert budget.format_bytes(5 * 1024**2) == "5.0 MiB"
+    assert budget.format_bytes(866_058_240_000) == "806.6 GiB"
 
 
 def test_count_observations_counts_distinct_days() -> None:
@@ -111,7 +117,7 @@ def test_summary_states_block_size_cap_and_approximation() -> None:
     result = budget.estimate([_unit("A", (0, 0, 10, 10))], project_count=1)
     text = result.summary()
     assert "block size: 512 px (5120 m)" in text
-    assert "cap 1000.0 GB" in text
+    assert "cap 1000.0 GiB" in text
     note = text.lower()
     assert "approximate" in note
     assert "UTM" in text

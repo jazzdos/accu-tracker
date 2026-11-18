@@ -616,7 +616,7 @@ def test_estimate_summary_has_the_count_and_a_size_and_no_em_dash() -> None:
     text = result.summary()
     assert "1813" in text
     assert "4 pages of up to 500" in text
-    assert "KB" in text or "MB" in text
+    assert "KiB" in text or "MiB" in text
     assert "\u2014" not in text
     assert text.startswith("offsets:")
 
