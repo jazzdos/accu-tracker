@@ -26,3 +26,11 @@ Shared rules for every child:
 ## Acceptance Criteria
 
 - [ ] Every child story of this epic is done (`story board` shows them in done).
+
+## Implementation Plan
+
+Container epic with no code of its own. Its four child stories (st-0a5f, st-0d50, st-60a1, st-d855) were worked and merged separately; `story board` shows all four in done on 2026-11-19, and main daf2d61 is pushed with the offsets page deployed (site.yml run 44349100185) and its data uploaded from luminosity (invalidation I5XQBGPHQW79ZH6UELN598FCXE). Close it with `story done st-94ef --allow-empty`. No files change and no commit is made on the story branch. The planner and build-flow are not run because there is nothing to implement, as with st-64d0.
+
+## Implementation Notes
+
+- 2026-11-18T17:18:43.146Z: 2026-11-19: all four child stories done (st-0a5f, st-0d50, st-60a1, st-d855). The epic's only acceptance criterion is mechanical and the epic carries no closure-option (b) note, so the worker closes it with --allow-empty. No planner or build-flow run: no code.
