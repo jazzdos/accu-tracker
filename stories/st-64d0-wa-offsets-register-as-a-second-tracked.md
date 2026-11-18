@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-15
-updated: 2026-11-15
+updated: 2026-11-18
 parked_complexity: routine
 ---
 ## Description
@@ -27,3 +27,11 @@ Standing rules for every child story: tests use no network and install nothing; 
 ## Questions
 
 - 2026-11-15T00:49:22.267Z: Container epic with no agent-implementable work of its own: its 15 child stories are worked separately. It follows the closure option Jarrod chose for the earlier epics on 2026-11-12 (option b): it stays parked until every child story is done and Jarrod confirms, then a worker closes it with --allow-empty. Parked at filing on 2026-11-15 so no worker claims it.
+
+## Implementation Notes
+
+- 2026-11-18T11:15:13.009Z: 2026-11-18: all 16 child stories are done (last: st-ab3d, st-7964 not a child; st-608a and st-ab3d merged today). Jarrod confirmed closure on 2026-11-18 ('push and close epic'), per the closure option of 2026-11-12 (option b): a worker closes it with --allow-empty.
+
+## Implementation Plan
+
+Container epic with no code of its own. Close it with `story done st-64d0 --allow-empty` after checking that every child story on the board is done (16 of 16 on 2026-11-18) and recording Jarrod's confirmation of 2026-11-18, per the closure option chosen on 2026-11-12 (option b). No files change and no commit is made on the story branch.
