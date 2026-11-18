@@ -96,7 +96,8 @@ def test_service_exec_start_runs_monthly_under_timer_guard() -> None:
     exec_start = parse_unit(SERVICE)["Service"]["ExecStart"]
     assert len(exec_start) == 1
     assert exec_start[0].startswith("%h/dataplatform/bin/timer_guard.sh -n accu-tracker --")
-    assert exec_start[0].endswith("accu-tracker monthly --yes --publish")
+    assert exec_start[0].endswith("accu-tracker monthly --yes --publish --offsets")
+    assert exec_start[0].count("--offsets") == 1
 
 
 def test_service_push_reads_the_loaded_credential() -> None:
@@ -179,7 +180,7 @@ def test_install_renders_bucket_and_distribution(tmp_path: Path) -> None:
     assert PLACEHOLDER.search(service) is None
     assert "is empty" not in result.stderr
     exec_start = [ln for ln in lines if ln.startswith("ExecStart=")]
-    assert exec_start[0].endswith("accu-tracker monthly --yes --publish")
+    assert exec_start[0].endswith("accu-tracker monthly --yes --publish --offsets")
 
 
 def test_install_without_bucket_renders_empty_values_and_warns(tmp_path: Path) -> None:
@@ -196,7 +197,7 @@ def test_install_without_bucket_renders_empty_values_and_warns(tmp_path: Path) -
     exec_start = [ln for ln in lines if ln.startswith("ExecStart=")]
     assert len(exec_start) == 1
     assert "--publish" not in exec_start[0]
-    assert exec_start[0].endswith("accu-tracker monthly --yes")
+    assert exec_start[0].endswith("accu-tracker monthly --yes --offsets")
 
 
 @pytest.mark.parametrize(
