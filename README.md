@@ -246,8 +246,8 @@ accu-tracker load
 accu-tracker dbt snapshot-all
 accu-tracker dbt snapshot-offsets           # rebuilds the WA offsets history (snap_offset, then dim_offset) from empty, one offsets as_of at a time, oldest first; needs curate offsets and load first; leaves snap_project alone
 accu-tracker dbt build
-accu-tracker monthly --yes                  # the whole refresh in one command (what the systemd timer runs); see below
-accu-tracker monthly --yes --offsets        # also runs the WA offsets steps after every ACCU step; off by default and not passed by the systemd unit; an offsets failure exits 4
+accu-tracker monthly --yes                  # the whole refresh in one command (the systemd timer runs it with --publish --offsets); see below
+accu-tracker monthly --yes --offsets        # also runs the WA offsets steps after every ACCU step; off by default on the command line, passed by the systemd unit since 2026-11-18; an offsets failure exits 4
 accu-tracker ingest cea --yes               # needs the marts for the subset; downloads about 47 small zips
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
@@ -299,13 +299,14 @@ file from an earlier month therefore cannot stop the ACCU steps or the publish. 
 the monthly run no longer refreshes the offsets raw tables or models; the manual `accu-tracker load`
 and `accu-tracker dbt build` still load and build everything.
 
-`accu-tracker monthly --yes --offsets` adds the WA offsets steps. The flag is off by default, and
-`system/accu-tracker.service` runs `accu-tracker monthly --yes --publish` without it, so the timer
-run is unchanged. Enabling it on luminosity is an edit to that unit and needs Jarrod's approval,
-with an ops-log entry written first (`docs/plans/2026-11-15-offsets-register-design.md`, Approvals
-needed). With the flag, the steps run after every ACCU step, after export and upload when
-`--publish` is given, and after the ACCU build marker is written. They also run when the ACCU side
-prints its no-change line. In order they are:
+`accu-tracker monthly --yes --offsets` adds the WA offsets steps. The flag is off by default on the
+command line. `system/accu-tracker.service` runs `accu-tracker monthly --yes --publish --offsets`
+since 2026-11-18 (ops-log entry of that date), so the timer run executes the offsets steps. Any
+change to the unit's `--offsets` on luminosity, removal included, needs Jarrod's approval with an
+ops-log entry written first (`docs/plans/2026-11-15-offsets-register-design.md`, Approvals needed).
+With the flag, the steps run after every ACCU step, after export and upload when `--publish` is
+given, and after the ACCU build marker is written. They also run when the ACCU side prints its
+no-change line. In order they are:
 ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets.
 Ingest offsets is `accu-tracker ingest offsets` at the default page size of 500, and `--yes` covers
 that download. Curate offsets curates every raw offsets snapshot that has no curated rows or
@@ -324,7 +325,7 @@ snapshot <as_of> is already built; skipped the later offsets steps`. An offsets 
 the remaining offsets steps and prints `monthly: offsets failed, later offsets steps skipped:
 <step>: <error>`. The command exits 4, and the ACCU outputs of that run stand (build marker, export,
 upload). An ACCU step failure stops the run before any offsets step and exits 1. systemd counts
-exit 4 as a failure, so once the flag is enabled an offsets failure fires the OnFailure alert and
+exit 4 as a failure, so with the flag in the unit an offsets failure fires the OnFailure alert and
 skips the Uptime Kuma push.
 
 ## Verification

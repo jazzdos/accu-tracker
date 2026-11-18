@@ -976,6 +976,8 @@ def test_default_steps_select_and_exclude_offsets(
     assert loads == ["accu", "offsets"]
 
 
-def test_monthly_unit_does_not_pass_offsets() -> None:
+def test_monthly_unit_passes_offsets() -> None:
     unit = Path(__file__).resolve().parents[1] / "system" / "accu-tracker.service"
-    assert "--offsets" not in unit.read_text()
+    exec_lines = [ln for ln in unit.read_text().splitlines() if ln.startswith("ExecStart=")]
+    assert len(exec_lines) == 1
+    assert exec_lines[0].endswith("monthly --yes --publish --offsets")

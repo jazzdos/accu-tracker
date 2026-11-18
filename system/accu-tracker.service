@@ -15,7 +15,8 @@ Environment=ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION=@DISTRIBUTION_ID@
 Environment=AWS_SHARED_CREDENTIALS_FILE=%d/aws-uploader
 LoadCredential=kuma-push-url:%h/.config/credstore/accu-tracker-kuma-push-url
 LoadCredential=aws-uploader:%h/.config/credstore/accu-tracker-aws-uploader
-ExecStart=%h/dataplatform/bin/timer_guard.sh -n accu-tracker -- @ENV_PREFIX@/bin/accu-tracker monthly --yes --publish
+# --offsets adds the WA offsets steps to the monthly run.
+ExecStart=%h/dataplatform/bin/timer_guard.sh -n accu-tracker -- @ENV_PREFIX@/bin/accu-tracker monthly --yes --publish --offsets
 # Runs only after ExecStart succeeds, so a missed month alerts through
 # Uptime Kuma's push monitor. A failing push fails the unit and fires OnFailure.
 ExecStartPost=/bin/sh -c 'curl -fsS -m 10 -o /dev/null "$(cat "$CREDENTIALS_DIRECTORY/kuma-push-url")?status=up&msg=OK"'

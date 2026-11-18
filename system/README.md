@@ -1,6 +1,6 @@
 # accu-tracker monthly run on luminosity
 
-Two user-level systemd units run `accu-tracker monthly --yes --publish` (without `--publish` until `install.sh` is given the bucket and distribution id) on the host `luminosity`. The timer fires on the 2nd of each month at 04:30 UTC, clear of luminosity's existing 03:00 and 03:40 jobs, and `Persistent=true` runs a missed firing at the next start. The service runs the command under `~/dataplatform/bin/timer_guard.sh`, reports failure to Discord, and pushes to an Uptime Kuma monitor after success. With `--publish` the run also exports the site data and uploads it to the data bucket; see Publishing below.
+Two user-level systemd units run `accu-tracker monthly --yes --publish --offsets` (without `--publish` until `install.sh` is given the bucket and distribution id) on the host `luminosity`. The timer fires on the 2nd of each month at 04:30 UTC, clear of luminosity's existing 03:00 and 03:40 jobs, and `Persistent=true` runs a missed firing at the next start. The service runs the command under `~/dataplatform/bin/timer_guard.sh`, reports failure to Discord, and pushes to an Uptime Kuma monitor after success. With `--publish` the run also exports the site data and uploads it to the data bucket; see Publishing below. With `--offsets` (added on 2026-11-18) the run also fetches and builds the WA offsets register after the ACCU steps; an offsets failure exits 4 and fires the OnFailure alert but cannot hold the ACCU publish.
 
 ## Files
 
@@ -135,7 +135,8 @@ Limits of the measured check:
 - A dbt test warning, including a mass change in one tracked column, does not hold export or upload. The stored detail is in `dbt_test__audit.warn_mass_change_on_one_column` in the DuckDB file.
 - A month with no change publishes nothing.
 - An export or upload failure exits non-zero, fires `OnFailure=`, sends no Kuma push, and leaves the build marker unwritten, so the next run retries.
+- An offsets step failure exits 4, which systemd counts as a failure: OnFailure fires and no Kuma push is sent. The ACCU outputs of that run (build marker, export, upload) stand.
 
 ## Tests
 
-`tests/test_system_units.py` parses the units, checks the `--publish` command, the `aws-uploader` credential, the bucket and distribution placeholders, this file's Publishing section, and the bucket and distribution options of `install.sh`, and scans every file under `system/` for URLs, push-path segments and token query strings. `tests/test_system_install.py` runs `install.sh` against a temporary HOME with `SYSTEMCTL=true`, a stub systemctl, or `--dry-run`. `tests/test_system_readme.py` checks this file. No test touches systemd or luminosity.
+`tests/test_system_units.py` parses the units, checks the `--publish --offsets` command, the `aws-uploader` credential, the bucket and distribution placeholders, this file's Publishing section, and the bucket and distribution options of `install.sh`, and scans every file under `system/` for URLs, push-path segments and token query strings. `tests/test_system_install.py` runs `install.sh` against a temporary HOME with `SYSTEMCTL=true`, a stub systemctl, or `--dry-run`. `tests/test_system_readme.py` checks this file. No test touches systemd or luminosity.
