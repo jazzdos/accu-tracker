@@ -5,7 +5,7 @@ type: bug
 priority: P3
 depends_on: []
 discovered_from: st-0c64
-touches: [src/accu_tracker/budget.py, src/accu_tracker/cli.py, tests/__init__.py]
+touches: [AGENTS.md, README.md, docs/ops-log.md, src/accu_tracker/budget.py, src/accu_tracker/cli.py, stories/st-7964-make-budget-byte-labels-match-their-bina.md, stories/st-ab3d-enable-the-offsets-steps-in-the-monthly.md, system/README.md, system/accu-tracker.service, tests/test_budget.py, tests/test_cli.py, tests/test_monthly.py, tests/test_offsets.py, tests/test_s2_trend.py, tests/test_system_units.py]
 exclusive: false
 created: 2026-11-18
 updated: 2026-11-18
@@ -39,5 +39,7 @@ What tests prove: format_bytes(866_058_240_000) == '806.6 GiB' (acceptance 1); k
 ## Implementation Notes
 
 - 2026-11-18T08:10:40.479Z: 2026-11-18: planner (sonnet, routine) chose binary labels: keep the 1024 divisor and cap_gb * 1024**3, print B/KiB/MiB/GiB/TiB, keep the --cap-gb name with help text saying GiB. build-flow wws3gsynl (run wf_aaf07107-42c) launched in .worktrees/st-7964.
+- 2026-11-18T09:58:45.878Z: 2026-11-18: build-flow wf_aaf07107-42c implemented and reviewed batch t1 clean (implementer's full pytest 1344 passed, 1 skipped); only the final verification agent failed on an API network error (ENOTFOUND). Resuming the run so verification reruns.
+- 2026-11-18T10:28:22.406Z: 2026-11-18: build-flow wf_aaf07107-42c done after resume. Verification: ruff check clean, ruff format clean (97 files), mypy clean (21 files), pytest 1344 passed, 1 skipped, 0 failed. Committed c5eaead on story/st-7964. Remaining grep hit in src: metavar="GB" on --memory-gb (argparse placeholder, left as is). Running story done.
 
 ## Questions
