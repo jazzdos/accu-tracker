@@ -10,6 +10,8 @@
 
 Add the Western Australian Offsets Register as a second register beside the ACCU register: a monthly snapshot, a change history per offset, Sentinel-2 NDVI trends on land-based offset sites, and a table of overlaps with ACCU project areas as a by-product. The stage is local first. Nothing about offsets is exported or published until the licence is settled and Jarrod sets the source row to redistributable.
 
+*Update 2026-11-18: Jarrod ruled that the licence is the SLIP layer's Creative Commons Non-Commercial (Any), read as CC BY-NC 4.0; DWER was not asked; the offsets row in data/SOURCES.md is now `redistribute_public` true. The stage statement above is superseded. See `docs/plans/2026-11-18-offsets-page-design.md`, section 'Licence decision'.*
+
 ## Decisions taken in the design session
 
 | Question | Decision | Declined |
@@ -61,6 +63,8 @@ Reported by the research scout and not rechecked: the register's about page call
 ## Licence
 
 The licence is stated three ways and none has been read in full: "Custom (Active Acceptance)" on the WA catalogue record, "Creative Commons Non-Commercial (Any)" in the map service description, and not specified on the data.gov.au copy (the last from a search snippet). Reading the terms is the first task of the stage and comes before the first fetch. The `data/SOURCES.md` row records the licence as stated, with the conflict in its notes and `redistribute_public` false. Only Jarrod changes that value.
+
+*Update 2026-11-18: Jarrod ruled that the licence is the SLIP layer's Creative Commons Non-Commercial (Any), read as CC BY-NC 4.0; DWER was not asked; the offsets row in data/SOURCES.md is now `redistribute_public` true. The paragraph above is the earlier reading. See `docs/plans/2026-11-18-offsets-page-design.md`, section 'Licence decision'.*
 
 ## Design
 
@@ -139,11 +143,16 @@ Out for this stage: the Projects layer (development footprints); the Commonwealt
 
 Not built in this stage. If the licence clears and Jarrod sets the row to true, a later stage adds optional export tables on the precedent of `cea` (skipped, not refused, while the row is false) and a second map layer.
 
+*Update 2026-11-18: Jarrod ruled that the licence is the SLIP layer's Creative Commons Non-Commercial (Any), read as CC BY-NC 4.0; DWER was not asked; the offsets row in data/SOURCES.md is now `redistribute_public` true. The condition above is met; the export of offsets tables is still not built. See `docs/plans/2026-11-18-offsets-page-design.md`, section 'Licence decision'.*
+
 ## Approvals needed during implementation
 
 - The first real fetch from the WA service, on luminosity.
 - The Sentinel-2 download, after the budget estimate.
 - Any change to `redistribute_public` for the offsets row.
+
+*Update 2026-11-18: Jarrod ruled that the licence is the SLIP layer's Creative Commons Non-Commercial (Any), read as CC BY-NC 4.0; DWER was not asked; the offsets row in data/SOURCES.md is now `redistribute_public` true. That change was made on 2026-11-18. See `docs/plans/2026-11-18-offsets-page-design.md`, section 'Licence decision'.*
+
 - Any edit to the monthly unit on luminosity, with an ops-log entry written first.
 - Nothing is installed. If writing a GeoPackage needs a package the environment lacks, that goes to Jarrod.
 

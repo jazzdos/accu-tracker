@@ -564,8 +564,10 @@ def test_edited_terms_in_an_existing_row_are_kept(paths: Paths, tmp_path: Path) 
     copy_path = tmp_path / "SOURCES.md"
     text = REPO_SOURCES.read_text(encoding="utf-8")
     row = next(r for r in read_rows(REPO_SOURCES) if r.source == OFFSETS_SOURCE)
+    assert text.count("| EPSG:7844 | true | WA data catalogue record") == 1
     edited = text.replace(f"| {row.licence} |", "| Hand-written licence |").replace(
-        "| EPSG:7844 | false |", "| EPSG:7844 | true |"
+        "| EPSG:7844 | true | WA data catalogue record",
+        "| EPSG:7844 | false | WA data catalogue record",
     )
     assert edited != text
     copy_path.write_text(edited, encoding="utf-8")
