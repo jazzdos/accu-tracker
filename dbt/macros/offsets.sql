@@ -6,6 +6,11 @@
     nullif(trim({{ col }}), '')
 {%- endmacro %}
 
+{# Source cells for bioregions and the assessment criterion arrive wrapped in single quotes, and a blank can be a bare pair of quotes. Strips outer quotes only, so inner commas stay; a bare pair becomes null. #}
+{% macro offset_unquote(col) -%}
+    {{ offset_blank("trim(trim(" ~ col ~ "), '''')") }}
+{%- endmacro %}
+
 {# The seven offset type tokens the source is known to use. stg_offset_rows builds one is_<token>
    flag per entry, and dbt/tests/warn_unknown_offset_type_token.sql reads the same list. #}
 {% macro offset_type_tokens() -%}

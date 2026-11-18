@@ -18,6 +18,7 @@ There are 11 offsets in 6 projects, and 14 polygon rows in each snapshot. Part I
 | Two-type value `'Restoration,Onground management'` | 900002 |
 | Fund-only (`'Offset funds'`) with two polygon rows | 900003 (project B) |
 | `'Offset funds,Onground management'` | 900004 |
+| Quoted two-bioregion value `'Avon Wheatbelt,Mallee'` in `o_bioreg` and `p_bioreg` | 900003, 900004 (project B) |
 | Part IV with a non-blank `d_mstmtno` (`9001`), one polygon of 10 vertices | 900005 (project C) |
 | Decision date `2100-01-01` | 900006 (project D) |
 | Blank `o_area` | 900007 |
@@ -25,6 +26,9 @@ There are 11 offsets in 6 projects, and 14 polygon rows in each snapshot. Part I
 | Two polygon rows with differing `p_rimpact` text | 900009 |
 | Intersects an ACCU project area | 900001, row 1, inside project ID ERF101365 of `tests/fixtures/boundaries_2026-09-17.csv`; no other polygon touches any of its five areas |
 | Intersects no ACCU project area | 900010 (project F) |
+| Two-quote blank `''` in `o_bioreg`, `p_bioreg` and `p_ass_crt` | 900010, 900011 (project F) |
+| Quoted `p_ass_crt` (`'Fixture assessment criterion'`), with an inner comma for project D (`'Fixture criterion, with a comma'`) | projects A to D (900001 to 900007) |
+| Unquoted `p_ass_crt` (`Fixture assessment criterion`) | 900008, 900009 (project E) |
 | Present only in snapshot 2 | 900011 (project F) |
 
 ## Snapshot 2 differences
@@ -45,6 +49,7 @@ Every `objectid` and `id` differs between snapshots: snapshot 1 uses `objectid` 
 - `p_status` is `Published`. `p_p_status` and `o_con_st` are `Current` or `Complete`.
 - `p_s_proc` is `EP Act Clearing (Part V)` or `EP Act Environmental Impact Assessment (Part IV)`.
 - `o_type` is wrapped in one pair of single quotes with tokens joined by commas and no space, for example `'Restoration,Onground management'`. The tokens are Land acquisition, Rehabilitation, Onground management, Restoration, Offset funds, Other and Research.
+- `o_bioreg` and `p_bioreg` are wrapped in one pair of single quotes like `o_type`, `p_ass_crt` is quoted in some projects, and a blank in these three fields can arrive as `''` instead of a single space.
 - `o_area` and `p_area` are decimal text such as `3.59`, or blank. `d_date` is `YYYY-MM-DD` text.
 - `objectid` and `id` are JSON integers. Every other attribute is a JSON string, including `o_id` (for example `"900001"`).
 - Coordinates are EPSG:7844 degrees inside Western Australia. Outer rings are clockwise and closed, and the polygons are about 0.005 to 0.02 degrees across. Each geometry has the single key `rings`.

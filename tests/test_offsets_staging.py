@@ -280,6 +280,68 @@ def test_offset_type_quotes_are_stripped(staged: duckdb.DuckDBPyConnection) -> N
     ) == ("Rehabilitation",)
 
 
+QUOTED_OR_EMPTY = (
+    "offset_bioregions like '''%' or offset_bioregions like '%''' or offset_bioregions = '' "
+    "or project_bioregions like '''%' or project_bioregions like '%''' or project_bioregions = '' "
+    "or assessment_criterion like '''%' or assessment_criterion like '%''' "
+    "or assessment_criterion = ''"
+)
+
+
+def test_bioregion_and_criterion_quotes_are_stripped(staged: duckdb.DuckDBPyConnection) -> None:
+    for table in ("staging.stg_offset_rows", "staging.stg_offsets"):
+        assert _one(staged, f"select count(*) from {table} where {QUOTED_OR_EMPTY}") == (0,)
+
+
+def test_two_bioregion_value_keeps_its_comma(staged: duckdb.DuckDBPyConnection) -> None:
+    sql = (
+        "select offset_bioregions, project_bioregions from staging.stg_offsets "
+        "where offset_id = ? and as_of = ?"
+    )
+    assert _one(staged, sql, 900003, OLD) == ("Avon Wheatbelt,Mallee", "Avon Wheatbelt,Mallee")
+    assert _one(staged, sql, 900002, OLD) == ("Swan Coastal Plain", "Swan Coastal Plain")
+
+
+def test_two_quote_blanks_become_null(staged: duckdb.DuckDBPyConnection) -> None:
+    assert _one(
+        staged,
+        "select offset_bioregions, project_bioregions, assessment_criterion "
+        "from staging.stg_offsets where offset_id = 900010 and as_of = ?",
+        OLD,
+    ) == (None, None, None)
+    rows = _one(
+        staged,
+        "select count(*) from staging.stg_offset_rows where offset_id = 900010 and as_of = ?",
+        OLD,
+    )
+    assert isinstance(rows[0], int) and rows[0] >= 1
+    assert _one(
+        staged,
+        "select count(*) from staging.stg_offset_rows where offset_id = 900010 and as_of = ? "
+        "and (offset_bioregions is not null or project_bioregions is not null "
+        "or assessment_criterion is not null)",
+        OLD,
+    ) == (0,)
+
+
+def test_assessment_criterion_quoted_and_unquoted_both_clean(
+    staged: duckdb.DuckDBPyConnection,
+) -> None:
+    sql = "select assessment_criterion from staging.stg_offsets where offset_id = ? and as_of = ?"
+    assert _one(staged, sql, 900001, OLD) == ("Fixture assessment criterion",)
+    assert _one(staged, sql, 900008, OLD) == ("Fixture assessment criterion",)
+    assert _one(staged, sql, 900006, OLD) == ("Fixture criterion, with a comma",)
+
+
+def test_unquote_leaves_other_text_columns_alone(staged: duckdb.DuckDBPyConnection) -> None:
+    assert _one(
+        staged,
+        "select offset_location, offset_type from staging.stg_offsets "
+        "where offset_id = 900001 and as_of = ?",
+        OLD,
+    ) == ("Fixture offset location 900001", "Rehabilitation")
+
+
 def test_type_flags_for_a_two_token_offset(staged: duckdb.DuckDBPyConnection) -> None:
     row = _one(
         staged,
