@@ -32,7 +32,7 @@ One row per item. Jarrod adds items in chat in any wording; the session appends 
 
 | Id | Date | Item | Kind | Goes to |
 | --- | --- | --- | --- | --- |
-| F1 | 2026-11-19 | Clicking a site on the map brings up no information. | Bug check, then design | Step 1, D6, D7 |
+| F1 | 2026-11-19 | Clicking a site on the map brings up no information. | Bug check, then design | Step 1, D6, D7. Step 1 outcome: not a code bug, see "Step 1 result". |
 | F2 | 2026-11-19 | Change the colours of the site trends. | Design | D5 |
 | F3 | 2026-11-19 | Show WA only; the map currently shows all of Australia. | Design | D2 |
 | F4 | 2026-11-19 | Change the base layer to show terrain, geography and type of land (agriculture, mining, city or town, population density). | Design, new datasets | D3, D4 |
@@ -66,6 +66,20 @@ Use `kit:debugging`. One browser session on the live page.
 
 Hypotheses in order: the sites are too small to hit at the opening view (F5); the click works but the result appears under the map and is missed; `hitTest` fails. Only the third is a code bug and gets its own story. Record the outcome in the feedback log.
 
+#### Step 1 result (2026-11-19)
+
+Run on a local copy, not the live page: `site/` at `84fd9f8` (offsets.js last changed in `cbce5f0`) served from 127.0.0.1 with the luminosity export (`/mnt/data/accu-tracker/reports/export`, parquet left out) in `data/`, Chrome at a 1070 by 907 viewport, no basemap key. The live page needs the 1Password login, which the session cannot enter.
+
+| Check | Result |
+| --- | --- |
+| Click the largest offset (7070, 1,717,013 ha) at the opening view | Selected. The "Selected offset" section fills with the fields and the NDVI table. |
+| Click a 20.7 ha offset (4250) at the opening view | Selected. A small site can be hit when its 1 to 3 pixel mark is clicked exactly. |
+| Click empty map | Nothing changes; the previous selection stays. |
+| Console | No "Map selection failed"; only the expected "Basemap unavailable: no-key" warning. |
+| What the reader sees after a click | Nothing in view changes. The map draws no highlight (`site/offsets.js` has no highlight or scroll code), and the "Selected offset" heading sits at 872 px of a 907 px viewport, so the filled detail is entirely below the fold. |
+
+Root cause of F1: the second hypothesis. The click works, but the result is written off screen with no on-map cue, so it reads as "no information". The first hypothesis adds to it: most sites are targets of a few pixels at the opening view. `hitTest` does not fail, so no bug story is filed; the fix is the design in D6 and D7.
+
 ### Step 2: comparable projects
 
 Already surveyed on 2026-11-19; the tables are at the end of this file. Do not repeat the survey. If a design question in step 4 needs a closer look, send one sonnet subagent per project, at most four, each returning under 150 words.
@@ -77,7 +91,7 @@ The session prepares, Jarrod decides.
 Session, one cheap-tier task:
 - Write `outputs/qgis/offsets-trend.qml`, a categorised style on `trend_class` with the site's four colours.
 - Write `outputs/qgis/layers.md` listing the candidate context layers from the table at the end of this file with their service URLs.
-- Try once to build `outputs/qgis/offsets-review.qgz` with PyQGIS (`/Applications/QGIS.app/Contents/MacOS/bin/python3`): the `offsets` layer as polygons and as centroids, plus the context layers. If the script fails, stop and leave the two files above. Do not debug QGIS scripting.
+- Try once to build `outputs/qgis/offsets-review.qgz` with PyQGIS (`/Applications/QGIS.app/Contents/MacOS/python`; the `MacOS/bin/python3` path first written here does not exist in QGIS 3.44.10): the `offsets` layer as polygons and as centroids, plus the context layers. If the script fails, stop and leave the two files above. Do not debug QGIS scripting.
 - `outputs/` is gitignored; none of this is committed.
 
 Jarrod, in QGIS, then fills in the decision sheet.
@@ -88,7 +102,7 @@ Reply with the ids that differ from the default, for example "defaults, except D
 
 | Id | Decision | Default |
 | --- | --- | --- |
-| D1 | Who the page is for and the one question it answers. Two candidates pull the design apart: a demonstration of method for WA GIS employers (the stage 2 handoff of 2026-10-30 records that aim), or a transparency tool for people who follow offsets. | None. Jarrod writes one sentence for each. |
+| D1 | Who the page is for and the one question it answers. Two candidates pull the design apart: a demonstration of method for WA GIS employers (the stage 2 handoff of 2026-10-30 records that aim), or a transparency tool for people who follow offsets. | None. Jarrod writes one sentence for each. Answered 2026-11-19: for education and as a proof of concept for Jarrod; the aim is a verifiable data visualisation at a professional standard. |
 | D2 | WA only. | Limit panning and minimum zoom to WA, and grey out other states with a state boundary layer. |
 | D3 | Basemap. | Keep a muted basemap at load so the trend colours carry the message (`arcgis/light-gray`, or `arcgis/hillshade/light` for relief without colour); add a basemap switch with `arcgis/terrain` and `arcgis/imagery`. |
 | D4 | Context layers: land use, mining, conservation estate, bioregions, towns and population. | Switchable and off at load: land use, mining tenements, conservation estate. Towns from basemap labels. Population density only if D1 needs it. |
