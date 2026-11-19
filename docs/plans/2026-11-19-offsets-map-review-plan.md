@@ -112,6 +112,10 @@ Reply with the ids that differ from the default, for example "defaults, except D
 | D8 | What the detail shows. | A small chart of NDVI by year with the fitted slope and the decision year marked; the table stays under it. |
 | D9 | Which validity checks must pass before the page is called good. | V1, V2, V3 and V5 from step 7; V4 after its download estimate. |
 
+Answered 2026-11-19 ("approve all", after the QGIS review): D2 to D9 at their defaults, with these values. D2: an outside-WA mask of #F5F5F5 covering 90% of the base map plus a grey WA border, from the ABS ASGS 2021 states service (`https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer/1`, generalised; its copyright text states CC BY 4.0). D5: fill opacity 90%; the ACCU page keeps its colours this round. Display CRS EPSG:3857, as the site uses. D9: V4 subject to its `accu-tracker s2 estimate`. The step 4 design then replaced the 0.005 slope cut-off with a significance class rule (option A), on the V3 quick check below.
+
+V3 quick check (2026-11-19, scratch, nothing committed): Theil-Sen recomputed from the published export matches `slope_per_year` for all 461 sites with at least 3 fitted years. Mann-Kendall p < 0.10 holds for 54 of 155 rising sites, 9 of 76 falling and 16 of 230 flat. The plan's 511 measured sites are the 461 plus 50 with only 2 fitted years. Design: `docs/plans/2026-11-19-offsets-map-v2-design.md`.
+
 ### Step 4: design
 
 Use `kit:brainstorming` with the feedback log, the filled decision sheet and the survey tables as input. Ask only about what the sheet leaves open, and present the design for approval in one pass where the skill allows. Output: `docs/plans/<date>-offsets-map-v2-design.md`.
@@ -243,7 +247,7 @@ SLIP below is `https://public-services.slip.wa.gov.au/public/rest/services/SLIP_
 | Native vegetation, national | NVIS 7.0 extant Major Vegetation Groups (DCCEEW) | DCCEEW `/NVIS_ext_mvg/MapServer` | Licence not found on the service | 100 m raster. |
 | Native vegetation, WA | Native Vegetation Extent DPIRD-005 | SLIP `/Environment/MapServer/18` | "Creative Commons Attribution 4.0" | No further updates planned; Perth and Peel excised. |
 
-Not found: a rainfall zone service, and a state boundary layer for D2 (not searched for; the ABS ASGS state boundaries are the first place to look, licence to confirm).
+Not found: a rainfall zone service. State boundary for D2: ABS ASGS 2021 states, `geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer` (sublayer 1 generalised), copyright text "Creative Commons Attribution 4.0 International (CC BY 4.0)", checked 2026-11-19.
 
 Esri basemap styles for D3, from `developers.arcgis.com/rest/basemap-styles/`. All are named `arcgis/<name>`.
 
