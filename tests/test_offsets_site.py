@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import statistics
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,12 @@ OFFSET_PAGE_IDS = (
     "offsets-table",
     "overlap-table",
     "crs-note",
+    "imagery-years",
+    "ndvi-limits",
+    "detail-panel",
+    "zoom-to-site",
+    "offset-chart",
+    "data-files",
 )
 
 
@@ -68,12 +75,28 @@ def node() -> str:
     return path
 
 
+OFFSETS_FAKES = r"""
+FakeElement.prototype.scrollIntoView = function (options) {
+  (this.scrolls = this.scrolls || []).push(options === undefined ? null : options);
+};
+function offsetsDocument(ids) {
+  const doc = fakeDocument(ids);
+  doc.createElementNS = (ns, tag) => {
+    const el = new FakeElement(tag);
+    el.namespaceURI = ns;
+    return el;
+  };
+  return doc;
+}
+"""
+
 OFFSETS_PRELUDE = (
     JS_PRELUDE
     + 'const O = require(path.join(SITE, "offsets.js"));\n'
     + "const PAGE_IDS = "
     + json.dumps(list(OFFSET_PAGE_IDS))
     + ";\n"
+    + OFFSETS_FAKES
 )
 
 
@@ -444,6 +467,82 @@ def test_offsets_page_has_every_element_the_script_fills() -> None:
         assert by_id[element_id].get("role") == "alert", element_id
 
 
+def test_offsets_page_panel_and_trust_cue_markup() -> None:
+    by_id = {
+        attrs["id"]: (tag, attrs) for tag, attrs in parse("offsets.html").tags if attrs.get("id")
+    }
+    assert by_id["imagery-years"][0] == "span"
+    assert by_id["ndvi-limits"][0] == "p"
+    assert by_id["detail-panel"][0] == "section"
+    assert by_id["detail-panel"][1].get("tabindex") == "0"
+    assert by_id["zoom-to-site"][0] == "button"
+    assert by_id["zoom-to-site"][1].get("type") == "button"
+    assert "hidden" in by_id["zoom-to-site"][1]
+    assert by_id["offset-chart"][0] == "figure"
+    assert "hidden" in by_id["offset-chart"][1]
+    assert by_id["data-files"][0] == "ul"
+    text = site_text("offsets.html")
+    header = text[text.index("<header>") : text.index("</header>")]
+    for needle in (
+        'id="offsets-as-of"',
+        'id="imagery-years"',
+        'id="ndvi-limits"',
+        "1 August to 31 October",
+    ):
+        assert needle in header, needle
+    limits = re.search(r'<p id="ndvi-limits"[^>]*>(.*?)</p>', text, re.DOTALL)
+    assert limits is not None
+    for word in ("greenness", "species", "condition", "cause", "not why"):
+        assert word in limits.group(1), word
+    budget = (ROOT / "src" / "accu_tracker" / "budget.py").read_text(encoding="utf-8")
+    assert re.search(r'WINDOW = \("08-01", "10-31"\)', budget)
+    order = [
+        'id="map-notice"',
+        'class="map-row"',
+        'id="map"',
+        'id="detail-panel"',
+        'id="zoom-to-site"',
+        'id="offset-detail"',
+        'id="offset-chart"',
+        'id="offset-ndvi-table"',
+    ]
+    positions = [text.index(marker) for marker in order]
+    assert positions == sorted(positions)
+    tail = [
+        "Data and coordinate systems",
+        'id="data-files"',
+        '<footer id="credits">',
+    ]
+    positions = [text.index(marker) for marker in tail]
+    assert positions == sorted(positions)
+
+
+def test_offsets_layout_css() -> None:
+    css = site_text("style.css")
+    assert "--map-height: clamp(320px, 60vh, 640px);" in css
+    assert re.search(r"\.map \{[^}]*height: var\(--map-height\);", css)
+    start = css.index("@media (min-width: 900px) {")
+    block = css[start : css.index("\n}\n", start)]
+    for needle in (
+        ".map-row",
+        "grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);",
+        ".detail-panel",
+        "height: var(--map-height);",
+        "overflow-y: auto;",
+    ):
+        assert needle in block, needle
+
+
+def test_offsets_panel_year_table_does_not_break_words() -> None:
+    # Found in the real-data browser check: the global `overflow-wrap: anywhere` on cells
+    # let the narrow panel table break "Year" and "2017" mid-word. The panel table keeps
+    # words whole; its .table-wrap scrolls sideways if it ever needs more room.
+    css = site_text("style.css")
+    rule = re.search(r"#offset-ndvi-table th,\s*#offset-ndvi-table td \{([^}]*)\}", css)
+    assert rule, "no #offset-ndvi-table cell rule"
+    assert "overflow-wrap: normal;" in rule.group(1)
+
+
 def test_offsets_page_hard_codes_no_data_file_but_the_manifest() -> None:
     found: set[str] = set()
     for name in ("offsets.html", "offsets.js"):
@@ -532,6 +631,34 @@ def test_offsets_trend_alpha_and_min_years_match_the_dbt_vars() -> None:
     assert "0.005" not in text
 
 
+def test_offsets_min_observations_matches_the_dbt_var() -> None:
+    text = site_text("offsets.js")
+    found = re.search(r"MIN_OBSERVATIONS = (\d+);", text)
+    assert found is not None
+    project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text(encoding="utf-8"))
+    assert int(found.group(1)) == project["vars"]["min_observations"]
+    sql = (ROOT / "dbt/models/marts/fct_offset_vegetation_summary.sql").read_text(encoding="utf-8")
+    sql_min = re.search(r"var\('min_observations',\s*(\d+)\)", sql)
+    assert sql_min is not None
+    assert int(found.group(1)) == int(sql_min.group(1))
+
+
+def test_offsets_chart_styles() -> None:
+    css = site_text("style.css")
+    dark_start = css.index("@media (prefers-color-scheme: dark)")
+    dark_end = css.index("\n}\n", dark_start)
+    light, dark = css[:dark_start], css[dark_start:dark_end]
+    assert "--chart-fitted: #2a78d6;" in light
+    assert "--chart-excluded: #55626e;" in light
+    assert "--chart-fitted: #3987e5;" in dark
+    assert "--chart-excluded: #a3afb9;" in dark
+    for selector in (".point-fitted", ".point-excluded", ".fit-line", ".decision-line"):
+        assert selector in css, selector
+    decision = re.search(r"\.ndvi-chart \.decision-line \{([^}]*)\}", css)
+    assert decision is not None
+    assert "stroke-dasharray" in decision.group(1)
+
+
 def test_site_workflow_invalidates_the_offsets_files() -> None:
     text = (ROOT / ".github" / "workflows" / "site.yml").read_text(encoding="utf-8")
     assert '"/offsets.html"' in text
@@ -557,6 +684,11 @@ function rowTexts(doc, id) {
 }
 function headerCells(doc, id) {
   return doc.elements[id].children[0].children[0].children;
+}
+function offsetIdButton(doc, id) {
+  return bodyRows(doc, "offsets-table")
+    .map((tr) => tr.children[0].children[0])
+    .find((button) => cellText(button) === id);
 }
 function allTags(el, found = []) {
   found.push(el.tagName);
@@ -596,6 +728,41 @@ out({
     assert result["features"] == 4
     assert result["trend"] == len(_stub_trend())
     assert result["overlap"] == 2
+
+
+def test_imagery_years_and_data_file_links(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        LOAD
+        + r"""
+const window = { window_start: "2020-08-01", window_end: "2020-10-31" };
+const same = { files: { "offset-trend": window } };
+const links = O.dataFileLinks(data.manifest);
+out({
+  years: O.imageryYears(data.manifest),
+  none: O.imageryYears({ files: {} }),
+  same: O.imageryYears(same),
+  hrefs: links.map((link) => link.href),
+  labels: links.map((link) => link.label),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["years"] == "2017 to 2020"
+    assert result["none"] == "not recorded"
+    assert result["same"] == "2020"
+    assert result["hrefs"] == [
+        "data/manifest.json",
+        f"data/offsets-{STUB_HASH}.geojson",
+        f"data/offset-trend-{STUB_HASH}.json",
+        f"data/offset-overlap-{STUB_HASH}.json",
+        f"data/offset-trend-sensitivity-{STUB_HASH}.json",
+    ]
+    assert result["labels"][0].startswith("manifest.json")
+    assert len(result["labels"]) == 5
+    for label, rows in zip(
+        result["labels"][1:], ("4 rows", "9 rows", "2 rows", "0 rows"), strict=True
+    ):
+        assert f"({rows})" in label
 
 
 def test_load_offsets_refuses_unsafe_or_incomplete_manifests(node: str, tmp_path: Path) -> None:
@@ -694,8 +861,27 @@ out({ published: data.published, keys: Object.keys(data), calls: log.calls.lengt
 PAGE_HARNESS = r"""
 const quietConsole = { log() {}, info() {}, warn() {}, error() {} };
 
+function newRecord() {
+  const graphics = {};
+  return {
+    imports: [], layers: [], maps: [], mapInstances: [], views: [], viewInstances: [],
+    mutations: [], goTo: 0, goToTargets: [], hits: [], hitResults: () => [],
+    highlights: [], queries: [],
+    graphicFor(id) {
+      if (!graphics[id]) {
+        graphics[id] = {
+          attributes: { offset_id: id },
+          geometry: { type: "polygon", offsetId: id },
+        };
+      }
+      return graphics[id];
+    },
+  };
+}
+
 function fakeSdk(record, basemapFails) {
   const esriConfig = {};
+  const layerViews = new Map();
   class FakeLayer {
     constructor(props) {
       Object.assign(this, props);
@@ -704,6 +890,12 @@ function fakeSdk(record, basemapFails) {
     }
     when() {
       return Promise.resolve(this);
+    }
+    queryFeatures(query) {
+      record.queries.push(query);
+      const match = /^offset_id = '((?:[^']|'')*)'$/.exec(query.where);
+      const id = match ? match[1].split("''").join("'") : null;
+      return Promise.resolve({ features: id === null ? [] : [record.graphicFor(id)] });
     }
   }
   class FakeMap {
@@ -738,13 +930,33 @@ function fakeSdk(record, basemapFails) {
       this.handlers[name] = fn;
       return { remove() {} };
     }
-    goTo() {
+    goTo(target) {
       record.goTo += 1;
+      record.goToTargets.push(target);
       return Promise.resolve();
     }
-    hitTest(event) {
-      record.hits.push(event);
+    hitTest(event, options) {
+      record.hits.push({ event, options });
       return Promise.resolve({ results: record.hitResults(this) });
+    }
+    whenLayerView(layer) {
+      if (!layerViews.has(layer)) {
+        layerViews.set(layer, {
+          layer,
+          highlight(target) {
+            const handle = {
+              target,
+              removed: false,
+              remove() {
+                this.removed = true;
+              },
+            };
+            record.highlights.push(handle);
+            return handle;
+          },
+        });
+      }
+      return Promise.resolve(layerViews.get(layer));
     }
   }
   return {
@@ -770,13 +982,11 @@ async function runPage({
   withSdk = true,
   basemapFails = true,
   exportDir = EXPORT_DIR,
+  narrow,
 } = {}) {
-  const record = {
-    imports: [], layers: [], maps: [], mapInstances: [], views: [], viewInstances: [],
-    mutations: [], goTo: 0, hits: [], hitResults: () => [],
-  };
+  const record = newRecord();
   const log = { calls: [], early: [], manifestDone: false };
-  const doc = fakeDocument(PAGE_IDS);
+  const doc = offsetsDocument(PAGE_IDS);
   const sandbox = {
     console: quietConsole,
     setTimeout: (fn) => setImmediate(fn),
@@ -788,6 +998,12 @@ async function runPage({
     fetch: exportFetch(exportDir, log),
   };
   sandbox.window = sandbox;
+  if (typeof narrow === "boolean") {
+    sandbox.matchMedia = (query) => {
+      record.mediaQueries = (record.mediaQueries || []).concat([query]);
+      return { matches: narrow };
+    };
+  }
   if (withSdk) sandbox.$arcgis = fakeSdk(record, basemapFails);
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(SITE, "config.js"), "utf8"), sandbox, {
@@ -888,7 +1104,7 @@ out({
 def test_legend_names_four_classes_with_counts(node: str, tmp_path: Path) -> None:
     body = r"""
 const items = O.legendItems({ rising: 1, no_clear_trend: 2 });
-const doc = fakeDocument(PAGE_IDS);
+const doc = offsetsDocument(PAGE_IDS);
 const filled = O.renderLegend(doc, { rising: 1, no_clear_trend: 2 });
 const lis = doc.elements.legend.children;
 out({
@@ -958,7 +1174,7 @@ def test_offsets_table_sorts_on_header_click_and_selects_on_id_click(
         LOAD
         + HELPERS
         + r"""
-const doc = fakeDocument(PAGE_IDS);
+const doc = offsetsDocument(PAGE_IDS);
 const page = O.renderPage(doc, data);
 const sortState = () => headerCells(doc, "offsets-table").map((th) => th.attributes["aria-sort"]);
 const order = () => rowTexts(doc, "offsets-table").map((cells) => cells[0]);
@@ -1008,7 +1224,7 @@ def test_select_shows_properties_and_ndvi_by_year(
         LOAD
         + HELPERS
         + r"""
-const doc = fakeDocument(PAGE_IDS);
+const doc = offsetsDocument(PAGE_IDS);
 const page = O.renderPage(doc, data);
 const first = page.select("12");
 const detail12 = textOf(doc.elements["offset-detail"]);
@@ -1026,6 +1242,8 @@ out({ first, detail12, hint, years, ndvi, second, detail3, rows3, unknown, state
     assert result["first"] is True
     assert result["hint"] is True
     for needle in ("12", "Rising", "+0.0120", " ha", "Swan Coastal Plain", "2015"):
+        assert needle in result["detail12"], needle
+    for needle in ("Mann-Kendall p-value", "0.004", "Fitted years"):
         assert needle in result["detail12"], needle
     assert result["years"] == ["2017", "2018", "2019", "2020"]
     assert len(result["ndvi"]) == 4
@@ -1045,7 +1263,7 @@ def test_overlap_table_formats_shares_and_escapes_names(
         LOAD
         + HELPERS
         + r"""
-const doc = fakeDocument(PAGE_IDS);
+const doc = offsetsDocument(PAGE_IDS);
 O.renderPage(doc, data);
 const tags = [];
 for (const el of Object.values(doc.elements)) allTags(el, tags);
@@ -1154,13 +1372,22 @@ out({
   offsetRows: bodyRows(doc, "offsets-table").length,
   overlapRows: bodyRows(doc, "overlap-table").length,
   asOf: doc.elements["offsets-as-of"].textContent,
+  imageryYears: doc.elements["imagery-years"].textContent,
+  dataFiles: doc.elements["data-files"].children.map((li) => [
+    li.children[0].getAttribute("href"),
+    li.children[0].textContent,
+  ]),
+  zoomHidden: doc.elements["zoom-to-site"].hidden,
+  chartHidden: doc.elements["offset-chart"].hidden,
   summary: doc.elements["offsets-summary"].textContent,
   mutations: record.mutations,
+  highlights: record.highlights.length,
 });
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
     assert result["status"] == "map"
+    assert result["highlights"] == 0
     assert result["first"] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert result["early"] == []
     assert result["imports"] == result["specs"]
@@ -1183,6 +1410,11 @@ out({
     assert result["offsetRows"] == 4
     assert result["overlapRows"] == 2
     assert result["asOf"] == STUB_AS_OF
+    assert result["imageryYears"] == "2017 to 2020"
+    assert len(result["dataFiles"]) == 5
+    assert result["dataFiles"][0][0] == "data/manifest.json"
+    assert result["zoomHidden"] is True
+    assert result["chartHidden"] is True
     assert result["summary"] == (
         "4 offsets on the map. 2 offsets with no site (offset funds only) are not shown."
     )
@@ -1219,6 +1451,215 @@ out({ hits: record.hits.length, after12, afterOther });
     assert result["afterOther"] == result["after12"]
 
 
+def test_map_click_selects_and_highlights_the_offset(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage();
+const { record, doc } = run;
+const view = record.viewInstances[0];
+const click = async (id) => {
+  record.hitResults = () => id === null ? [] : [
+    { graphic: { layer: record.layers[0], attributes: { offset_id: id } } },
+  ];
+  view.handlers.click({ x: 1, y: 1 });
+  for (let i = 0; i < 4; i += 1) await tick();
+};
+await click("12");
+const detail12 = textOf(doc.elements["offset-detail"]);
+const step1 = {
+  includeLength: record.hits[0].options.include.length,
+  includeIsLayer: record.hits[0].options.include[0] === record.layers[0],
+  count: record.highlights.length,
+  target: record.highlights[0].target === record.graphicFor("12"),
+  removed: record.highlights[0].removed,
+  zoomHidden: doc.elements["zoom-to-site"].hidden,
+};
+await click("7");
+const detail7 = textOf(doc.elements["offset-detail"]);
+const step2 = {
+  count: record.highlights.length,
+  firstRemoved: record.highlights[0].removed,
+  secondRemoved: record.highlights[1].removed,
+  secondTarget: record.highlights[1].target === record.graphicFor("7"),
+};
+await click(null);
+const step3 = {
+  count: record.highlights.length,
+  secondRemoved: record.highlights[1].removed,
+  detailSame: textOf(doc.elements["offset-detail"]) === detail7,
+};
+out({ detail12, detail7, step1, step2, step3, mutations: record.mutations });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert "12" in result["detail12"]
+    assert "Rising" in result["detail12"]
+    assert result["step1"] == {
+        "includeLength": 1,
+        "includeIsLayer": True,
+        "count": 1,
+        "target": True,
+        "removed": False,
+        "zoomHidden": False,
+    }
+    assert "7" in result["detail7"]
+    assert result["step2"] == {
+        "count": 2,
+        "firstRemoved": True,
+        "secondRemoved": False,
+        "secondTarget": True,
+    }
+    assert result["step3"] == {"count": 2, "secondRemoved": False, "detailSame": True}
+    assert result["mutations"] == []
+
+
+def test_table_id_click_selects_and_highlights_the_offset(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + HELPERS
+        + r"""
+const run = await runPage();
+const { record, doc } = run;
+fire(offsetIdButton(doc, "100"), "click");
+for (let i = 0; i < 4; i += 1) await tick();
+const selected = bodyRows(doc, "offsets-table")
+  .filter((tr) => tr.attributes.class === "selected")
+  .map((tr) => cellText(tr.children[0]));
+out({
+  selected,
+  detail: textOf(doc.elements["offset-detail"]),
+  count: record.highlights.length,
+  target: record.highlights[0].target === record.graphicFor("100"),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["selected"] == ["100"]
+    assert "100" in result["detail"]
+    assert result["count"] == 1
+    assert result["target"] is True
+
+
+def test_zoom_to_site_goes_to_the_selected_geometry(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + HELPERS
+        + r"""
+const run = await runPage();
+const { record, doc } = run;
+fire(offsetIdButton(doc, "12"), "click");
+for (let i = 0; i < 4; i += 1) await tick();
+const hiddenBefore = doc.elements["zoom-to-site"].hidden;
+fire(doc.elements["zoom-to-site"], "click");
+for (let i = 0; i < 4; i += 1) await tick();
+out({
+  hiddenBefore,
+  goTo: record.goTo,
+  target: record.goToTargets[record.goToTargets.length - 1] === record.graphicFor("12").geometry,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["hiddenBefore"] is False
+    assert result["goTo"] == 2
+    assert result["target"] is True
+
+
+def test_two_quick_selections_leave_one_live_highlight(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + HELPERS
+        + r"""
+const run = await runPage();
+const { record, doc } = run;
+fire(offsetIdButton(doc, "12"), "click");
+fire(offsetIdButton(doc, "7"), "click");
+for (let i = 0; i < 5; i += 1) await tick();
+const live = record.highlights.filter((handle) => !handle.removed);
+out({
+  live: live.length,
+  target: live.length === 1 && live[0].target === record.graphicFor("7"),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result == {"live": 1, "target": True}
+
+
+def test_selection_made_before_the_map_is_highlighted_once_it_loads(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + PAGE_HARNESS
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+page.select("12");
+const record = newRecord();
+await O.initMap({ Blob, URL, document: doc }, fakeSdk(record, true), data, page, "");
+for (let i = 0; i < 5; i += 1) await tick();
+out({
+  count: record.highlights.length,
+  target: record.highlights[0].target === record.graphicFor("12"),
+  zoomHidden: doc.elements["zoom-to-site"].hidden,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result == {"count": 1, "target": True, "zoomHidden": False}
+
+
+def test_panel_scrolls_into_view_on_selection(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        PAGE_HARNESS
+        + HELPERS
+        + LOAD
+        + r"""
+const run = await runPage({ narrow: true });
+fire(offsetIdButton(run.doc, "12"), "click");
+for (let i = 0; i < 4; i += 1) await tick();
+const narrowScrolls = run.doc.elements["detail-panel"].scrolls;
+const wide = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(wide, data);
+page.select("12");
+out({
+  narrow: narrowScrolls[narrowScrolls.length - 1],
+  queries: run.record.mediaQueries,
+  query: O.NARROW_QUERY,
+  wide: wide.elements["detail-panel"].scrolls.slice(-1)[0],
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["narrow"] == {"block": "start"}
+    assert result["query"] in result["queries"]
+    assert result["wide"] == {"block": "nearest"}
+
+
+def test_offset_where_escapes_quotes(node: str, tmp_path: Path) -> None:
+    body = r"""
+out({ plain: O.offsetWhere("12"), quoted: O.offsetWhere("a'b") });
+"""
+    result = run_js(node, tmp_path, body)
+    assert result == {"plain": "offset_id = '12'", "quoted": "offset_id = 'a''b'"}
+
+
+def test_offsets_js_releases_highlights_in_one_place() -> None:
+    assert site_text("offsets.js").count('handle["remove"]') == 1
+    assert 'NARROW_QUERY = "(max-width: 899px)";' in site_text("offsets.js")
+    assert "@media (min-width: 900px)" in site_text("style.css")
+
+
 def test_page_without_the_sdk_still_renders_tables(
     node: str, tmp_path: Path, stub_export: Path
 ) -> None:
@@ -1227,16 +1668,26 @@ def test_page_without_the_sdk_still_renders_tables(
         + HELPERS
         + r"""
 const run = await runPage({ withSdk: false });
+fire(offsetIdButton(run.doc, "12"), "click");
+await tick();
+const after = {
+  zoomHidden: run.doc.elements["zoom-to-site"].hidden,
+  detail: textOf(run.doc.elements["offset-detail"]),
+};
 out({
   status: run.status,
   mapNotice: notice(run.doc, "map-notice"),
   basemapNotice: notice(run.doc, "basemap-notice"),
   rows: bodyRows(run.doc, "offsets-table").length,
+  zoomHidden: after.zoomHidden,
+  detail: after.detail,
 });
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
     assert result["status"] == "no-sdk"
+    assert result["zoomHidden"] is True
+    assert "Rising" in result["detail"]
     assert result["mapNotice"]["hidden"] is False
     assert "js.arcgis.com" in result["mapNotice"]["text"]
     assert result["basemapNotice"]["hidden"] is True
@@ -1298,7 +1749,7 @@ def test_page_reads_the_real_offsets_export(
         LOAD
         + HELPERS
         + r"""
-const doc = fakeDocument(PAGE_IDS);
+const doc = offsetsDocument(PAGE_IDS);
 O.renderPage(doc, data);
 const layer = O.layerCollection(data.offsets);
 const counts = O.trendCounts(layer);
@@ -1311,6 +1762,8 @@ out({
   offsetRows: bodyRows(doc, "offsets-table").length,
   overlapRows: bodyRows(doc, "overlap-table").length,
   overlapData: data.overlap.length,
+  imageryYears: doc.elements["imagery-years"].textContent,
+  dataHrefs: doc.elements["data-files"].children.map((li) => li.children[0].getAttribute("href")),
 });
 """
     )
@@ -1329,3 +1782,281 @@ out({
     assert result["overlapRows"] == result["overlapData"]
     assert result["overlapRows"] == manifest["files"]["offset-overlap"]["rows"]
     assert result["overlapRows"] > 0
+    window = manifest["files"]["offset-trend"]
+    assert result["imageryYears"] == f"{window['window_start'][:4]} to {window['window_end'][:4]}"
+    assert result["dataHrefs"] == ["data/manifest.json"] + [
+        "data/" + manifest["files"][logical]["file"] for logical in OFFSET_LOGICALS
+    ]
+
+
+# Node checks of the NDVI chart
+
+CHART_WALK = r"""
+function walk(el, found = []) {
+  found.push(el);
+  for (const child of el.children) walk(child, found);
+  return found;
+}
+function classes(el) {
+  return String(el.attributes.class || "").split(/\s+/).filter(Boolean);
+}
+function chartSummary(doc) {
+  const figure = doc.elements["offset-chart"];
+  const svg = figure.children.find((child) => child.tagName === "svg");
+  const nodes = svg ? walk(svg) : [];
+  const count = (name) => nodes.filter((el) => classes(el).includes(name)).length;
+  const caption = figure.children.find((child) => child.tagName === "figcaption");
+  const descNode = nodes.find((el) => el.attributes.id === "offset-chart-desc");
+  return {
+    hidden: figure.hidden,
+    childCount: figure.children.length,
+    filled: count("point-fitted"),
+    hollow: count("point-excluded"),
+    fitLines: count("fit-line"),
+    decisionLines: count("decision-line"),
+    caption: caption ? textOf(caption) : "",
+    desc: descNode ? textOf(descNode) : "",
+    namespaced: nodes.every((el) => el.namespaceURI === O.SVG_NS),
+    role: svg ? svg.attributes.role : null,
+    labelledby: svg ? svg.attributes["aria-labelledby"] : null,
+    hasTitle: nodes.some(
+      (el) => el.tagName === "title" && el.attributes.id === "offset-chart-title"
+    ),
+    hasDesc: nodes.some((el) => el.tagName === "desc" && el.attributes.id === "offset-chart-desc"),
+  };
+}
+"""
+
+
+def test_format_p_value(node: str, tmp_path: Path) -> None:
+    body = r"""
+out({
+  values: [
+    O.formatPValue(0.002777777777777778),
+    O.formatPValue(0.004),
+    O.formatPValue(0.23333333333333334),
+    O.formatPValue(0.5),
+    O.formatPValue(1),
+    O.formatPValue(0.0004),
+    O.formatPValue(null),
+    O.formatPValue(NaN),
+  ],
+});
+"""
+    result = run_js(node, tmp_path, body)
+    assert result["values"] == ["0.00278", "0.004", "0.233", "0.5", "1", "<0.001", "n/a", "n/a"]
+
+
+def test_chart_model_mirrors_the_dbt_window_rule(node: str, tmp_path: Path) -> None:
+    body = r"""
+const row = { offset_id: "x", decision_year: 2019, slope_per_year: 0.01, fitted_years: 3 };
+const ndvi = { 2017: 0.30, 2018: 0.31, 2019: 0.33, 2020: 0.36, 2021: 0.37, 2022: 0.41 };
+const obs = { 2017: 6, 2018: 6, 2019: 2, 2020: 6, 2021: 6, 2022: 6 };
+const rows = Object.keys(ndvi).map((year) => ({
+  offset_id: "x", year: Number(year), ndvi_median: ndvi[year],
+  valid_fraction: 0.9, observation_count: obs[year],
+}));
+rows.push({
+  offset_id: "x", year: 2023, ndvi_median: null, valid_fraction: 0, observation_count: 6,
+});
+const model = O.chartModel(row, rows);
+const fittedYears = (m) => m.points.filter((p) => p.fitted).map((p) => p.year);
+const none = O.chartModel({ ...row, decision_year: null }, rows);
+const noSlope = O.chartModel({ ...row, slope_per_year: null }, rows);
+const zero = O.chartModel({ ...row, decision_year: 0 }, rows);
+out({
+  fitted: fittedYears(model),
+  reasons: model.points.map((p) => [p.year, p.reason]),
+  missing: model.missingYears,
+  decisionYear: model.decisionYear,
+  intercept: model.intercept,
+  fitLine: model.fitLine,
+  noneDecision: none.decisionYear,
+  noneFitted: fittedYears(none),
+  noSlopeIntercept: noSlope.intercept,
+  noSlopeFitLine: noSlope.fitLine,
+  zeroDecision: zero.decisionYear,
+  median: [O.median([3, 1, 2]), O.median([4, 1, 3, 2]), O.median([])],
+  isFitted: [
+    O.isFittedYear({ year: 2020, ndvi_median: 0.3, observation_count: 3 }, null),
+    O.isFittedYear({ year: 2020, ndvi_median: 0.3, observation_count: 2 }, null),
+    O.isFittedYear({ year: 2020, ndvi_median: null, observation_count: 9 }, null),
+    O.isFittedYear({ year: 2018, ndvi_median: 0.3, observation_count: 9 }, 2019),
+  ],
+});
+"""
+    result = run_js(node, tmp_path, body)
+    assert result["fitted"] == [2020, 2021, 2022]
+    assert dict((str(y), r) for y, r in result["reasons"]) == {
+        "2017": "before the decision year",
+        "2018": "before the decision year",
+        "2019": "fewer than 3 clear observations",
+        "2020": None,
+        "2021": None,
+        "2022": None,
+    }
+    assert result["missing"] == [2023]
+    assert result["decisionYear"] == 2019
+    values = [0.36 - 0.01 * 2020, 0.37 - 0.01 * 2021, 0.41 - 0.01 * 2022]
+    assert abs(result["intercept"] - statistics.median(values)) <= 1e-9
+    assert result["fitLine"]["x1"] == 2020
+    assert result["fitLine"]["x2"] == 2022
+    assert result["noneDecision"] is None
+    assert result["noneFitted"] == [2017, 2018, 2020, 2021, 2022]
+    assert result["noSlopeIntercept"] is None
+    assert result["noSlopeFitLine"] is None
+    assert result["zeroDecision"] == 0
+    assert result["median"] == [2, 2.5, None]
+    assert result["isFitted"] == [True, False, False, False]
+
+
+def test_chart_draws_fitted_and_left_out_years_for_real_offsets(
+    node: str, tmp_path: Path, offsets_export: Path
+) -> None:
+    body = (
+        LOAD
+        + HELPERS
+        + CHART_WALK
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+const trends = O.trendByOffset(data.trend);
+const results = {};
+for (const id of ["900001", "900010", "900006"]) {
+  const row = data.offsets.features
+    .map((f) => f.properties)
+    .find((p) => String(p.offset_id) === id);
+  page.select(id);
+  results[id] = {
+    ...chartSummary(doc),
+    fittedYears: row.fitted_years,
+    slope: row.slope_per_year,
+    p: row.mk_p_value,
+    slopeText: O.formatSlope(row.slope_per_year),
+    pText: O.formatPValue(row.mk_p_value),
+    rows: (trends[id] || []).length,
+  };
+}
+out(results);
+"""
+    )
+    result = run_js(node, tmp_path, body, offsets_export)
+    for offset_id, case in result.items():
+        assert case["hidden"] is False, offset_id
+        assert case["filled"] == case["fittedYears"], offset_id
+        assert case["hollow"] == case["rows"] - case["fittedYears"], offset_id
+        assert case["namespaced"] is True, offset_id
+        assert case["role"] == "img", offset_id
+        assert case["labelledby"] == "offset-chart-title offset-chart-desc", offset_id
+        assert case["hasTitle"] and case["hasDesc"], offset_id
+    first = result["900001"]
+    assert (first["fitLines"], first["decisionLines"]) == (1, 1)
+    for needle in ("+0.0180", "0.00278", "6 fitted years"):
+        assert needle in first["caption"], needle
+    second = result["900010"]
+    assert (second["fitLines"], second["decisionLines"]) == (0, 1)
+    assert "1 fitted year" in second["caption"]
+    assert "1 fitted years" not in second["caption"]
+    assert "not computed" in second["caption"]
+    third = result["900006"]
+    assert (third["fitLines"], third["decisionLines"]) == (1, 0)
+    assert third["slopeText"] in third["caption"]
+    assert third["pText"] in third["caption"]
+    assert "5 fitted years" in third["caption"]
+
+
+def test_chart_intercept_matches_a_python_recomputation(
+    node: str, tmp_path: Path, offsets_export: Path
+) -> None:
+    body = (
+        LOAD
+        + r"""
+const trends = O.trendByOffset(data.trend);
+out(data.offsets.features.map((f) => {
+  const model = O.chartModel(f.properties, trends[String(f.properties.offset_id)] || []);
+  return {
+    id: String(f.properties.offset_id),
+    intercept: model.intercept,
+    fittedCount: model.fittedCount,
+    fitLine: model.fitLine,
+    years: model.points.filter((p) => p.fitted).map((p) => p.year),
+  };
+}));
+"""
+    )
+    result = run_js(node, tmp_path, body, offsets_export)
+    manifest = json.loads((offsets_export / "manifest.json").read_text(encoding="utf-8"))
+    files = manifest["files"]
+    collection = json.loads((offsets_export / files["offsets"]["file"]).read_text(encoding="utf-8"))
+    properties = {
+        str(f["properties"]["offset_id"]): f["properties"] for f in collection["features"]
+    }
+    trend = json.loads((offsets_export / files["offset-trend"]["file"]).read_text(encoding="utf-8"))
+    project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text(encoding="utf-8"))
+    min_observations = project["vars"]["min_observations"]
+    assert len(result) == len(properties)
+    checked = 0
+    for item in result:
+        props = properties[item["id"]]
+        decision = props["decision_year"]
+        fitted = sorted(
+            (
+                row
+                for row in trend
+                if str(row["offset_id"]) == item["id"]
+                and row["ndvi_median"] is not None
+                and row["observation_count"] >= min_observations
+                and (decision is None or row["year"] >= decision)
+            ),
+            key=lambda row: row["year"],
+        )
+        assert item["years"] == [row["year"] for row in fitted], item["id"]
+        assert item["fittedCount"] == props["fitted_years"], item["id"]
+        slope = props["slope_per_year"]
+        if slope is None or not fitted:
+            assert item["intercept"] is None, item["id"]
+            assert item["fitLine"] is None, item["id"]
+            continue
+        expected = statistics.median(row["ndvi_median"] - slope * row["year"] for row in fitted)
+        assert abs(item["intercept"] - expected) <= 1e-9, item["id"]
+        checked += 1
+        if len(fitted) >= 2:
+            pairwise = [
+                (b["ndvi_median"] - a["ndvi_median"]) / (b["year"] - a["year"])
+                for i, a in enumerate(fitted)
+                for b in fitted[i + 1 :]
+            ]
+            assert abs(statistics.median(pairwise) - slope) <= 1e-9, item["id"]
+            line = item["fitLine"]
+            first, last = fitted[0]["year"], fitted[-1]["year"]
+            assert line["x1"] == first and line["x2"] == last, item["id"]
+            assert abs(line["y1"] - (expected + slope * first)) <= 1e-9, item["id"]
+            assert abs(line["y2"] - (expected + slope * last)) <= 1e-9, item["id"]
+    assert checked >= 3
+
+
+def test_chart_notes_a_count_mismatch_and_an_early_decision_year(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + HELPERS
+        + CHART_WALK
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+page.select("12");
+const mismatch = chartSummary(doc);
+page.select("3");
+const empty = chartSummary(doc);
+out({ mismatch, empty });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    mismatch = result["mismatch"]
+    assert mismatch["filled"] == 4
+    assert mismatch["decisionLines"] == 0
+    assert "2015" in mismatch["desc"]
+    assert "The chart marks 4 fitted years; the export counts 6." in mismatch["caption"]
+    assert result["empty"]["hidden"] is True
+    assert result["empty"]["childCount"] == 0

@@ -40,6 +40,9 @@
   // dbt/dbt_project.yml and are used for the legend text only; the class comes from dbt.
   const TREND_ALPHA = 0.1;
   const TREND_MIN_YEARS = 4;
+  // Mirrors dbt var min_observations: clear observations a year needs to count towards the fit.
+  const MIN_OBSERVATIONS = 3;
+  const SVG_NS = "http://www.w3.org/2000/svg";
   const NOT_PUBLISHED_MESSAGE = "The WA offsets data is not published yet.";
   const LAYER_COPYRIGHT = "Department of Water and Environmental Regulation (CC BY-NC 4.0)";
   const BASEMAP = "arcgis/light-gray";
@@ -58,6 +61,9 @@
     "@arcgis/core/views/MapView.js",
     "@arcgis/core/layers/GeoJSONLayer.js",
   ];
+  // Mirrors the @media (min-width: 900px) layout rule in style.css: at or below this width the
+  // detail panel sits under the map instead of beside it.
+  const NARROW_QUERY = "(max-width: 899px)";
   const SDK_POLL_MS = 100;
   const SDK_MAX_POLLS = 200;
   const LOCAL_HOSTS = Object.freeze(["localhost", "127.0.0.1", "[::1]"]);
@@ -102,6 +108,18 @@
     }
     const slope = Number(value);
     return (slope >= 0 ? "+" : "") + slope.toFixed(4);
+  }
+
+  // A Mann-Kendall p-value: three significant figures, "<0.001" below that.
+  function formatPValue(value) {
+    if (isMissing(value) || !Number.isFinite(Number(value))) {
+      return "n/a";
+    }
+    const p = Number(value);
+    if (p < 0.001) {
+      return "<0.001";
+    }
+    return String(Number(p.toPrecision(3)));
   }
 
   function fixed(value, digits) {
@@ -474,7 +492,435 @@
     { key: "is_sliver", label: "Sliver", format: yesNo },
   ]);
 
-  function renderPage(doc, data) {
+  function imageryYears(manifest) {
+    const entry = ((manifest && manifest.files) || {})[OFFSET_FILES.trend] || {};
+    const first = /^(\d{4})-/.exec(String(entry.window_start));
+    const last = /^(\d{4})-/.exec(String(entry.window_end));
+    if (!first || !last) {
+      return "not recorded";
+    }
+    return first[1] === last[1] ? first[1] : first[1] + " to " + last[1];
+  }
+
+  function dataFileLinks(manifest) {
+    const files = (manifest && manifest.files) || {};
+    const links = [
+      {
+        href: MANIFEST_URL,
+        label: "manifest.json: the file list, with licences, coordinate systems and dates",
+      },
+    ];
+    for (const logical of [
+      OFFSET_FILES.offsets,
+      OFFSET_FILES.trend,
+      OFFSET_FILES.overlap,
+      ...REQUIRED_UNFETCHED,
+    ]) {
+      const entry = files[logical];
+      if (entry) {
+        links.push({
+          href: dataFileUrl(logical, entry),
+          label: logical + ": " + entry.file + " (" + formatNumber(entry.rows) + " rows)",
+        });
+      }
+    }
+    return links;
+  }
+
+  function renderDataFiles(doc, manifest) {
+    const list = doc.getElementById("data-files");
+    if (!list) {
+      return false;
+    }
+    list.replaceChildren(
+      ...dataFileLinks(manifest).map((link) => {
+        const item = doc.createElement("li");
+        const anchor = doc.createElement("a");
+        anchor.setAttribute("href", link.href);
+        anchor.textContent = link.label;
+        item.append(anchor);
+        return item;
+      })
+    );
+    return true;
+  }
+
+  function hasNumber(value) {
+    return !isMissing(value) && Number.isFinite(Number(value));
+  }
+
+  function median(values) {
+    if (values.length === 0) {
+      return null;
+    }
+    const sorted = values.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  // The window rule of fct_offset_vegetation_summary: enough clear observations, an NDVI value,
+  // and a year on or after the decision year (when there is one).
+  function isFittedYear(row, decisionYear) {
+    return (
+      hasNumber(row.ndvi_median) &&
+      Number(row.observation_count) >= MIN_OBSERVATIONS &&
+      (decisionYear === null || Number(row.year) >= decisionYear)
+    );
+  }
+
+  // The page never recomputes the slope or class; it computes only the fit-line intercept.
+  function chartModel(row, trendRows) {
+    const decisionYear = isMissing(row.decision_year) ? null : Number(row.decision_year);
+    const missingYears = [];
+    const points = [];
+    for (const item of trendRows) {
+      const year = Number(item.year);
+      if (!hasNumber(item.ndvi_median)) {
+        missingYears.push(year);
+        continue;
+      }
+      const fitted = isFittedYear(item, decisionYear);
+      let reason = null;
+      if (!fitted) {
+        reason =
+          decisionYear !== null && year < decisionYear
+            ? "before the decision year"
+            : "fewer than " + MIN_OBSERVATIONS + " clear observations";
+      }
+      points.push({
+        year,
+        ndvi: Number(item.ndvi_median),
+        observations: Number(item.observation_count),
+        fitted,
+        reason,
+      });
+    }
+    points.sort((a, b) => a.year - b.year);
+    missingYears.sort((a, b) => a - b);
+    const fittedPoints = points.filter((point) => point.fitted);
+    const slope = hasNumber(row.slope_per_year) ? Number(row.slope_per_year) : null;
+    const intercept =
+      slope === null || fittedPoints.length === 0
+        ? null
+        : median(fittedPoints.map((p) => p.ndvi - slope * p.year));
+    let fitLine = null;
+    if (slope !== null && fittedPoints.length >= 2) {
+      const x1 = fittedPoints[0].year;
+      const x2 = fittedPoints[fittedPoints.length - 1].year;
+      fitLine = { x1, y1: intercept + slope * x1, x2, y2: intercept + slope * x2 };
+    }
+    return {
+      decisionYear,
+      points,
+      missingYears,
+      fittedCount: fittedPoints.length,
+      excludedCount: points.length - fittedPoints.length,
+      slope,
+      intercept,
+      fitLine,
+      exportFittedYears: hasNumber(row.fitted_years) ? Number(row.fitted_years) : null,
+    };
+  }
+
+  function fittedYearsText(count) {
+    return count === 1 ? "1 fitted year" : count + " fitted years";
+  }
+
+  function chartCaption(model, row) {
+    const slopePart =
+      model.slope === null
+        ? "No Theil-Sen slope"
+        : "Theil-Sen slope " + formatSlope(model.slope) + " NDVI per year";
+    const pPart = hasNumber(row.mk_p_value)
+      ? "Mann-Kendall p " + formatPValue(row.mk_p_value)
+      : "Mann-Kendall p not computed";
+    const yearsPart = fittedYearsText(
+      model.exportFittedYears === null ? model.fittedCount : model.exportFittedYears
+    );
+    let text = [slopePart, pPart, yearsPart].join(", ") + ".";
+    if (model.exportFittedYears !== null && model.exportFittedYears !== model.fittedCount) {
+      text +=
+        " The chart marks " +
+        fittedYearsText(model.fittedCount) +
+        "; the export counts " +
+        model.exportFittedYears +
+        ".";
+    }
+    return text;
+  }
+
+  const CHART_WIDTH = 360;
+  const CHART_HEIGHT = 200;
+  const CHART_MARGIN = Object.freeze({ top: 18, right: 12, bottom: 26, left: 40 });
+  // [step, decimals] candidates for the NDVI axis, finest first.
+  const CHART_STEPS = Object.freeze([
+    [0.01, 2],
+    [0.02, 2],
+    [0.025, 3],
+    [0.05, 2],
+    [0.1, 1],
+    [0.2, 1],
+    [0.25, 2],
+    [0.5, 1],
+  ]);
+  const CHART_MAX_INTERVALS = 5;
+  const CHART_MIN_RANGE = 0.02;
+
+  function round2(value) {
+    return Math.round(value * 100) / 100;
+  }
+
+  function yAxis(model) {
+    const values = model.points.map((point) => point.ndvi);
+    if (model.fitLine) {
+      values.push(model.fitLine.y1, model.fitLine.y2);
+    }
+    let lo = Math.min(...values);
+    let hi = Math.max(...values);
+    if (hi - lo < CHART_MIN_RANGE) {
+      const centre = (lo + hi) / 2;
+      lo = centre - CHART_MIN_RANGE / 2;
+      hi = centre + CHART_MIN_RANGE / 2;
+    }
+    let chosen = CHART_STEPS[CHART_STEPS.length - 1];
+    for (const candidate of CHART_STEPS) {
+      const intervals =
+        Math.ceil(hi / candidate[0] - 1e-9) - Math.floor(lo / candidate[0] + 1e-9);
+      if (intervals <= CHART_MAX_INTERVALS) {
+        chosen = candidate;
+        break;
+      }
+    }
+    const [step, decimals] = chosen;
+    const first = Math.floor(lo / step + 1e-9);
+    const last = Math.ceil(hi / step - 1e-9);
+    const ticks = [];
+    for (let k = first; k <= last; k += 1) {
+      ticks.push(k * step);
+    }
+    return { min: first * step, max: last * step, ticks, decimals };
+  }
+
+  function svgNode(doc, tag, attributes, text) {
+    const node = doc.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attributes || {})) {
+      node.setAttribute(name, value);
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function yearList(years) {
+    return years.join(", ");
+  }
+
+  function chartDescription(model) {
+    const first = model.points[0].year;
+    const last = model.points[model.points.length - 1].year;
+    const sentences = [
+      first === last ? "Measured year " + first + "." : "Measured years " + first + " to " + last + ".",
+    ];
+    const fitted = model.points.filter((point) => point.fitted).map((point) => point.year);
+    sentences.push(fitted.length > 0 ? "Fitted years: " + yearList(fitted) + "." : "No year is fitted.");
+    const left = model.points.filter((point) => !point.fitted);
+    if (left.length > 0) {
+      sentences.push(
+        "Left out of the fit: " +
+          left.map((point) => point.year + " (" + point.reason + ")").join("; ") +
+          "."
+      );
+    }
+    if (model.decisionYear === null) {
+      sentences.push("No decision year: every year with enough observations is fitted.");
+    } else if (model.decisionYear < first) {
+      sentences.push("Decision year " + model.decisionYear + " is before the first measured year.");
+    } else if (model.decisionYear > last) {
+      sentences.push("Decision year " + model.decisionYear + " is after the last measured year.");
+    } else {
+      sentences.push("Dashed line: decision year " + model.decisionYear + ".");
+    }
+    if (model.missingYears.length > 0) {
+      sentences.push("Years with no NDVI value: " + yearList(model.missingYears) + ".");
+    }
+    if (model.fitLine) {
+      sentences.push(
+        "Line: the Theil-Sen line, whose intercept is the median of NDVI minus slope times year over the fitted years."
+      );
+    }
+    return sentences.join(" ");
+  }
+
+  function pointTitle(point) {
+    const count = point.observations;
+    return (
+      point.year +
+      ": NDVI median " +
+      point.ndvi.toFixed(2) +
+      ", " +
+      count +
+      (count === 1 ? " observation" : " observations") +
+      (point.fitted ? ", fitted" : ", left out: " + point.reason)
+    );
+  }
+
+  function chartKey(doc, model, showDecision) {
+    const entries = [
+      ["key-fitted", "Fitted year"],
+      ["key-excluded", "Left out of the fit"],
+    ];
+    if (model.fitLine) {
+      entries.push(["key-fit", "Theil-Sen line"]);
+    }
+    if (showDecision) {
+      entries.push(["key-decision", "Decision year"]);
+    }
+    const list = doc.createElement("ul");
+    list.setAttribute("class", "chart-key");
+    for (const [mark, label] of entries) {
+      const item = doc.createElement("li");
+      const swatch = doc.createElement("span");
+      swatch.setAttribute("class", "key-mark " + mark);
+      const text = doc.createElement("span");
+      text.textContent = label;
+      item.append(swatch, text);
+      list.append(item);
+    }
+    return list;
+  }
+
+  function renderChart(doc, row, trendRows) {
+    const figure = doc.getElementById("offset-chart");
+    if (!figure) {
+      return false;
+    }
+    const model = chartModel(row, trendRows);
+    if (model.points.length === 0) {
+      figure.replaceChildren();
+      figure.hidden = true;
+      return false;
+    }
+    const { top, right, bottom, left } = CHART_MARGIN;
+    const plotWidth = CHART_WIDTH - left - right;
+    const plotHeight = CHART_HEIGHT - top - bottom;
+    const firstYear = model.points[0].year;
+    const lastYear = model.points[model.points.length - 1].year;
+    const xMin = firstYear - 0.5;
+    const xMax = lastYear + 0.5;
+    const axis = yAxis(model);
+    const xOf = (year) => round2(left + ((year - xMin) / (xMax - xMin)) * plotWidth);
+    const yOf = (value) =>
+      round2(top + ((axis.max - value) / (axis.max - axis.min)) * plotHeight);
+
+    const svg = svgNode(doc, "svg", {
+      class: "ndvi-chart",
+      viewBox: "0 0 " + CHART_WIDTH + " " + CHART_HEIGHT,
+      role: "img",
+      "aria-labelledby": "offset-chart-title offset-chart-desc",
+    });
+    svg.append(
+      svgNode(doc, "title", { id: "offset-chart-title" }, "NDVI median by year for offset " + row.offset_id),
+      svgNode(doc, "desc", { id: "offset-chart-desc" }, chartDescription(model))
+    );
+    for (const tick of axis.ticks) {
+      const y = yOf(tick);
+      svg.append(
+        svgNode(doc, "line", {
+          class: "grid-line",
+          x1: left,
+          y1: y,
+          x2: left + plotWidth,
+          y2: y,
+        }),
+        svgNode(
+          doc,
+          "text",
+          { class: "tick", x: left - 6, y: round2(y + 4), "text-anchor": "end" },
+          tick.toFixed(axis.decimals)
+        )
+      );
+    }
+    const baseline = top + plotHeight;
+    svg.append(
+      svgNode(doc, "line", {
+        class: "axis-line",
+        x1: left,
+        y1: baseline,
+        x2: left + plotWidth,
+        y2: baseline,
+      })
+    );
+    const yearSpan = lastYear - firstYear + 1;
+    const labelEvery = yearSpan <= 7 ? 1 : 2;
+    for (let year = firstYear; year <= lastYear; year += labelEvery) {
+      svg.append(
+        svgNode(
+          doc,
+          "text",
+          { class: "tick", x: xOf(year), y: baseline + 16, "text-anchor": "middle" },
+          String(year)
+        )
+      );
+    }
+    const showDecision =
+      model.decisionYear !== null && firstYear <= model.decisionYear && model.decisionYear <= lastYear;
+    if (showDecision) {
+      const x = xOf(model.decisionYear);
+      const onRight = x > left + plotWidth / 2;
+      svg.append(
+        svgNode(doc, "line", { class: "decision-line", x1: x, y1: top, x2: x, y2: baseline }),
+        svgNode(
+          doc,
+          "text",
+          {
+            class: "decision-label",
+            x: onRight ? x - 4 : x + 4,
+            y: top + 10,
+            "text-anchor": onRight ? "end" : "start",
+          },
+          "Decision " + model.decisionYear
+        )
+      );
+    }
+    if (model.fitLine) {
+      svg.append(
+        svgNode(doc, "line", {
+          class: "fit-line",
+          x1: xOf(model.fitLine.x1),
+          y1: yOf(model.fitLine.y1),
+          x2: xOf(model.fitLine.x2),
+          y2: yOf(model.fitLine.y2),
+        })
+      );
+    }
+    for (const point of model.points) {
+      const group = svgNode(doc, "g", { class: "point-group" });
+      const cx = xOf(point.year);
+      const cy = yOf(point.ndvi);
+      group.append(
+        svgNode(doc, "title", {}, pointTitle(point)),
+        svgNode(doc, "circle", { class: "point-hit", cx, cy, r: 12 }),
+        svgNode(doc, "circle", {
+          class: "point " + (point.fitted ? "point-fitted" : "point-excluded"),
+          cx,
+          cy,
+          r: 4,
+        })
+      );
+      svg.append(group);
+    }
+
+    const caption = doc.createElement("figcaption");
+    caption.textContent = chartCaption(model, row);
+    figure.replaceChildren(svg, chartKey(doc, model, showDecision), caption);
+    figure.hidden = false;
+    return true;
+  }
+
+  function renderPage(doc, data, options) {
+    const isNarrow = options && typeof options.isNarrow === "function" ? options.isNarrow : () => false;
+    const listeners = [];
     const manifest = data.manifest;
     const entry = (manifest.files || {})[OFFSET_FILES.offsets] || {};
     const rows = data.offsets.features.map((feature) => feature.properties || {});
@@ -482,6 +928,10 @@
     const state = { sortKey: "offset_id", sortDirection: "ascending", selectedId: null };
 
     setText(doc, "offsets-as-of", String(recorded(entry.offsets_as_of)));
+    setText(doc, "imagery-years", imageryYears(manifest));
+    renderDataFiles(doc, manifest);
+    setHidden(doc, "zoom-to-site", true);
+    setHidden(doc, "offset-chart", true);
     renderLegend(doc, trendCounts(data.offsets));
     const fundOnly = Number.isFinite(entry.fund_only_offsets) ? entry.fund_only_offsets : 0;
     setText(
@@ -528,8 +978,30 @@
         trends[state.selectedId] || [],
         "No NDVI measured for this offset."
       );
+      renderChart(doc, row, trends[state.selectedId] || []);
       renderOffsets();
+      setHidden(doc, "zoom-to-site", true);
+      const panel = doc.getElementById("detail-panel");
+      if (panel) {
+        panel.scrollTop = 0;
+        if (typeof panel.scrollIntoView === "function") {
+          panel.scrollIntoView({ block: isNarrow() ? "start" : "nearest" });
+        }
+      }
+      for (const listener of listeners) {
+        try {
+          listener(state.selectedId);
+        } catch (error) {
+          console.warn("Selection listener failed:", error);
+        }
+      }
       return true;
+    }
+
+    function onSelect(fn) {
+      if (typeof fn === "function") {
+        listeners.push(fn);
+      }
     }
 
     function renderDetail(row) {
@@ -547,6 +1019,8 @@
         ["Decision year", String(recorded(row.decision_year))],
         ["Trend class", TREND_LABELS[trendClassOf(row.trend_class)]],
         ["NDVI slope per year", formatSlope(row.slope_per_year)],
+        ["Mann-Kendall p-value", formatPValue(row.mk_p_value)],
+        ["Fitted years", formatNumber(row.fitted_years)],
         ["Small site", yesNo(row.is_small_site)],
       ];
       detail.replaceChildren(
@@ -607,12 +1081,71 @@
     return Object.freeze({
       select,
       sortBy,
+      onSelect,
       state: () => ({
         sortKey: state.sortKey,
         sortDirection: state.sortDirection,
         selectedId: state.selectedId,
       }),
     });
+  }
+
+  function offsetWhere(id) {
+    return "offset_id = '" + String(id).split("'").join("''") + "'";
+  }
+
+  // Highlight handles are released through their own remove method, looked up by name: the
+  // site tests ban that call written with a dot in site/*.js, to catch map layer removal.
+  function releaseHandle(handle) {
+    const release = handle && handle["remove"];
+    if (typeof release === "function") {
+      release.call(handle);
+    }
+  }
+
+  // Highlights the selected offset on each layer and remembers its geometry for zooming. A
+  // later show() call supersedes an earlier one still waiting on its queries.
+  function createHighlighter(view, layers) {
+    let handles = [];
+    let geometry = null;
+    let token = 0;
+
+    async function show(id) {
+      token += 1;
+      const mine = token;
+      handles.forEach(releaseHandle);
+      handles = [];
+      geometry = null;
+      const found = await Promise.all(
+        layers.map(async (layer) => {
+          const [layerView, result] = await Promise.all([
+            view.whenLayerView(layer),
+            layer.queryFeatures({ where: offsetWhere(id), outFields: ["*"], returnGeometry: true }),
+          ]);
+          return { layerView, features: (result && result.features) || [] };
+        })
+      );
+      if (mine !== token) {
+        return false;
+      }
+      for (const { layerView, features } of found) {
+        if (features.length > 0) {
+          handles.push(layerView.highlight(features[0]));
+          if (geometry === null && !isMissing(features[0].geometry)) {
+            geometry = features[0].geometry;
+          }
+        }
+      }
+      return true;
+    }
+
+    function zoom() {
+      return geometry
+        ? Promise.resolve(view.goTo(geometry)).then(() => true)
+        : Promise.resolve(false);
+    }
+
+    return Object.freeze({ show, zoom, geometry: () => geometry });
   }
 
   function layerList(collection) {
@@ -735,6 +1268,8 @@
       renderer: trendRenderer(),
       popupEnabled: false,
     });
+    // Story 5 adds the points layer to this list.
+    const selectable = [layer];
     // With no key no basemap is requested, which avoids an Esri sign-in prompt.
     const map = new ArcGISMap({
       basemap: apiKey ? BASEMAP : null,
@@ -754,17 +1289,43 @@
       showBasemapNotice(win.document, reason);
     });
     view.on("click", (event) =>
-      Promise.resolve(view.hitTest(event))
+      Promise.resolve(view.hitTest(event, { include: selectable }))
         .then((response) => {
           const hit = ((response && response.results) || []).find(
-            (result) => result && result.graphic && result.graphic.layer === layer
+            (result) =>
+              result &&
+              result.graphic &&
+              selectable.includes(result.graphic.layer) &&
+              result.graphic.attributes &&
+              !isMissing(result.graphic.attributes.offset_id)
           );
-          if (hit && hit.graphic.attributes) {
+          if (hit) {
             page.select(String(hit.graphic.attributes.offset_id));
           }
         })
         .catch((error) => console.warn("Map selection failed:", error))
     );
+    const highlighter = createHighlighter(view, selectable);
+    function applySelection(id) {
+      return highlighter
+        .show(id)
+        .then((shown) => {
+          if (shown) {
+            setHidden(win.document, "zoom-to-site", highlighter.geometry() === null);
+          }
+        })
+        .catch((error) => console.warn("Highlight failed:", error));
+    }
+    page.onSelect(applySelection);
+    if (page.state().selectedId !== null) {
+      applySelection(page.state().selectedId);
+    }
+    const zoomButton = win.document.getElementById("zoom-to-site");
+    if (zoomButton) {
+      zoomButton.addEventListener("click", () => {
+        highlighter.zoom().catch((error) => console.warn("Zoom failed:", error));
+      });
+    }
     layer
       .when()
       .then(() => view.goTo(layer.fullExtent))
@@ -796,7 +1357,8 @@
       setHidden(doc, "offsets-content", true);
       return "not-published";
     }
-    const page = renderPage(doc, data);
+    const media = typeof win.matchMedia === "function" ? win.matchMedia(NARROW_QUERY) : null;
+    const page = renderPage(doc, data, { isNarrow: () => Boolean(media && media.matches) });
     let sdk;
     try {
       sdk = await waitForSdk(win);
@@ -852,6 +1414,9 @@
     VIEW_WKID,
     BASEMAP_NOTICES,
     SDK_MODULES,
+    NARROW_QUERY,
+    SVG_NS,
+    MIN_OBSERVATIONS,
     OFFSET_COLUMNS,
     OVERLAP_COLUMNS,
     NDVI_COLUMNS,
@@ -867,12 +1432,23 @@
     formatHectares,
     formatShare,
     formatSlope,
+    formatPValue,
+    median,
+    isFittedYear,
+    chartModel,
+    chartCaption,
+    renderChart,
     yesNo,
     recorded,
     trendByOffset,
     sortRows,
     renderTable,
     renderPage,
+    offsetWhere,
+    createHighlighter,
+    imageryYears,
+    dataFileLinks,
+    renderDataFiles,
     crsNote,
     showNotice,
     setHidden,

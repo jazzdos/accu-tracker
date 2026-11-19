@@ -50,7 +50,11 @@ Colours and legend: offsets are coloured by `trend_class` with the ACCU page's c
 
 Trend: the class and the slope come from the export (`marts.fct_offset_vegetation_summary`). The slope is the Theil-Sen slope of the annual median NDVI from the decision year on, and the class comes from a Mann-Kendall test: rising or falling when the two-sided p is below the dbt var `offset_trend_alpha` (0.10) and the slope is positive or negative, no_clear_trend otherwise, and not_tested with fewer fitted years than the dbt var `offset_trend_min_years` (4). The page never recomputes them; the ACCU page's least-squares slope is a different estimator. `TREND_ALPHA` and `TREND_MIN_YEARS` in `offsets.js` are used for the legend text only, and a test keeps them equal to the dbt defaults.
 
-Selection: a map click or the id button in the table selects an offset. The panel shows its type, statutory part, bioregions, stated and computed area (ha), decision year, trend class, slope and small-site flag, and a table of NDVI median, valid fraction and observations by year.
+Selection: a click on an offset polygon or on its id button in the table selects it. The hit test runs over a list of selectable layers, so the points layer of story 5 can be added to it. The layer view highlights the selected offset and releases the previous highlight; a click on empty map keeps the selection. "Zoom to site" fits the view to the selected offset. From 900 px wide the panel sits beside the map (the map takes about two thirds, and the panel is the map's height and scrolls on its own). On narrower screens it sits under the map and selection scrolls it into view; `NARROW_QUERY` in `offsets.js` mirrors the CSS breakpoint. The panel lists type, statutory part, bioregions, stated and computed area (ha), decision year, trend class, slope, Mann-Kendall p-value, fitted years and the small-site flag, then the chart and the NDVI table.
+
+Chart: an inline SVG built with `createElementNS`, with no chart library. It plots the annual median NDVI by year from the `offset-trend` rows. Fitted years are filled points. Left-out years are hollow grey points: a year before the decision year, or one with fewer than 3 clear observations (`MIN_OBSERVATIONS` in `offsets.js` mirrors the dbt var `min_observations`, and a test checks they match). The Theil-Sen line runs over the fitted years using the exported slope and an intercept computed in the page as the median of NDVI minus slope times year. A dashed line marks the decision year when it falls inside the measured years. The caption gives the slope per year, the Mann-Kendall p and the number of fitted years, with a note when the page's fitted-year count differs from the export's. The SVG has a title and description for screen readers, and the NDVI table is the accessible form of the data. The colours are `--chart-fitted` and `--chart-excluded` in `style.css`, checked with the dataviz palette validator in light and dark.
+
+Trust cues: the header shows the offsets as-of date and the imagery window (1 August to 31 October each year, with the years taken from the manifest `offset-trend` window). It also states that NDVI shows greenness, not species, condition or cause, and that a trend flags change, not why. The data section links `manifest.json` and the four offsets files named in the manifest, so any figure can be recomputed.
 
 Table and overlaps: the table of all offsets sorts when a column heading is selected; missing values sort last. The overlap list shows the offset id, the ACCU project id and name, the overlap (ha), its share of the offset and of the project, whether it touches a Carbon Estimation Area, and whether it is a sliver. The section links to `index.html`, because the ACCU page has no deep link.
 
@@ -114,6 +118,11 @@ Cloud sessions cannot reach `js.arcgis.com`, so confirm in a browser:
 - a wrong key shows the basemap notice with no sign-in prompt;
 - on the offsets page, the offset polygons draw coloured by trend class with the legend;
 - on the offsets page, a map click and a table id each select an offset and fill its NDVI table;
+- on the offsets page at 1280 px, the panel sits beside the map and scrolls on its own; at 390 px it sits under the map, scrolls into view on selection, and the page has no horizontal scroll;
+- on the offsets page, the selected offset is highlighted and the previous highlight clears;
+- on the offsets page, "Zoom to site" zooms to the selected offset;
+- on the offsets page, the chart shows filled and hollow points, the fit line, the dashed decision line and the caption;
+- on the offsets page, the data-file links open;
 - on the offsets page, the column headings sort the table;
 - the link to the ACCU page works from the offsets page, and the link to the offsets page works from the ACCU page.
 
