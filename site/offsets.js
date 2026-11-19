@@ -18,7 +18,12 @@
     offsets: "offsets",
     trend: "offset-trend",
     overlap: "offset-overlap",
+    points: "offset-points",
+    boundary: "wa-boundary",
   });
+  // Map files: fetched when the manifest lists them, skipped when it does not, and a failed
+  // fetch leaves the page without that map layer instead of failing the load.
+  const OPTIONAL_OFFSET_FILES = Object.freeze(["points", "boundary"]);
   // Published with the offsets files and required in the manifest, but not fetched by the page:
   // a manifest without it comes from a pre-v2 export, whose trend classes this page cannot read.
   const REQUIRED_UNFETCHED = Object.freeze(["offset-trend-sensitivity"]);
@@ -49,6 +54,21 @@
   const WA_CENTER = Object.freeze([122.5, -25.5]);
   const WA_ZOOM = 4;
   const VIEW_WKID = 3857;
+  // ArcGIS maxScale is the zoomed-in limit: points show once the view is zoomed in at least this
+  // far, which is scale 1:288,000. Zoom 11 in Web Mercator is 591657527.591555 / 2048 = 288895.
+  const POINTS_MAX_SCALE = 288000;
+  const POINT_SIZE = "8px";
+  const WA_MASK_FILL = Object.freeze([245, 245, 245, 0.9]);
+  const WA_BORDER_COLOUR = Object.freeze([90, 90, 90]);
+  const WA_BORDER_WIDTH = "1px";
+  const MAP_FALLBACK_PX = Object.freeze({ width: 800, height: 600 });
+  // Metres per pixel at zoom 0 with 256 px tiles in Web Mercator.
+  const FIT_RESOLUTION_0 = 156543.03392804097;
+  // Map scale at zoom 0 (256 px tiles, 96 dpi). minZoom alone is ignored when the view has no
+  // levels of detail (no basemap), so the same limit is also set as minScale.
+  const SCALE_0 = 591657527.591555;
+  // The mask frame extends this many WA spans beyond the WA bounds, so panning never shows its edge.
+  const MASK_PAD_FACTOR = 3;
   const BASEMAP_NOTICES = Object.freeze({
     "no-key": "Basemap not shown: no ArcGIS API key is configured. Offset areas are still drawn.",
     "load-failed":
@@ -60,6 +80,8 @@
     "@arcgis/core/Map.js",
     "@arcgis/core/views/MapView.js",
     "@arcgis/core/layers/GeoJSONLayer.js",
+    "@arcgis/core/layers/GraphicsLayer.js",
+    "@arcgis/core/Graphic.js",
   ];
   // Mirrors the @media (min-width: 900px) layout rule in style.css: at or below this width the
   // detail panel sits under the map instead of beside it.
@@ -176,10 +198,14 @@
     }
     const wanted = [];
     for (const [key, logical] of Object.entries(OFFSET_FILES)) {
+      const optional = OPTIONAL_OFFSET_FILES.includes(key);
+      if (!files[logical] && optional) {
+        continue;
+      }
       if (!files[logical]) {
         throw new Error(`manifest has no entry for '${logical}'`);
       }
-      wanted.push([key, dataFileUrl(logical, files[logical])]);
+      wanted.push([key, dataFileUrl(logical, files[logical]), optional]);
     }
     for (const logical of REQUIRED_UNFETCHED) {
       if (!files[logical]) {
@@ -188,17 +214,27 @@
       dataFileUrl(logical, files[logical]);
     }
     const payloads = await Promise.all(
-      wanted.map(async ([, url]) => {
-        const reply = await fetchFn(url);
-        if (!reply.ok) {
-          throw new Error(`${url} returned HTTP ${reply.status}`);
+      wanted.map(async ([, url, optional]) => {
+        try {
+          const reply = await fetchFn(url);
+          if (!reply.ok) {
+            throw new Error(`${url} returned HTTP ${reply.status}`);
+          }
+          return await reply.json();
+        } catch (error) {
+          if (!optional) {
+            throw error;
+          }
+          console.warn(`${url} could not be read; the map goes without it:`, error);
+          return undefined;
         }
-        return reply.json();
       })
     );
     const data = { manifest, published: true };
     wanted.forEach(([key], index) => {
-      data[key] = payloads[index];
+      if (payloads[index] !== undefined) {
+        data[key] = payloads[index];
+      }
     });
     return data;
   }
@@ -240,6 +276,159 @@
         symbol: fill(TREND_COLOURS[cls]),
       })),
     };
+  }
+
+  function marker(rgb) {
+    return {
+      type: "simple-marker",
+      style: "circle",
+      size: POINT_SIZE,
+      color: [...rgb, 1],
+      outline: { type: "simple-line", color: [255, 255, 255, 0.9], width: 0.75 },
+    };
+  }
+
+  function pointRenderer() {
+    return {
+      type: "unique-value",
+      field: "trend_class",
+      defaultLabel: "Other",
+      defaultSymbol: marker(TREND_COLOURS.not_tested),
+      uniqueValueInfos: TREND_CLASSES.map((cls) => ({
+        value: cls,
+        label: TREND_LABELS[cls],
+        symbol: marker(TREND_COLOURS[cls]),
+      })),
+    };
+  }
+
+  // Winding: ArcGIS wants outer rings clockwise and holes counter-clockwise; GeoJSON is the
+  // reverse (exterior counter-clockwise), so rings are reversed where the mask needs it.
+  function isClockwise(ring) {
+    let sum = 0;
+    for (let i = 1; i < ring.length; i += 1) {
+      sum += (ring[i][0] - ring[i - 1][0]) * (ring[i][1] + ring[i - 1][1]);
+    }
+    return sum > 0;
+  }
+
+  // Exterior rings only: interior rings (islands' lakes) are not part of the WA outline.
+  function boundaryRings(collection) {
+    const rings = [];
+    const keep = (ring) => {
+      if (Array.isArray(ring) && ring.length >= 4) {
+        rings.push(ring);
+      }
+    };
+    const features = collection && typeof collection === "object" ? collection.features : null;
+    if (!Array.isArray(features)) {
+      return rings;
+    }
+    for (const feature of features) {
+      const geometry = feature && feature.geometry;
+      if (!geometry || !Array.isArray(geometry.coordinates)) {
+        continue;
+      }
+      if (geometry.type === "Polygon") {
+        keep(geometry.coordinates[0]);
+      } else if (geometry.type === "MultiPolygon") {
+        for (const part of geometry.coordinates) {
+          keep(Array.isArray(part) ? part[0] : undefined);
+        }
+      }
+    }
+    return rings;
+  }
+
+  function ringBounds(rings) {
+    let bounds = null;
+    for (const ring of rings) {
+      for (const [x, y] of ring) {
+        if (bounds === null) {
+          bounds = { xmin: x, ymin: y, xmax: x, ymax: y };
+        } else {
+          bounds.xmin = Math.min(bounds.xmin, x);
+          bounds.ymin = Math.min(bounds.ymin, y);
+          bounds.xmax = Math.max(bounds.xmax, x);
+          bounds.ymax = Math.max(bounds.ymax, y);
+        }
+      }
+    }
+    return bounds;
+  }
+
+  function mercator(lon, lat) {
+    const radius = 6378137;
+    return [
+      (radius * lon * Math.PI) / 180,
+      radius * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)),
+    ];
+  }
+
+  function waExtent(bounds) {
+    const [xmin, ymin] = mercator(bounds.xmin, bounds.ymin);
+    const [xmax, ymax] = mercator(bounds.xmax, bounds.ymax);
+    return { type: "extent", xmin, ymin, xmax, ymax, spatialReference: { wkid: VIEW_WKID } };
+  }
+
+  function fitZoom(extent, widthPx, heightPx) {
+    const resolution = Math.max(
+      (extent.xmax - extent.xmin) / widthPx,
+      (extent.ymax - extent.ymin) / heightPx
+    );
+    return Math.log2(FIT_RESOLUTION_0 / resolution);
+  }
+
+  // A padded frame (clockwise) with every WA exterior ring cut out as a counter-clockwise hole.
+  function maskPolygon(rings) {
+    const bounds = ringBounds(rings);
+    if (bounds === null) {
+      return null;
+    }
+    const pad = MASK_PAD_FACTOR * Math.max(bounds.xmax - bounds.xmin, bounds.ymax - bounds.ymin);
+    const west = Math.max(bounds.xmin - pad, -180);
+    const east = Math.min(bounds.xmax + pad, 180);
+    const south = Math.max(bounds.ymin - pad, -85);
+    const north = Math.min(bounds.ymax + pad, 85);
+    const outer = [
+      [west, south],
+      [west, north],
+      [east, north],
+      [east, south],
+      [west, south],
+    ];
+    const holes = rings.map((ring) => {
+      const copy = ring.map((position) => [...position]);
+      if (isClockwise(copy)) {
+        copy.reverse();
+      }
+      const first = copy[0];
+      const last = copy[copy.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) {
+        copy.push([...first]);
+      }
+      return copy;
+    });
+    return { type: "polygon", rings: [outer, ...holes], spatialReference: { wkid: 4326 } };
+  }
+
+  function maskSymbol() {
+    return { type: "simple-fill", color: [...WA_MASK_FILL], outline: null };
+  }
+
+  function borderGeometry(rings) {
+    if (rings.length === 0) {
+      return null;
+    }
+    return {
+      type: "polyline",
+      paths: rings.map((ring) => ring.map((position) => [...position])),
+      spatialReference: { wkid: 4326 },
+    };
+  }
+
+  function borderSymbol() {
+    return { type: "simple-line", color: [...WA_BORDER_COLOUR, 1], width: WA_BORDER_WIDTH };
   }
 
   function trendCounts(collection) {
@@ -1253,37 +1442,98 @@
   }
 
   async function initMap(win, sdk, data, page, apiKey) {
-    const [esriConfig, ArcGISMap, MapView, GeoJSONLayer] = await sdk.import(SDK_MODULES);
+    const [esriConfig, ArcGISMap, MapView, GeoJSONLayer, GraphicsLayer, Graphic] =
+      await sdk.import(SDK_MODULES);
     if (apiKey) {
       esriConfig.apiKey = apiKey;
     }
-    const blob = new win.Blob([JSON.stringify(layerCollection(data.offsets))], {
-      type: "application/geo+json",
-    });
-    const layer = new GeoJSONLayer({
-      url: win.URL.createObjectURL(blob),
-      title: "WA offsets",
-      copyright: LAYER_COPYRIGHT,
-      outFields: ["*"],
-      renderer: trendRenderer(),
-      popupEnabled: false,
-    });
-    // Story 5 adds the points layer to this list.
-    const selectable = [layer];
+    const geoJsonLayer = (collection, props) =>
+      new GeoJSONLayer({
+        url: win.URL.createObjectURL(
+          new win.Blob([JSON.stringify(layerCollection(collection))], {
+            type: "application/geo+json",
+          })
+        ),
+        copyright: LAYER_COPYRIGHT,
+        outFields: ["*"],
+        popupEnabled: false,
+        ...props,
+      });
+    const layer = geoJsonLayer(data.offsets, { title: "WA offsets", renderer: trendRenderer() });
+    // The points layer is created after the polygon layer; the polygons stay first in the
+    // selectable list, so the highlighter keeps their geometry for "Zoom to site".
+    const pointsLayer =
+      data.points && Array.isArray(data.points.features)
+        ? geoJsonLayer(data.points, {
+            title: "WA offset points",
+            renderer: pointRenderer(),
+            maxScale: POINTS_MAX_SCALE,
+          })
+        : null;
+    const rings = boundaryRings(data.boundary);
+    const extent = rings.length > 0 ? waExtent(ringBounds(rings)) : null;
+    const maskLayers =
+      extent === null
+        ? []
+        : [
+            new GraphicsLayer({
+              title: "WA mask",
+              listMode: "hide",
+              graphics: [new Graphic({ geometry: maskPolygon(rings), symbol: maskSymbol() })],
+            }),
+            new GraphicsLayer({
+              title: "WA border",
+              listMode: "hide",
+              graphics: [new Graphic({ geometry: borderGeometry(rings), symbol: borderSymbol() })],
+            }),
+          ];
+    const selectable = pointsLayer ? [layer, pointsLayer] : [layer];
+    // Bottom to top: mask, border, polygons, points. Every layer goes in through the constructor
+    // and none is added or removed afterwards.
+    const layers = [...maskLayers, layer, ...(pointsLayer ? [pointsLayer] : [])];
     // With no key no basemap is requested, which avoids an Esri sign-in prompt.
     const map = new ArcGISMap({
       basemap: apiKey ? BASEMAP : null,
-      layers: [layer],
+      layers,
     });
     // The view's spatial reference is fixed so the offset layer draws with no basemap. The
     // view's default widgets, including the attribution, are deliberately left alone.
-    const view = new MapView({
-      container: "map",
-      map,
-      center: WA_CENTER,
-      zoom: WA_ZOOM,
-      spatialReference: { wkid: VIEW_WKID },
-    });
+    let viewProps;
+    if (extent === null) {
+      viewProps = {
+        container: "map",
+        map,
+        center: WA_CENTER,
+        zoom: WA_ZOOM,
+        spatialReference: { wkid: VIEW_WKID },
+      };
+    } else {
+      // The minimum zoom is computed once from the container size at load; it does not follow
+      // later resizes.
+      const element = win.document.getElementById("map");
+      const sized =
+        element &&
+        Number.isFinite(element.clientWidth) &&
+        Number.isFinite(element.clientHeight) &&
+        element.clientWidth > 0 &&
+        element.clientHeight > 0;
+      const widthPx = sized ? element.clientWidth : MAP_FALLBACK_PX.width;
+      const heightPx = sized ? element.clientHeight : MAP_FALLBACK_PX.height;
+      const fitZoomValue = fitZoom(extent, widthPx, heightPx);
+      viewProps = {
+        container: "map",
+        map,
+        extent,
+        spatialReference: { wkid: VIEW_WKID },
+        constraints: {
+          geometry: extent,
+          minZoom: fitZoomValue,
+          minScale: SCALE_0 / 2 ** fitZoomValue,
+          snapToZoom: false,
+        },
+      };
+    }
+    const view = new MapView(viewProps);
     watchBasemap(view, (reason, error) => {
       console.warn("Basemap unavailable:", reason, error);
       showBasemapNotice(win.document, reason);
@@ -1326,10 +1576,9 @@
         highlighter.zoom().catch((error) => console.warn("Zoom failed:", error));
       });
     }
-    layer
-      .when()
-      .then(() => view.goTo(layer.fullExtent))
-      .catch((error) => {
+    // With the WA extent the opening view already fits WA, so only the fallback view moves.
+    const loaded = layer.when();
+    (extent === null ? loaded.then(() => view.goTo(layer.fullExtent)) : loaded).catch((error) => {
         console.error(error);
         showNotice(
           win.document,
@@ -1400,6 +1649,7 @@
     DATA_DIR,
     FORMAT_VERSION,
     OFFSET_FILES,
+    OPTIONAL_OFFSET_FILES,
     SAFE_FILE_NAME,
     TREND_CLASSES,
     TREND_COLOURS,
@@ -1412,6 +1662,15 @@
     WA_CENTER,
     WA_ZOOM,
     VIEW_WKID,
+    POINTS_MAX_SCALE,
+    POINT_SIZE,
+    WA_MASK_FILL,
+    WA_BORDER_COLOUR,
+    WA_BORDER_WIDTH,
+    MAP_FALLBACK_PX,
+    FIT_RESOLUTION_0,
+    SCALE_0,
+    MASK_PAD_FACTOR,
     BASEMAP_NOTICES,
     SDK_MODULES,
     NARROW_QUERY,
@@ -1425,6 +1684,17 @@
     trendClassOf,
     layerCollection,
     trendRenderer,
+    pointRenderer,
+    boundaryRings,
+    isClockwise,
+    ringBounds,
+    mercator,
+    waExtent,
+    fitZoom,
+    maskPolygon,
+    maskSymbol,
+    borderGeometry,
+    borderSymbol,
     trendCounts,
     legendItems,
     renderLegend,
