@@ -1,10 +1,10 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
 Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
-applies to ``ingest`` without ``--from-file`` (``ingest cea`` and ``ingest offsets`` always
-download, and ``ingest offsets --estimate`` requests a count and one small page), to
-``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate`` prints the
-download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
+applies to ``ingest`` without ``--from-file`` (``ingest cea``, ``ingest offsets`` and
+``ingest abs-states`` always download, and ``ingest offsets --estimate`` requests a count and
+one small page), to ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate``
+prints the download budget first so the decision is informed. ``s2 run`` exits 2 when it refuses to
 start (no ``--yes``, estimate over the cap, a load unit that cannot fit even one block-sized
 chunk at one worker inside ``--memory-gb``, or ``--threads`` above 1 with a ``load_ard`` that
 has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
@@ -27,6 +27,7 @@ from typing import Any
 from geoframe import dea
 
 from accu_tracker import budget, preflip, preview, s2_trend, upload
+from accu_tracker.abs_states import ingest_abs_states
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
@@ -128,6 +129,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --yes, request the row count and one page of at most 25 features, "
         "print the estimated download size, store nothing",
+    )
+
+    abs_states = datasets.add_parser(
+        "abs-states",
+        help="download the ABS ASGS 2021 Western Australia state boundary as a raw snapshot",
+    )
+    abs_states.add_argument("--yes", action="store_true", help="allow the download")
+    abs_states.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+    abs_states.add_argument(
+        "--as-of", default=None, help="snapshot date YYYY-MM-DD, default today UTC"
     )
 
     curate_group = groups.add_parser("curate").add_subparsers(dest="dataset", required=True)
@@ -379,6 +390,16 @@ def _ingest_offsets(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _ingest_abs_states(args: argparse.Namespace, paths: Paths) -> int:
+    if not args.yes:
+        print(METERED_MESSAGE, file=sys.stderr)
+        return 2
+    snapshot = ingest_abs_states(paths, sources_md=args.sources, fetch=http_fetch, as_of=args.as_of)
+    state = "stored" if snapshot.created else "unchanged"
+    print(f"abs-states {snapshot.as_of} {state}: {snapshot.path}")
+    return 0
+
+
 def _ingest(args: argparse.Namespace, paths: Paths) -> int:
     if args.dataset == "wayback":
         return _ingest_wayback(args, paths)
@@ -386,6 +407,8 @@ def _ingest(args: argparse.Namespace, paths: Paths) -> int:
         return _ingest_cea(args, paths)
     if args.dataset == "offsets":
         return _ingest_offsets(args, paths)
+    if args.dataset == "abs-states":
+        return _ingest_abs_states(args, paths)
     if args.from_file is None and not args.yes:
         print(METERED_MESSAGE, file=sys.stderr)
         return 2

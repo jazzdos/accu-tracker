@@ -274,6 +274,21 @@ These fields are never published: proponent, delivery agent, security and govern
 rationale, offset conditions, offset and project location text, and the offset's own project name,
 project number and decision number. `format_version` stays 1.
 
+Two map files are written with them. `offset-points-<sha8>.geojson` has one Point feature per
+current offset that has a polygon (the same offsets, in the same order, as `offsets-<sha8>.geojson`)
+with the properties `offset_id` and `trend_class`. Each point is `shapely.point_on_surface` of the
+stored, unsimplified EPSG:7844 polygon, transformed once to EPSG:4326 and rounded to 1e-6 degree;
+its manifest entry records the offsets fields above, the transformation and `point_method`. It is
+gated like the offsets files (`skipped.offsets`). `wa-boundary-<sha8>.geojson` has one feature, the
+Western Australia polygon from the newest raw ABS snapshot (ABS ASGS 2021 states, generalised),
+simplified in EPSG:7844 with the ACCU tolerance and transformed once to EPSG:4326; its manifest
+entry records the CRS pair, the transformation, the simplification, `boundary_as_of`, the licence
+`CC BY 4.0` and the ABS attribution. It is written only when the ABS row in `data/SOURCES.md` has
+`redistribute_public` true and a raw snapshot exists. Otherwise it is skipped on its own, the
+offsets files and the rest of the export still succeed, and the reason is recorded under
+`skipped.wa-boundary` (path-free) and printed to stdout. The snapshot is fetched by hand with
+`accu-tracker ingest abs-states --yes`; `accu-tracker monthly` does not fetch it.
+
 ## Quick start
 
 ```

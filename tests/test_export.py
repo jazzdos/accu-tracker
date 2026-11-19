@@ -20,9 +20,10 @@ from shapely.affinity import translate
 from shapely.geometry import GeometryCollection, LineString, Polygon, shape
 
 from accu_tracker import preflip, sources
+from accu_tracker.abs_states import ABS_STATES_SOURCE
 from accu_tracker.cea import CEA_SOURCE, curate_cea
 from accu_tracker.cli import main
-from accu_tracker.config import Paths
+from accu_tracker.config import ABS_STATES_FILENAME, Paths
 from accu_tracker.export import (
     AREAS_SOURCE,
     DEA_S2_SOURCE,
@@ -63,6 +64,7 @@ LOGICAL_NAMES = {
 WA_PROJECTS = {"EOP100754", "ERF101309", "ERF101339", "ERF101365", "ERF101373"}
 TRANSFORM_PLACEHOLDER = "unavailable until proj_trans is called"
 CEA_FIXTURE = Path(__file__).parent / "fixtures" / "cea" / "EOP100754_CEA.zip"
+ABS_FIXTURE = Path(__file__).parent / "fixtures" / "abs-states" / "wa-response.json"
 
 
 def write_sources(
@@ -819,6 +821,8 @@ def test_export_carries_nothing_about_offsets_while_the_offsets_row_is_false(
 
 OFFSETS_AS_OF = "2026-11-15"
 OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap", "offset-trend-sensitivity")
+OFFSET_MAP_LOGICALS = ("offset-points", "wa-boundary")
+ABS_AS_OF = "2026-11-19"
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
@@ -828,8 +832,24 @@ OFFSETS_FEATURES_QUERY = (
 )
 
 
-def offsets_sources(tmp_path: Path, redistribute: str | None = "true") -> Path:
+def offsets_sources(
+    tmp_path: Path, redistribute: str | None = "true", abs_states: str | None = "true"
+) -> Path:
     sources_md = write_sources(tmp_path / "SOURCES.md")
+    if abs_states is not None:
+        sources.upsert(
+            sources_md,
+            sources.SourceRow(
+                ABS_STATES_SOURCE,
+                "https://example.invalid/abs",
+                "CC BY 4.0",
+                "2026-11-19",
+                "n/a",
+                "EPSG:7844",
+                abs_states,
+                "",
+            ),
+        )
     if redistribute is not None:
         sources.upsert(
             sources_md,
@@ -852,6 +872,9 @@ def offsets_paths(tmp_path: Path, offsets_warehouse: Paths) -> Paths:
     """A private data root with the curated boundaries and offsets of ``offsets_warehouse``."""
     shutil.copytree(offsets_warehouse.boundaries_curated, tmp_path / "curated" / "boundaries")
     shutil.copytree(offsets_warehouse.offsets_curated, tmp_path / "curated" / "offsets")
+    snapshot = tmp_path / "raw" / "abs-states" / ABS_AS_OF
+    snapshot.mkdir(parents=True)
+    shutil.copyfile(ABS_FIXTURE, snapshot / ABS_STATES_FILENAME)
     return Paths(root=tmp_path, duckdb_override=offsets_warehouse.duckdb)
 
 
@@ -922,7 +945,15 @@ def test_offsets_table_sources() -> None:
     assert TABLE_SOURCES["offset-trend-sensitivity"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
     for logical in (*OFFSET_LOGICALS, "cea"):
         assert logical not in REQUIRED_TABLE_SOURCES
-    assert set(REQUIRED_TABLE_SOURCES) == set(TABLE_SOURCES) - {"cea", *OFFSET_LOGICALS}
+    assert TABLE_SOURCES["offset-points"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
+    assert TABLE_SOURCES["wa-boundary"] == (ABS_STATES_SOURCE,)
+    for logical in OFFSET_MAP_LOGICALS:
+        assert logical not in REQUIRED_TABLE_SOURCES
+    assert set(REQUIRED_TABLE_SOURCES) == set(TABLE_SOURCES) - {
+        "cea",
+        *OFFSET_LOGICALS,
+        *OFFSET_MAP_LOGICALS,
+    }
 
 
 @pytest.mark.parametrize(
@@ -951,7 +982,7 @@ def test_offsets_files_written_with_matching_manifest_entries(
     assert manifest == manifest_of(offsets_paths)
     assert manifest["format_version"] == 1
     assert manifest["skipped"] == {}
-    assert set(manifest["files"]) == LOGICAL_NAMES | set(OFFSET_LOGICALS)
+    assert set(manifest["files"]) == LOGICAL_NAMES | set(OFFSET_LOGICALS) | set(OFFSET_MAP_LOGICALS)
     features = exported_json(offsets_paths, manifest, "offsets")["features"]
     counts = {
         "offsets": len(features),

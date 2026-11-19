@@ -428,8 +428,13 @@ def test_offsets_footer_credits() -> None:
         "Digital Earth Australia",
         "Contains modified Copernicus Sentinel data",
         "Powered by Esri",
+        "Based on Australian Bureau of Statistics data (CC BY 4.0)",
+        "Australian Bureau of Statistics",
     ):
         assert needle in footer, needle
+    abs_paragraphs = [p for p in credits if "Australian Statistical Geography Standard" in p]
+    assert len(abs_paragraphs) == 1
+    assert "Based on Australian Bureau of Statistics data (CC BY 4.0)" in abs_paragraphs[0]
     dwer = [paragraph for paragraph in credits if "DWER-078" in paragraph]
     assert len(dwer) == 1
     for needle in (
@@ -441,6 +446,7 @@ def test_offsets_footer_credits() -> None:
         assert needle in dwer[0], needle
     raw_footer = site_text("offsets.html").split('<footer id="credits">')[1]
     assert 'href="https://creativecommons.org/licenses/by-nc/4.0/"' in raw_footer
+    assert 'href="https://creativecommons.org/licenses/by/4.0/"' in raw_footer
     index_credits = parse("index.html").credits
     for marker in (
         "Based on Clean Energy Regulator material",
