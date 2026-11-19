@@ -11,6 +11,7 @@ has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 ``--subject offsets`` runs the same engine on current WA offset sites and writes
 ``curated/offset_vegetation_trend.parquet`` instead of the ACCU results file.
 ``monthly --offsets`` exits 4 when an offsets step fails.
+``site preview-data`` copies an export's manifest and the files it names into ``site/data``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from typing import Any
 
 from geoframe import dea
 
-from accu_tracker import budget, preflip, s2_trend, upload
+from accu_tracker import budget, preflip, preview, s2_trend, upload
 from accu_tracker.boundaries import curate
 from accu_tracker.cea import curate_cea, ingest_cea, subset_project_ids
 from accu_tracker.config import Paths
@@ -219,6 +220,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="output path, default <data root>/reports/offsets/offsets-<as_of>.gpkg",
     )
     gpkg.add_argument("--sources", type=Path, default=Path("data/SOURCES.md"))
+
+    site_group = groups.add_parser("site", help="local files for previewing the site")
+    preview_data = site_group.add_subparsers(dest="command", required=True).add_parser(
+        "preview-data",
+        help="copy an export's manifest.json and only the files it names into a local folder",
+    )
+    preview_data.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        required=True,
+        help="export folder holding manifest.json",
+    )
+    preview_data.add_argument(
+        "--to",
+        type=Path,
+        default=Path("site/data"),
+        help="folder to fill, default site/data; copies only what the manifest names",
+    )
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
     for command in ("estimate", "run"):
@@ -488,6 +508,12 @@ def _offsets(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _site(args: argparse.Namespace, paths: Paths) -> int:
+    names = preview.copy_preview_data(args.source, args.to)
+    print(f"copied {len(names)} files and manifest.json to {args.to}")
+    return 0
+
+
 def _upload(args: argparse.Namespace, paths: Paths) -> int:
     bucket = args.bucket or os.environ.get("ACCU_TRACKER_UPLOAD_BUCKET")
     distribution_id = args.distribution_id or os.environ.get("ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION")
@@ -690,6 +716,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _preflip(args, paths)
         if args.group == "offsets":
             return _offsets(args, paths)
+        if args.group == "site":
+            return _site(args, paths)
         return _s2(args, paths)
     except (DbtError, MonthlyError, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)

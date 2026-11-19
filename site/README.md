@@ -88,7 +88,28 @@ python -m tests.test_site site/data
 python -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw. The fixture preview data has no offsets entries (the fixture export has no offsets row), so `http://127.0.0.1:8000/offsets.html` shows the not-published message there.
+Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw. Only the fixture preview shows the not-published message on `http://127.0.0.1:8000/offsets.html`, because the fixture export has no offsets row. The next subsection fills the offsets page with real data.
+
+### Real data from luminosity
+
+The latest export is in `/mnt/data/accu-tracker/reports/export/` on luminosity (`ssh luminosity`; `luminosity.local` is the LAN fallback when Tailscale is down). Do not list that folder: no `ls`, no glob, no `rsync` without `--files-from`. The reports tree holds hundreds of `*_bytes_*.csv` files and the export folder holds older versioned files too. Read the manifest and fetch only the files it names.
+
+From the repo root with the conda env active:
+
+```
+EXPORT="$(mktemp -d)"
+scp luminosity:/mnt/data/accu-tracker/reports/export/manifest.json "$EXPORT/manifest.json"
+python -c "import json,sys; print(*[e['file'] for e in json.load(open(sys.argv[1]))['files'].values()], sep='\n')" "$EXPORT/manifest.json" \
+  | rsync -av --files-from=- luminosity:/mnt/data/accu-tracker/reports/export/ "$EXPORT/"
+accu-tracker site preview-data --from "$EXPORT" --to site/data
+python -m http.server 8000 --bind 127.0.0.1 --directory site
+```
+
+Then open `http://127.0.0.1:8000/offsets.html` (and `http://127.0.0.1:8000/` for the ACCU page).
+
+`accu-tracker site preview-data` checks that `format_version` is 1 and that each file name matches the same safe pattern `site/offsets.js` uses. It copies the manifest and exactly the files it names, and exits 1 with a message otherwise. It does not delete older files already in `site/data/`; empty the folder first for an exact copy.
+
+The export carries only published fields, so nothing withheld reaches the local copy. `site/data/` is gitignored and nothing under it is committed.
 
 ## When the basemap is blocked
 
