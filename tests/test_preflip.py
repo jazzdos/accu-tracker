@@ -819,3 +819,15 @@ def test_cli_site_argument_required(clean: tuple[Path, Path, Path]) -> None:
     with pytest.raises(SystemExit) as exc:
         run_cli(["--export", str(export)])
     assert exc.value.code == 2
+
+
+def test_repo_site_readme_names_no_person(tmp_path: Path) -> None:
+    # Scan a copy of the tracked README only, never the gitignored site/data/ preview.
+    root = Path(__file__).resolve().parents[1]
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "README.md").write_bytes((root / "site" / "README.md").read_bytes())
+    export = tmp_path / "export"
+    export.mkdir()
+    failures = preflip.check_leaks(site, export, ["jarrod"])
+    assert failures == []

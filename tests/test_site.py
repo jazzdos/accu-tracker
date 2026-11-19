@@ -1709,3 +1709,8 @@ def test_readme_describes_the_colour_switch() -> None:
     ):
         assert needle in text, needle
     assert "—" not in text
+
+
+def test_readme_names_no_person() -> None:
+    text = site_text("README.md")
+    assert re.search(r"jarrod", text, re.IGNORECASE) is None

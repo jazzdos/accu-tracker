@@ -127,7 +127,7 @@ Before `var.public = true`, run `accu-tracker preflip --site site/ --export <exp
 
 ### CEA-masked trend rows
 
-CEA-masked trend rows (`extent` `cea`) are withheld from `trend.parquet` and `trend-by-project.json` only while the CEA source row in `data/SOURCES.md` is false or missing. The row is currently true (Jarrod's decision of 2026-11-14, CER was not asked), so those rows are published. If the row is set to false or removed, the export prints the withheld count and records it as `withheld_cea_rows` in `manifest.json` (0 when nothing is withheld), and projects whose trend is CEA-masked show the no-trend message ('No NDVI trend for this project.'). The local analysis uses the CEA either way.
+CEA-masked trend rows (`extent` `cea`) are withheld from `trend.parquet` and `trend-by-project.json` only while the CEA source row in `data/SOURCES.md` is false or missing. The row is currently true (the owner's decision of 2026-11-14, CER was not asked), so those rows are published. If the row is set to false or removed, the export prints the withheld count and records it as `withheld_cea_rows` in `manifest.json` (0 when nothing is withheld), and projects whose trend is CEA-masked show the no-trend message ('No NDVI trend for this project.'). The local analysis uses the CEA either way.
 
 ## Browser check before the first deploy
 
