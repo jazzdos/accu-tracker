@@ -7,7 +7,7 @@ project by SHA-256. Offsets register pages are stored by ``accu_tracker.offsets`
 only the ``Dataset`` name is shared. The ABS WA boundary (``accu_tracker.abs_states``) is one
 file per snapshot folder stored through ``store_snapshot``. Nothing here
 reaches the network unless the caller passes a ``fetch`` callable; the CLI
-only passes ``http_fetch`` after ``--yes`` (metered connection). Every fetch
+only passes ``http_fetch`` after ``--yes``. Every fetch
 is logged to ``manifest/fetches.jsonl`` in the data root. The ``data/SOURCES.md``
 row is written only for a new dataset or changed terms (URL, licence, CRS or
 redistribute_public), so its fetch date and checksum record the first fetch or
@@ -263,7 +263,7 @@ def _require_as_of(as_of: str | None) -> str:
 
 def _require_fetch(fetch: Fetch | None) -> Fetch:
     if fetch is None:
-        raise ValueError("downloading needs --yes on a metered connection (no fetch function)")
+        raise ValueError("downloading needs --yes (no fetch function)")
     return fetch
 
 

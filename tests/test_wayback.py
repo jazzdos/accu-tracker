@@ -316,7 +316,7 @@ def test_cli_wayback_refuses_without_yes(
 
     monkeypatch.setattr(cli, "http_fetch", forbidden)
     assert cli.main(_cli_args(tmp_path)) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
 
 
 def test_cli_wayback_with_yes_reports_and_requests_only_csv_captures(

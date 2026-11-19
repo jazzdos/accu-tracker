@@ -583,7 +583,7 @@ def test_cli_refuses_without_yes_and_touches_nothing(
         ["--data-root", str(tmp_path), "ingest", "cea", "--sources", str(tmp_path / "S.md")]
     )
     assert code == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
     assert not Paths(root=tmp_path).fetch_manifest.exists()
 
 

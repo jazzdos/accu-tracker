@@ -112,7 +112,7 @@ def ingest_abs_states(
 ) -> Snapshot:
     """Fetch the WA state polygon and store it as ``raw/abs-states/<as_of>/wa-boundary.json``."""
     if fetch is None:
-        raise ValueError("downloading needs --yes on a metered connection (no fetch function)")
+        raise ValueError("downloading needs --yes (no fetch function)")
     fetched_on = today or _today()
     snapshot_as_of = validate_as_of(as_of or fetched_on)
     url = query_url()

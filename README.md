@@ -350,7 +350,7 @@ root is seeded by rsync (`system/README.md`, steps 2 and 6), has no marker and s
 once even though no new snapshot is written.
 
 Any failing ACCU step stops the run and exits 1, which fires the Discord OnFailure alert on
-luminosity. Without `--yes` it refuses with the metered-connection message and fetches nothing
+luminosity. Without `--yes` it refuses with the `--yes` refusal message and fetches nothing
 (exit 2). `--sources` defaults to the repo's `data/SOURCES.md`. The monthly ACCU load reads no
 offsets file, and the monthly ACCU dbt build is `dbt build --exclude tag:offsets`. It rebuilds only
 `raw.register_snapshots`, `raw.boundaries`, `raw.cea` and `raw.vegetation_trend`. A broken offsets
