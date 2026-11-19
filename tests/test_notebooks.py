@@ -17,7 +17,9 @@ HEADINGS = [
 ]
 
 
-@pytest.mark.parametrize("name", ["01-explore.ipynb", "02-report.ipynb"])
+@pytest.mark.parametrize(
+    "name", ["01-explore.ipynb", "02-report.ipynb", "04-v5-trend-accuracy.ipynb"]
+)
 def test_notebook_follows_the_module_skeleton(name: str) -> None:
     nb = nbformat.read(NOTEBOOKS / name, as_version=4)
     nbformat.validate(nb)
@@ -32,7 +34,7 @@ def test_notebook_follows_the_module_skeleton(name: str) -> None:
 
 def test_generator_reproduces_the_committed_notebooks(tmp_path: Path) -> None:
     make_notebooks.write_all(tmp_path)
-    for name in ("01-explore.ipynb", "02-report.ipynb"):
+    for name in ("01-explore.ipynb", "02-report.ipynb", "04-v5-trend-accuracy.ipynb"):
         assert (tmp_path / name).read_text() == (NOTEBOOKS / name).read_text(), name
 
 
