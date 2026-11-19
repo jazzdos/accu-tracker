@@ -13,6 +13,9 @@
   --changed: rgb(230 97 0);
   --unchanged: rgb(94 114 128);
   --selected-bg: #e8f1fb;
+  --chart-fitted: #2a78d6;
+  --chart-excluded: #55626e;
+  --map-height: clamp(320px, 60vh, 640px);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -23,6 +26,8 @@
     --border: #3a4650;
     --link: #7db8f0;
     --selected-bg: #1f2d3a;
+    --chart-fitted: #3987e5;
+    --chart-excluded: #a3afb9;
   }
 }
 
@@ -85,7 +90,7 @@ h2 {
 
 .map {
   width: 100%;
-  height: clamp(320px, 60vh, 640px);
+  height: var(--map-height);
   border: 1px solid var(--border);
 }
 
@@ -203,6 +208,12 @@ th {
   font-weight: 600;
 }
 
+#offset-ndvi-table th,
+#offset-ndvi-table td {
+  overflow-wrap: normal;
+  padding: 6px;
+}
+
 #downloads {
   padding-left: 20px;
   overflow-wrap: anywhere;
@@ -261,4 +272,148 @@ footer {
 
 tr.selected td {
   background: var(--selected-bg);
+}
+
+.map-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.map-column,
+.detail-panel {
+  min-width: 0;
+}
+
+.detail-panel h2 {
+  margin-top: 0;
+}
+
+.zoom-button {
+  font: inherit;
+  color: var(--link);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 10px;
+  margin: 0 0 12px;
+  cursor: pointer;
+}
+
+.data-files {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 900px) {
+  .map-row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .detail-panel {
+    height: var(--map-height);
+    overflow-y: auto;
+    padding-right: 8px;
+  }
+}
+
+.chart {
+  margin: 12px 0;
+}
+
+.ndvi-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 480px;
+}
+
+.ndvi-chart line,
+.ndvi-chart circle {
+  vector-effect: non-scaling-stroke;
+}
+
+.ndvi-chart .grid-line,
+.ndvi-chart .axis-line {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.ndvi-chart .tick,
+.ndvi-chart .decision-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ndvi-chart .fit-line {
+  stroke: var(--chart-fitted);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.ndvi-chart .decision-line {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.ndvi-chart .point-fitted {
+  fill: var(--chart-fitted);
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+
+.ndvi-chart .point-excluded {
+  fill: var(--bg);
+  stroke: var(--chart-excluded);
+  stroke-width: 2;
+}
+
+.ndvi-chart .point-hit {
+  fill: transparent;
+}
+
+.chart-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.key-mark {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border-radius: 50%;
+}
+
+.key-fitted {
+  background: var(--chart-fitted);
+}
+
+.key-excluded {
+  border: 2px solid var(--chart-excluded);
+}
+
+.key-fit {
+  width: 16px;
+  height: 0;
+  border-radius: 0;
+  border-top: 2px solid var(--chart-fitted);
+  vertical-align: 3px;
+}
+
+.key-decision {
+  width: 0;
+  height: 12px;
+  border-radius: 0;
+  border-left: 1px dashed var(--muted);
 }

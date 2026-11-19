@@ -14,7 +14,8 @@
 <body>
   <header>
     <h1>Environmental offsets in Western Australia</h1>
-    <p class="subtitle">Offset areas from the WA Offsets Register coloured by Sentinel-2 NDVI trend. Offsets as of <span id="offsets-as-of"></span>.</p>
+    <p class="subtitle">Offset areas from the WA Offsets Register coloured by Sentinel-2 NDVI trend. Offsets as of <span id="offsets-as-of"></span>. Sentinel-2 imagery from 1 August to 31 October each year, <span id="imagery-years"></span>.</p>
+    <p id="ndvi-limits" class="subtitle">NDVI measures greenness: how green the vegetation looks from space. It does not show species, vegetation condition or the cause of a change, and a trend flags a change in greenness, not why it happened.</p>
     <p class="page-nav"><a href="index.html">ACCU Scheme projects map</a></p>
   </header>
   <main>
@@ -24,16 +25,22 @@
       <section>
         <p id="basemap-notice" class="notice" role="status" hidden></p>
         <p id="map-notice" class="notice notice-error" role="alert" hidden></p>
-        <div id="map" class="map"></div>
-        <ul id="legend" class="legend"></ul>
-        <p id="offsets-summary"></p>
-      </section>
-      <section>
-        <h2>Selected offset</h2>
-        <p id="detail-hint">Select an offset on the map, or its id in the table, to see its NDVI by year.</p>
-        <dl id="offset-detail" class="details"></dl>
-        <div class="table-wrap"><table id="offset-ndvi-table"></table></div>
-        <p>The slope is a Theil-Sen slope (the median of the pairwise slopes) of the annual median NDVI over the years from the offset's decision year on, or over all years when it has no decision year. Years with too few clear observations are left out. The table lists every measured year.</p>
+        <div class="map-row">
+          <div class="map-column">
+            <div id="map" class="map"></div>
+            <ul id="legend" class="legend"></ul>
+            <p id="offsets-summary"></p>
+          </div>
+          <section id="detail-panel" class="detail-panel" tabindex="0" aria-labelledby="detail-heading">
+            <h2 id="detail-heading">Selected offset</h2>
+            <p id="detail-hint">Select an offset on the map, or its id in the table, to see its details and NDVI by year.</p>
+            <button type="button" id="zoom-to-site" class="zoom-button" hidden>Zoom to site</button>
+            <dl id="offset-detail" class="details"></dl>
+            <figure id="offset-chart" class="chart" hidden></figure>
+            <div class="table-wrap"><table id="offset-ndvi-table"></table></div>
+            <p>The slope is a Theil-Sen slope (the median of the pairwise slopes) of the annual median NDVI over the years from the offset's decision year on, or over all years when it has no decision year. Years with fewer than 3 clear observations are left out. The chart draws the left-out years hollow; the table lists every measured year.</p>
+          </section>
+        </div>
       </section>
       <section>
         <h2>All offsets</h2>
@@ -47,6 +54,8 @@
       </section>
       <section>
         <h2>Data and coordinate systems</h2>
+        <p>The published files behind this page, so any figure can be recomputed:</p>
+        <ul id="data-files" class="data-files"></ul>
         <p id="crs-note"></p>
       </section>
     </div>
