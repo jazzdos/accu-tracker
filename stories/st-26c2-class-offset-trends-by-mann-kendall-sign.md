@@ -6,7 +6,7 @@ epic: st-7690
 priority: P1
 complexity: hard
 depends_on: []
-touches: [dbt/**, src/accu_tracker/export.py, src/accu_tracker/offsets_gpkg.py, site/offsets.js, site/style.css, tests/**]
+touches: [AGENTS.md, README.md, dbt/dbt_project.yml, dbt/macros/offset_trend.sql, dbt/models/marts/fct_offset_trend_sensitivity.sql, dbt/models/marts/fct_offset_vegetation_summary.sql, dbt/models/marts/schema.yml, dbt/seeds/make_offset_mann_kendall_null.py, dbt/seeds/offset_mann_kendall_null.csv, dbt/seeds/schema.yml, dbt/tests/assert_offset_mann_kendall_null_is_complete.sql, dbt/tests/assert_offset_trend_sensitivity_is_complete.sql, docs/research/framework-findings.md, site/README.md, site/offsets.js, site/style.css, src/accu_tracker/export.py, src/accu_tracker/offsets_gpkg.py, tests/fixtures/offsets/README.md, tests/fixtures/offsets/offset_vegetation_trend.csv, tests/test_export.py, tests/test_offset_mann_kendall_seed.py, tests/test_offsets_docs.py, tests/test_offsets_gpkg.py, tests/test_offsets_site.py, tests/test_offsets_staging.py, tests/test_offsets_vegetation_mart.py, tests/test_preflip.py]
 exclusive: false
 created: 2026-11-19
 updated: 2026-11-19
@@ -38,3 +38,136 @@ Scipy is in `environment.yml`; tests may use it.
 - [ ] The GeoPackage `about` table text names Mann-Kendall, alpha 0.10 and 4 fitted years; a test asserts it
 - [ ] `site/offsets.js` legend lists the four new labels with counts; tests/test_offsets_site.py legend and colour tests pass with the new keys
 - [ ] dbt build on the fixture passes with no new warnings; pytest -q passes
+
+## Implementation Plan
+
+## st-26c2 plan: class offset trends by Mann-Kendall significance
+
+Worktree `/Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-26c2`, branch `story/st-26c2`. Design: `docs/plans/2026-11-19-offsets-map-v2-design.md` section 2.
+
+### Constraints found while exploring
+
+- `tests/test_offsets_staging.py::test_every_offsets_node_is_tagged_and_selected_by_the_tag` requires the set of nodes tagged `offsets` to equal the set of nodes whose name contains "offset". It also requires `dbt ls --select tag:offsets` to return exactly that set. Because of this:
+  - The seed is named `offset_mann_kendall_null`.
+  - That test's resource filter gains `seed`.
+- `dbt/models/marts/schema.yml` accepted_values tests use top-level `values:`.
+  - Baseline `dbt parse` reports 15 MissingArgumentsPropertyInGenericTestDeprecation and nothing else.
+  - dbt 1.12.6 accepts `arguments:` nesting, and each converted test lowers the count by one (checked).
+  - Every new or edited generic test with arguments uses `arguments:`.
+- DuckDB 1.5.6 has no erf or erfc. The normal tail uses Abramowitz and Stegun 7.1.26 (absolute error 1.5e-7).
+  - Prototype result: n=19 with no ties gives 0.00088866 against scipy asymptotic 0.00088854.
+  - Exact seed p values equal scipy's exact p.
+- The shared swatch rules `.swatch-rising`, `.swatch-flat`, `.swatch-falling` and `.swatch-none` in `site/style.css` belong to the ACCU page (`tests/test_site.py`). The offsets page gets new `.swatch-offset-*` rules, so the ACCU rules stay unchanged.
+- On the monthly run, export happens before the offsets dbt build. Adding `fct_offset_trend_sensitivity` to `OFFSETS_MARTS` makes the first export after deploy skip the offsets with a clear reason; it does not crash.
+  - Deploy note for the orchestrator, not part of this story: run `accu-tracker dbt build --offsets` on luminosity after merge, before the next export.
+  - The untracked QGIS style `outputs/qgis/offsets-trend.qml` keys on the old class values.
+
+### Fixture changes (`tests/fixtures/offsets/offset_vegetation_trend.csv`)
+
+| Offset | Change |
+|---|---|
+| 900004 | Becomes 2020 0.3/0.31, 2021 0.304/0.314, and a new 2022 row 0.31/0.32. Result: 3 fitted years. |
+| 900006 | 2020 and 2021 medians swap to 0.43 and 0.41. |
+| 900011 | 2024 becomes 0.302/0.312, a tie. |
+
+Expected values (scipy-checked):
+
+| Offset | Fitted years | Slope | S | p | Class |
+|---|---|---|---|---|---|
+| 900001 | 6 | 0.018 | 15 | 0.0027778 | rising |
+| 900002 | 5 | -0.01875 | -10 | 0.0166667 | falling |
+| 900004 | 3 | 0.005 | | null | not_tested, too_few_years |
+| 900005 | 5 | 0.01 | 8 | 0.0833333 | rising |
+| 900006 | 5 | 1/120 | 6 | 0.2333333 | no_clear_trend |
+| 900011 | 4 | 0.002 | 5 | 0.0709514 (tie, normal) | rising |
+| 900003, 900008, 900009, 900010 | 0 or 1 | | | null | not_tested |
+
+### Steps
+
+1. **dbt (task A)**
+   - `dbt/seeds/make_offset_mann_kendall_null.py` enumerates permutations for n=4..10 with numpy.
+   - `dbt/seeds/offset_mann_kendall_null.csv` holds 168 rows: n, s, permutations.
+   - `dbt/seeds/schema.yml` sets the column types and not_null tests tagged offsets.
+   - `dbt/dbt_project.yml`:
+     - adds `seed-paths` and seeds `+schema: seeds` with `+tags: ['offsets']`;
+     - replaces `offset_trend_threshold` with `offset_trend_alpha: 0.10`, `offset_trend_min_years: 4`, `offset_sensitivity_alphas` and `offset_sensitivity_cutoffs`.
+   - `dbt/macros/offset_trend.sql` holds `offset_normal_two_sided_p`, `offset_trend_class` and `offset_slope_class`.
+   - `dbt/models/marts/fct_offset_vegetation_summary.sql`:
+     - computes S as the sum of `pair_sign` over `pairs`;
+     - takes the exact p from the seed when there are no ties and n ≤ 10, and the tie-corrected normal p otherwise;
+     - returns p = 1.0 when S = 0 and p = null below min years;
+     - adds the columns `fitted_years` and `mk_p_value`;
+     - uses the new class macro, the new no_trend_reason rule and a compile guard for min_years < 4.
+   - New `dbt/models/marts/fct_offset_trend_sensitivity.sql` has 28 rows (method, parameter, trend_class, offset_count).
+   - New singular tests:
+     - `dbt/tests/assert_offset_mann_kendall_null_is_complete.sql`
+     - `dbt/tests/assert_offset_trend_sensitivity_is_complete.sql`
+   - `dbt/models/marts/schema.yml` gets updated docs and tests.
+   - Tests in `tests/test_offset_mann_kendall_seed.py`:
+     - the regenerated seed equals the committed seed (AC3);
+     - each n sums to n!;
+     - seed p values equal scipy exact;
+     - the built table has 168 rows;
+     - the completeness test fails on a deleted row.
+   - Tests in `tests/test_offsets_vegetation_mart.py`:
+     - p within 1e-6 of scipy without ties and 1e-3 with ties (AC1);
+     - the rule recomputed for every offset, and 900004 with 3 years is not_tested (AC2);
+     - no `'flat'` or `'none'` in the summary SQL (AC4);
+     - the alpha and min-years vars change the class, and min years 3 is refused;
+     - edited series with ties, a constant series and n=19 against scipy asymptotic;
+     - sensitivity: row grain, hand counts, alpha 0.10 counts equal the summary, a Python recompute, vars, the singular test, tags, docs and the em-dash check.
+   - `tests/test_offsets_staging.py`: the tag test includes seeds.
+   - `tests/fixtures/offsets/README.md` gains an NDVI scenarios section.
+2. **Export (task B)**, in `src/accu_tracker/export.py`:
+   - `OFFSET_FEATURE_FIELDS` and `OFFSETS_FEATURES_QUERY` gain `mk_p_value` and `fitted_years`.
+   - New `OFFSET_SENSITIVITY_FIELDS` and `OFFSET_SENSITIVITY_QUERY`.
+   - `TABLE_SOURCES["offset-trend-sensitivity"]` maps to (OFFSETS_SOURCE, DEA_S2_SOURCE).
+   - `OFFSET_LOGICALS` gets a fourth entry, and `OFFSETS_MARTS` adds the sensitivity mart.
+   - `_write_offsets` writes `offset-trend-sensitivity-<sha8>.json` with the common manifest fields.
+   - Docstrings are updated.
+   - Tests in `tests/test_export.py`:
+     - exact tuple (AC5);
+     - manifest entry and extension;
+     - the file equals the mart, and its alpha 0.10 counts equal the GeoJSON class counts plus the ids left out (AC6);
+     - skipped when the sensitivity mart is absent.
+   - `tests/test_preflip.py` adds the fourth file.
+   - `tests/test_offsets_site.py`: the stub features gain the two fields, and the real-export test compares against the three files the page fetches.
+3. **GeoPackage (task C)**, in `src/accu_tracker/offsets_gpkg.py`:
+   - `TREND_ALPHA = 0.1` and `TREND_MIN_YEARS = 4` replace `TREND_THRESHOLD`.
+   - The about keys `trend_test`, `trend_class_rule`, `trend_alpha` and `trend_min_fitted_years` replace `trend_threshold_per_year`.
+   - Docstrings are fixed.
+   - `tests/test_offsets_gpkg.py`:
+     - about text names Mann-Kendall, alpha 0.10 and 4 fitted years (AC7);
+     - 900003 is not_tested;
+     - the constants equal the dbt vars.
+4. **Site (task D)**:
+   - `site/offsets.js`:
+     - TREND_CLASSES are rising, falling, no_clear_trend and not_tested;
+     - today's colours are reused, and the labels are Rising, Falling, No clear trend and Not tested;
+     - TREND_ALPHA and TREND_MIN_YEARS replace TREND_THRESHOLD;
+     - legend text is updated;
+     - the swatch class is `swatch-offset-<cls>`.
+   - `site/style.css` adds four `.swatch-offset-*` rules.
+   - `tests/test_offsets_site.py`:
+     - classes, colours against css_rgb of `.swatch-offset-*`, labels;
+     - alpha and min years equal the dbt vars;
+     - legend shows four labels with counts (AC8);
+     - renderer, sort, and the real export shows all four classes.
+5. **Docs (task E)**:
+   - `README.md` covers summary columns, rule, vars, seed, sensitivity mart, GPKG about text and the four export files.
+   - `site/README.md` covers the data contract, colours and legend, and trend paragraph.
+   - `AGENTS.md` dbt layout adds seeds.
+   - `docs/research/framework-findings.md` gets one `| st-26c2 |` row.
+   - `tests/test_offsets_docs.py` uses the new names and adds a findings row test.
+6. **Gate**, run after batch 3 with each command on its own line: `ruff check src tests notebooks`, `ruff format --check src tests notebooks`, `mypy src`, `pytest -q`. Then `dbt parse --no-partial-parse` should show at most 15 (expected 13) of MissingArgumentsPropertyInGenericTestDeprecation and no new type (AC9).
+
+### Batches
+
+The batches must run in order:
+- Batch 1 is [A].
+- Batch 2 is [B, C]. They need A's columns and vars, and touch disjoint files.
+- Batch 3 is [D, E]. D needs B's OFFSET_FEATURE_FIELDS.
+
+Tests expected red between batches:
+- After A: two tests in test_offsets_gpkg (fixed by C) and test_offsets_site::test_offsets_trend_threshold_matches_the_dbt_default (fixed by D).
+- After B and C: only that site test.
