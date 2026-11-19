@@ -28,6 +28,7 @@ SUBDIRS = ("raw", "external", "interim", "curated", "reports")
 REGISTER_FILENAME = "accu-scheme-project-register.csv"
 BOUNDARIES_FILENAME = "accu_projectareas.zip"
 OFFSETS_SNAPSHOT_FILENAME = "snapshot.json"
+ABS_STATES_FILENAME = "wa-boundary.json"
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,10 @@ class Paths:
     @property
     def offsets_dir(self) -> Path:
         return self.raw / "offsets"
+
+    @property
+    def abs_states_dir(self) -> Path:
+        return self.raw / "abs-states"
 
     @property
     def boundaries_curated(self) -> Path:
@@ -137,6 +142,14 @@ class Paths:
         return [
             (as_of, path)
             for as_of, path in _snapshots(self.offsets_dir, OFFSETS_SNAPSHOT_FILENAME)
+            if not as_of.startswith(".")
+        ]
+
+    def abs_states_snapshots(self) -> list[tuple[str, Path]]:
+        """``(as_of, wa-boundary.json path)`` pairs, oldest first; hidden folders are skipped."""
+        return [
+            (as_of, path)
+            for as_of, path in _snapshots(self.abs_states_dir, ABS_STATES_FILENAME)
             if not as_of.startswith(".")
         ]
 

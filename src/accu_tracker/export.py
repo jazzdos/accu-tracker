@@ -51,6 +51,24 @@ party fields in
 ``as_of``, the CRS pair, the area CRS and unit, the licence and the attribution. Current
 offsets with no curated geometry (the fund-only offsets) are left out of the GeoJSON and counted
 in ``fund_only_offsets``.
+
+Two map files are written with the offsets files. ``offset-points-<sha8>.geojson`` holds one
+Point per current offset that has a curated geometry (the same offsets, in the same order, as
+``offsets-<sha8>.geojson``), with ``offset_id`` and ``trend_class`` as its only properties. The
+point is ``shapely.point_on_surface`` of the stored, unsimplified EPSG:7844 polygon, transformed
+once to EPSG:4326 and rounded to ``COORDINATE_PRECISION`` degrees (the unrounded point is kept
+when rounding would move it off the stored polygon). Its manifest entry carries the offsets
+fields (as_of, CRS pair, area CRS and unit, licence, attribution), the transformation actually
+used and ``point_method``. ``wa-boundary-<sha8>.geojson`` holds one feature, the Western
+Australia polygon from the newest raw ABS snapshot (``raw/abs-states/<as_of>/wa-boundary.json``,
+EPSG:7844), simplified in EPSG:7844 degrees and transformed once to EPSG:4326. Its manifest
+entry carries the CRS pair, the transformation, the simplification tolerance, unit and CRS,
+``boundary_as_of`` (the raw snapshot date), the licence ``ABS_LICENCE`` (CC BY 4.0) and
+``ABS_ATTRIBUTION``. Both files are attempted only when the offsets files are written. The
+boundary is skipped on its own, with ``skipped['wa-boundary']`` (path-free) and a stdout line,
+when the ABS row in ``data/SOURCES.md`` is missing or not ``redistribute_public`` true or when
+no raw snapshot exists (``accu-tracker ingest abs-states --yes``); the offsets files and the
+rest of the export still proceed. ``accu-tracker monthly`` does not fetch the boundary.
 """
 
 from __future__ import annotations
@@ -75,6 +93,7 @@ from geoframe.crs import expect_epsg
 from shapely.geometry import mapping
 
 from accu_tracker import sources
+from accu_tracker.abs_states import ABS_STATES_SOURCE, latest_snapshot, read_wa_boundary
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.config import Paths
 from accu_tracker.offsets import OFFSETS_SOURCE
@@ -101,11 +120,16 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "offset-trend": (OFFSETS_SOURCE, DEA_S2_SOURCE),
     "offset-overlap": (OFFSETS_SOURCE, REGISTER_SOURCE, AREAS_SOURCE),
     "offset-trend-sensitivity": (OFFSETS_SOURCE, DEA_S2_SOURCE),
+    "offset-points": (OFFSETS_SOURCE, DEA_S2_SOURCE),
+    "wa-boundary": (ABS_STATES_SOURCE,),
 }
 OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap", "offset-trend-sensitivity")
+# The two map files written with the offsets files. They are not in OFFSET_LOGICALS, which lists
+# the files the offsets page links to.
+OFFSET_MAP_LOGICALS = ("offset-points", "wa-boundary")
 # CEA and the offsets files are optional: a false or missing row skips them instead of refusing
 # the export.
-OPTIONAL_TABLES = frozenset({"cea", *OFFSET_LOGICALS})
+OPTIONAL_TABLES = frozenset({"cea", *OFFSET_LOGICALS, *OFFSET_MAP_LOGICALS})
 REQUIRED_TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     k: v for k, v in TABLE_SOURCES.items() if k not in OPTIONAL_TABLES
 }
@@ -196,6 +220,17 @@ OFFSETS_ATTRIBUTION = (
     "were computed, and geometries were dissolved, simplified and reprojected."
 )
 OFFSETS_SKIP_PREFIX = "offsets files skipped: "
+WA_BOUNDARY_SKIP_PREFIX = "wa-boundary skipped: "
+ABS_LICENCE = "CC BY 4.0"
+ABS_ATTRIBUTION = (
+    "Based on Australian Bureau of Statistics data (CC BY 4.0). Source: Australian Bureau of "
+    "Statistics, Australian Statistical Geography Standard (ASGS) Edition 3, 2021, States and "
+    "Territories (generalised), licensed under CC BY 4.0 "
+    "(https://creativecommons.org/licenses/by/4.0/). The data was modified: Western Australia "
+    "was selected, simplified and reprojected."
+)
+POINT_METHOD = "shapely point_on_surface of the stored EPSG:7844 polygon, before simplification"
+WA_STATE_PROPERTIES = {"state_code": "5", "state_name": "Western Australia"}
 SOURCES_MD_NAME = "SOURCES.md"
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
@@ -328,6 +363,36 @@ def offsets_skip_reason(sources_md: Path, *, public: bool = False) -> str | None
         check_redistributable(sources_md, {"offsets": (OFFSETS_SOURCE,)}, where=where)
     except ExportRefused as exc:
         return f"{OFFSETS_SKIP_PREFIX}{exc}; set redistribute_public to true in {where}"
+    return None
+
+
+def abs_states_redistributable(sources_md: Path) -> bool:
+    """True when the ABS states source row exists and is redistribute_public true."""
+    by_source = {row.source: row for row in sources.read_rows(sources_md)}
+    row = by_source.get(ABS_STATES_SOURCE)
+    return row is not None and _redistributable(row)
+
+
+def wa_boundary_skip_reason(sources_md: Path, paths: Paths, *, public: bool = False) -> str | None:
+    """Why ``wa-boundary`` must not be written, or None when it can be.
+
+    The default text may name full paths, for stdout. ``public=True`` gives the path-free text
+    that goes in the manifest, which is uploaded.
+    """
+    where = SOURCES_MD_NAME if public else str(sources_md)
+    if not abs_states_redistributable(sources_md):
+        try:
+            check_redistributable(
+                sources_md, {"wa-boundary": TABLE_SOURCES["wa-boundary"]}, where=where
+            )
+        except ExportRefused as exc:
+            return f"{WA_BOUNDARY_SKIP_PREFIX}{exc}; set redistribute_public to true in {where}"
+        return None
+    if latest_snapshot(paths) is None:
+        return (
+            f"{WA_BOUNDARY_SKIP_PREFIX}no raw ABS states snapshot; "
+            "run `accu-tracker ingest abs-states --yes`"
+        )
     return None
 
 
@@ -640,6 +705,73 @@ def _offsets_collection(
     return {"type": "FeatureCollection", "features": features}, description, without_geometry
 
 
+def _offset_points_collection(
+    con: duckdb.DuckDBPyConnection, geometry_path: Path, as_of: str
+) -> tuple[dict[str, Any], str]:
+    """GeoJSON FeatureCollection of one point per current offset with a stored polygon.
+
+    The offsets and their order are those of ``_offsets_collection``. Each point is
+    ``point_on_surface`` of the stored (unsimplified) EPSG:7844 polygon, transformed to
+    EPSG:4326 with the transformer of ``_web_features`` and rounded to ``COORDINATE_PRECISION``;
+    when the rounded point is no longer covered by the stored polygon the unrounded point is
+    kept. Returns the collection and the description of the transformation actually used, or
+    ``NO_TRANSFORMATION`` when no point was transformed.
+    """
+    classes = dict(
+        con.execute(
+            "select offset_id, trend_class from marts.fct_offset_vegetation_summary"
+        ).fetchall()
+    )
+    gdf = geopandas.read_parquet(geometry_path, columns=["offset_id", "geometry"])
+    expect_epsg(gdf.crs, SOURCE_EPSG)
+    stored = gdf.set_index("offset_id").geometry
+    expect_epsg(pyproj.CRS.from_epsg(TARGET_EPSG), TARGET_EPSG)
+    transformer = pyproj.Transformer.from_crs(SOURCE_EPSG, TARGET_EPSG, always_xy=True)
+    back = pyproj.Transformer.from_crs(TARGET_EPSG, SOURCE_EPSG, always_xy=True)
+    features: list[dict[str, Any]] = []
+    transformed = False
+    for offset_id in sorted(classes, key=_offset_order):
+        if offset_id not in stored.index:
+            continue
+        polygon = stored.loc[offset_id]
+        point = shapely.point_on_surface(polygon)
+        lon, lat = transformer.transform(point.x, point.y)
+        transformed = True
+        exact = shapely.Point(lon, lat)
+        rounded = shapely.set_precision(exact, COORDINATE_PRECISION)
+        x, y = back.transform(rounded.x, rounded.y)
+        chosen = rounded if polygon.covers(shapely.Point(x, y)) else exact
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": mapping(chosen),
+                "properties": {"offset_id": offset_id, "trend_class": classes[offset_id]},
+            }
+        )
+    # Only valid after a transform ran; it raises ProjError before that.
+    description = transformer.get_last_used_operation().description if transformed else None
+    return {"type": "FeatureCollection", "features": features}, description or NO_TRANSFORMATION
+
+
+def _wa_boundary_collection(paths: Paths) -> tuple[dict[str, Any], str, str]:
+    """GeoJSON FeatureCollection of the simplified WA polygon in EPSG:4326.
+
+    Returns the collection, the transformation description and the raw snapshot ``as_of``.
+    """
+    latest = latest_snapshot(paths)
+    if latest is None:
+        raise FileNotFoundError("no raw ABS states snapshot; run `accu-tracker ingest abs-states`")
+    boundary_as_of, snapshot_file = latest
+    frame = read_wa_boundary(snapshot_file)
+    expect_epsg(frame.crs, SOURCE_EPSG)
+    # Simplify while still in the source CRS, where the tolerance is in degrees.
+    simplified = frame.geometry.iloc[0].simplify(SIMPLIFY_TOLERANCE, preserve_topology=True)
+    features, description = _web_features(
+        [(dict(WA_STATE_PROPERTIES), simplified)], "wa-boundary", id_key="state_code"
+    )
+    return {"type": "FeatureCollection", "features": features}, description, boundary_as_of
+
+
 def _offsets_area_crs(con: duckdb.DuckDBPyConnection, as_of: str) -> str:
     """The area CRS recorded in ``marts.fct_offset_area`` at ``as_of``, asserted EPSG:3577."""
     rows = con.execute(
@@ -707,6 +839,14 @@ def _write_offsets(
     written = _write_json(sensitivity, paths.export_dir, "offset-trend-sensitivity")
     record("offset-trend-sensitivity", written, len(sensitivity))
     files["offset-trend-sensitivity"].update(common)
+    points, points_transformation = _offset_points_collection(
+        con, paths.offsets_geometry_parquet(as_of), as_of
+    )
+    written = _write_json(points, paths.export_dir, "offset-points", ext="geojson")
+    record("offset-points", written, len(points["features"]))
+    files["offset-points"].update(
+        {**common, "transformation": points_transformation, "point_method": POINT_METHOD}
+    )
 
 
 def _sha256(path: Path) -> str:
@@ -863,6 +1003,27 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
                 offsets_reason, offsets_stdout = data_reason
         if offsets_reason is None:
             _write_offsets(con, paths, offsets_as_of, record, files)
+            boundary_reason = wa_boundary_skip_reason(sources_md, paths, public=True)
+            if boundary_reason is not None:
+                skipped["wa-boundary"] = boundary_reason
+                print(wa_boundary_skip_reason(sources_md, paths), flush=True)
+            else:
+                boundary, boundary_transformation, boundary_as_of = _wa_boundary_collection(paths)
+                written = _write_json(boundary, paths.export_dir, "wa-boundary", ext="geojson")
+                record("wa-boundary", written, len(boundary["features"]))
+                files["wa-boundary"].update(
+                    {
+                        "source_crs": f"EPSG:{SOURCE_EPSG}",
+                        "target_crs": f"EPSG:{TARGET_EPSG}",
+                        "transformation": boundary_transformation,
+                        "simplify_tolerance": SIMPLIFY_TOLERANCE,
+                        "simplify_unit": SIMPLIFY_UNIT,
+                        "simplify_crs": f"EPSG:{SOURCE_EPSG}",
+                        "boundary_as_of": boundary_as_of,
+                        "licence": ABS_LICENCE,
+                        "attribution": ABS_ATTRIBUTION,
+                    }
+                )
         else:
             skipped["offsets"] = offsets_reason
             print(offsets_stdout, flush=True)

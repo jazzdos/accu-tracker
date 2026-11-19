@@ -10,6 +10,7 @@ import duckdb
 import pytest
 
 from accu_tracker import cli, preflip, sources
+from accu_tracker.abs_states import ABS_STATES_SOURCE
 from accu_tracker.cea import CEA_SOURCE
 from accu_tracker.export import AREAS_SOURCE, DEA_S2_SOURCE, REGISTER_SOURCE
 from accu_tracker.offsets import OFFSETS_SOURCE
@@ -37,11 +38,15 @@ OFFSETS_FOOTER: dict[str, str] = {
         '<a href="https://www.wa.gov.au/">Department of Water and\n  Environmental Regulation</a>'
     ),
     "DWER licence": "licensed under <b>CC BY-NC 4.0</b>",
+    "ABS": (
+        "Based on Australian Bureau of Statistics data "
+        '(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)'
+    ),
     **FOOTER,
 }
 OFFSETS_DISCLAIMER = (
     "Not endorsed by the Department of Water and Environmental Regulation, "
-    "the Clean Energy Regulator, Geoscience Australia or Esri."
+    "the Clean Energy Regulator, Geoscience Australia, the Australian Bureau of Statistics or Esri."
 )
 PLAIN = {
     "CER": "Based on Clean Energy Regulator material",
@@ -127,9 +132,13 @@ def make_sources(
     public: dict[str, str] | None = None,
     cea: str | None = None,
     offsets: str | None = None,
+    abs_states: str | None = None,
 ) -> Path:
     public = public or {}
     names = [REGISTER_SOURCE, AREAS_SOURCE, DEA_S2_SOURCE]
+    if abs_states is not None:
+        public = {**public, ABS_STATES_SOURCE: abs_states}
+        names.append(ABS_STATES_SOURCE)
     if offsets is not None:
         public = {**public, OFFSETS_SOURCE: offsets}
         names.append(OFFSETS_SOURCE)
@@ -170,6 +179,24 @@ def add_offsets_entries(export: Path) -> Path:
             payload: object = {"type": "FeatureCollection", "features": []}
         else:
             payload = []
+        (export / file).write_text(json.dumps(payload), encoding="utf-8")
+        manifest["files"][logical] = {"file": file, "sha256": "0" * 64, "rows": 0}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return export
+
+
+OFFSET_MAP_FILES = {
+    "offset-points": "offset-points-0123abcd.geojson",
+    "wa-boundary": "wa-boundary-0123abcd.geojson",
+}
+
+
+def add_offset_map_entries(export: Path) -> Path:
+    """Add the offset-points and wa-boundary files and manifest entries to an export."""
+    manifest_path = export / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for logical, file in OFFSET_MAP_FILES.items():
+        payload = {"type": "FeatureCollection", "features": []}
         (export / file).write_text(json.dumps(payload), encoding="utf-8")
         manifest["files"][logical] = {"file": file, "sha256": "0" * 64, "rows": 0}
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -293,6 +320,29 @@ def test_offsets_dea_false_fails_trend_but_not_overlap(tmp_path: Path) -> None:
     assert all(DEA_S2_SOURCE in f.detail and OFFSETS_SOURCE not in f.detail for f in failures)
 
 
+def test_offset_map_entries_pass_when_all_sources_public(tmp_path: Path) -> None:
+    export = add_offset_map_entries(add_offsets_entries(make_export(tmp_path / "export")))
+    sources_md = make_sources(tmp_path / "S.md", offsets="true", abs_states="true")
+    assert preflip.check_sources(export, sources_md) == []
+
+
+@pytest.mark.parametrize("abs_row", ["false", None], ids=["false", "missing"])
+def test_abs_not_true_fails_only_the_wa_boundary_file(tmp_path: Path, abs_row: str | None) -> None:
+    export = add_offset_map_entries(add_offsets_entries(make_export(tmp_path / "export")))
+    sources_md = make_sources(tmp_path / "S.md", offsets="true", abs_states=abs_row)
+    failures = preflip.check_sources(export, sources_md)
+    assert {f.file for f in failures} == {OFFSET_MAP_FILES["wa-boundary"]}
+    assert all(f.check == "sources" and ABS_STATES_SOURCE in f.detail for f in failures)
+
+
+def test_offsets_false_fails_offset_points(tmp_path: Path) -> None:
+    export = add_offset_map_entries(make_export(tmp_path / "export"))
+    sources_md = make_sources(tmp_path / "S.md", offsets="false", abs_states="true")
+    failures = preflip.check_sources(export, sources_md)
+    assert {f.file for f in failures} == {OFFSET_MAP_FILES["offset-points"]}
+    assert all(OFFSETS_SOURCE in f.detail for f in failures)
+
+
 # CEA-masked trend rows
 
 CEA_EXTENTS = ("project_area", "cea", "cea")
@@ -398,6 +448,11 @@ def test_offsets_attributions_constants() -> None:
     assert set(preflip.ATTRIBUTIONS) == {"CER", "DEA", "Esri"}
     assert preflip.OFFSETS_ATTRIBUTIONS["DWER"] == "WA Offsets Register (DWER-078)"
     assert preflip.OFFSETS_ATTRIBUTIONS["DWER licence"] == "CC BY-NC 4.0"
+    assert (
+        preflip.OFFSETS_ATTRIBUTIONS["ABS"]
+        == "Based on Australian Bureau of Statistics data (CC BY 4.0)"
+    )
+    assert "ABS" not in preflip.ATTRIBUTIONS
     for label, string in preflip.ATTRIBUTIONS.items():
         assert preflip.OFFSETS_ATTRIBUTIONS[label] == string
     assert preflip.OFFSETS_PAGE == "offsets.html"
@@ -409,7 +464,7 @@ def test_offsets_page_with_every_credit_passes(tmp_path: Path) -> None:
     assert preflip.check_attributions(site) == []
 
 
-@pytest.mark.parametrize("label", ["DWER", "DWER licence", "CER", "DEA", "Esri"])
+@pytest.mark.parametrize("label", ["DWER", "DWER licence", "ABS", "CER", "DEA", "Esri"])
 def test_offsets_page_missing_a_credit_fails(tmp_path: Path, label: str) -> None:
     site = make_site(tmp_path / "site")
     make_offsets_page(site, drop=[label])
@@ -420,6 +475,8 @@ def test_offsets_page_missing_a_credit_fails(tmp_path: Path, label: str) -> None
     assert label in failures[0].render()
     if label == "DWER licence":
         assert "CC BY-NC 4.0" in failures[0].render()
+    if label == "ABS":
+        assert "Based on Australian Bureau of Statistics data (CC BY 4.0)" in failures[0].render()
 
 
 def test_site_without_offsets_page_checks_index_only(tmp_path: Path) -> None:
@@ -664,6 +721,25 @@ def test_cli_offsets_page_without_dwer_credit_fails(
     err = capsys.readouterr().err
     assert "offsets.html" in err
     assert "DWER" in err
+
+
+def test_cli_offsets_page_without_abs_credit_fails(
+    clean: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_offsets_page(clean[0], drop=["ABS"])
+    assert run_cli(cli_args(*clean)) == 1
+    err = capsys.readouterr().err
+    assert "offsets.html" in err
+    assert "ABS" in err
+
+
+def test_abs_credit_is_not_required_of_index_page(tmp_path: Path) -> None:
+    assert preflip.check_attributions(make_site(tmp_path / "site")) == []
+
+
+def test_repo_site_passes_attribution_check() -> None:
+    repo_site = Path(__file__).resolve().parent.parent / "site"
+    assert preflip.check_attributions(repo_site) == []
 
 
 def test_cli_offsets_page_with_every_credit_passes(

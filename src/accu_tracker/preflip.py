@@ -41,6 +41,7 @@ OFFSETS_PAGE = "offsets.html"
 OFFSETS_ATTRIBUTIONS: dict[str, str] = {
     "DWER": "WA Offsets Register (DWER-078)",
     "DWER licence": "CC BY-NC 4.0",
+    "ABS": "Based on Australian Bureau of Statistics data (CC BY 4.0)",
     **ATTRIBUTIONS,
 }
 TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}

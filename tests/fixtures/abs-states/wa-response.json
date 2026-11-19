@@ -1,0 +1,144 @@
+{
+ "displayFieldName": "state_name_2021",
+ "fieldAliases": {
+  "objectid": "OBJECTID",
+  "state_code_2021": "State Code 2021",
+  "state_name_2021": "State Name 2021",
+  "area_albers_sqkm": "Area (sq km)"
+ },
+ "geometryType": "esriGeometryPolygon",
+ "spatialReference": {
+  "wkid": 7844,
+  "latestWkid": 7844
+ },
+ "fields": [
+  {
+   "name": "objectid",
+   "type": "esriFieldTypeOID",
+   "alias": "OBJECTID"
+  },
+  {
+   "name": "state_code_2021",
+   "type": "esriFieldTypeString",
+   "alias": "State Code 2021",
+   "length": 1
+  },
+  {
+   "name": "state_name_2021",
+   "type": "esriFieldTypeString",
+   "alias": "State Name 2021",
+   "length": 50
+  },
+  {
+   "name": "area_albers_sqkm",
+   "type": "esriFieldTypeDouble",
+   "alias": "Area (sq km)"
+  }
+ ],
+ "features": [
+  {
+   "attributes": {
+    "objectid": 5,
+    "state_code_2021": "5",
+    "state_name_2021": "Western Australia",
+    "area_albers_sqkm": 2500000.5
+   },
+   "geometry": {
+    "rings": [
+     [
+      [
+       113.2,
+       -26.0
+      ],
+      [
+       113.8,
+       -21.8
+      ],
+      [
+       114.8,
+       -17.0
+      ],
+      [
+       116.5,
+       -14.5
+      ],
+      [
+       120.0,
+       -13.7
+      ],
+      [
+       123.5,
+       -15.0
+      ],
+      [
+       125.5,
+       -14.0
+      ],
+      [
+       129.0,
+       -14.8
+      ],
+      [
+       129.0,
+       -31.7
+      ],
+      [
+       126.0,
+       -32.3
+      ],
+      [
+       123.5,
+       -33.8
+      ],
+      [
+       119.0,
+       -34.3
+      ],
+      [
+       115.2,
+       -35.2
+      ],
+      [
+       114.9,
+       -33.5
+      ],
+      [
+       114.8,
+       -32.0
+      ],
+      [
+       114.0,
+       -29.0
+      ],
+      [
+       113.2,
+       -26.0
+      ]
+     ],
+     [
+      [
+       112.9,
+       -34.0
+      ],
+      [
+       112.9,
+       -33.5
+      ],
+      [
+       113.5,
+       -33.5
+      ],
+      [
+       113.5,
+       -34.0
+      ],
+      [
+       112.9,
+       -34.0
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}
