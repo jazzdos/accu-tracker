@@ -171,7 +171,7 @@ def ingest_cea(
     naming the project id and URL; earlier projects stay stored and logged.
     """
     if fetch is None:
-        raise ValueError("downloading needs --yes on a metered connection (no fetch function)")
+        raise ValueError("downloading needs --yes (no fetch function)")
     fetched_on = today or datetime.now(UTC).date().isoformat()
     urls = latest_register_urls(paths)
     targets = sorted(pid for pid in project_ids if pid in urls)

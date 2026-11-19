@@ -1,6 +1,6 @@
 """Command line entry point: ``accu-tracker [--data-root DIR] [--duckdb FILE] <group> <command>``.
 
-Nothing downloads without ``--yes``. The metered-connection rule in AGENTS.md
+Nothing downloads without ``--yes``. The `--yes` gate in AGENTS.md
 applies to ``ingest`` without ``--from-file`` (``ingest cea``, ``ingest offsets`` and
 ``ingest abs-states`` always download, and ``ingest offsets --estimate`` requests a count and
 one small page), to ``ingest wayback``, to ``monthly`` and to ``s2 run``; ``s2 estimate``
@@ -47,7 +47,7 @@ from accu_tracker.offsets_gpkg import write_offsets_gpkg
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, build, snapshot_all, snapshot_offsets
 from accu_tracker.wayback import ingest_wayback
 
-METERED_MESSAGE = "refusing to download on a metered connection without --yes"
+DOWNLOAD_GATE_MESSAGE = "refusing to download without --yes"
 S2_SUBJECTS = ("accu", "offsets")
 
 
@@ -327,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _ingest_wayback(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     try:
         result = ingest_wayback(paths, sources_md=args.sources, fetch=http_fetch)
@@ -346,7 +346,7 @@ def _ingest_wayback(args: argparse.Namespace, paths: Paths) -> int:
 
 def _ingest_cea(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
 
     def report(snapshot: Snapshot) -> None:
@@ -369,7 +369,7 @@ def _ingest_cea(args: argparse.Namespace, paths: Paths) -> int:
 
 def _ingest_offsets(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     if args.estimate:
         print(estimate_offsets(http_fetch, page_size=args.page_size).summary())
@@ -392,7 +392,7 @@ def _ingest_offsets(args: argparse.Namespace, paths: Paths) -> int:
 
 def _ingest_abs_states(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     snapshot = ingest_abs_states(paths, sources_md=args.sources, fetch=http_fetch, as_of=args.as_of)
     state = "stored" if snapshot.created else "unchanged"
@@ -410,7 +410,7 @@ def _ingest(args: argparse.Namespace, paths: Paths) -> int:
     if args.dataset == "abs-states":
         return _ingest_abs_states(args, paths)
     if args.from_file is None and not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     ingest = ingest_register if args.dataset == "register" else ingest_boundaries
     snapshot = ingest(
@@ -506,7 +506,7 @@ def _dbt(args: argparse.Namespace, paths: Paths) -> int:
 
 def _monthly(args: argparse.Namespace, paths: Paths) -> int:
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     steps = default_steps(
         paths,
@@ -658,7 +658,7 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
     if args.command == "estimate":
         return 0
     if not args.yes:
-        print(METERED_MESSAGE, file=sys.stderr)
+        print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
         return 2
     if estimate.over_cap:
         print(

@@ -1,4 +1,4 @@
-"""``accu-tracker ingest offsets``: the metered-connection guard, output and failure exits."""
+"""``accu-tracker ingest offsets``: the download-gate guard, output and failure exits."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def test_refuses_without_yes_before_any_request(
 ) -> None:
     monkeypatch.setattr(cli, "http_fetch", never_fetch)
     assert ingest(root, sources, *extra) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
     assert not root.exists()
     assert not sources.exists()
 

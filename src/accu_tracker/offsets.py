@@ -356,7 +356,7 @@ def ingest_offsets(
     first request. The manifest line is written for a duplicate too (``created`` false).
     """
     if fetch is None:
-        raise ValueError("downloading needs --yes on a metered connection (no fetch function)")
+        raise ValueError("downloading needs --yes (no fetch function)")
     fetched_on = today or _today()
     snapshot_as_of = validate_as_of(as_of) if as_of is not None else fetched_on
     _validate_page_size(page_size)

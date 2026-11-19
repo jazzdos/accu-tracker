@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from accu_tracker import s2_trend
-from accu_tracker.cli import METERED_MESSAGE, build_parser, main
+from accu_tracker.cli import DOWNLOAD_GATE_MESSAGE, build_parser, main
 from accu_tracker.config import Paths
 from tests.s2_offsets_fakes import grid_load, one_item_search
 
@@ -101,7 +101,7 @@ def test_offsets_run_without_yes_exits_2_and_writes_nothing(
     before = _listing(offsets_warehouse.root)
     root = str(offsets_warehouse.root)
     assert main(["--data-root", root, "s2", "run", "--subject", "offsets", "--full"]) == 2
-    assert METERED_MESSAGE in capsys.readouterr().err
+    assert DOWNLOAD_GATE_MESSAGE in capsys.readouterr().err
     assert _listing(offsets_warehouse.root) == before
 
 

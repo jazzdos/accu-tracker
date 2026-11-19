@@ -1055,7 +1055,7 @@ def test_cli_retry_failed_still_needs_yes(
 
     monkeypatch.setattr(s2_trend, "run", fail_run)
     assert main(_s2_run_args(warehouse, "--retry-failed")) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
 
 
 def test_cli_retry_failed_is_a_run_only_option(capsys: pytest.CaptureFixture[str]) -> None:

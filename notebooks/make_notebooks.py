@@ -166,7 +166,7 @@ REPORT_OVERVIEW = """## Overview of the task
 3. Plot the annual NDVI series behind the slopes.
 
 The tables are empty until `accu-tracker s2 estimate` has been read and `s2 run --yes` has been
-allowed (downloads; see the metered-connection rule in `AGENTS.md`).
+allowed (downloads; see the `--yes` rule in `AGENTS.md`).
 """
 
 SUMMARY_SQL = '''summary = con.sql("""

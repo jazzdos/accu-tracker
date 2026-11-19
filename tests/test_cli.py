@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from accu_tracker import budget, cli, s2_trend
-from accu_tracker.cli import main
+from accu_tracker.cli import DOWNLOAD_GATE_MESSAGE, main
 from accu_tracker.config import Paths
 from accu_tracker.load_units import LoadUnit
 from accu_tracker.monthly import MonthlyError, MonthlySteps
@@ -21,7 +21,12 @@ def test_ingest_refuses_to_download_without_yes(
         ["--data-root", str(tmp_path), "ingest", "register", "--sources", str(tmp_path / "S.md")]
     )
     assert code == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
+
+
+def test_download_gate_message_has_no_connection_wording() -> None:
+    assert DOWNLOAD_GATE_MESSAGE == "refusing to download without --yes"
+    assert "connection" not in DOWNLOAD_GATE_MESSAGE.lower()
 
 
 def test_ingest_from_file_requires_as_of(
@@ -81,7 +86,7 @@ def test_s2_rejects_a_zero_block_size(warehouse: Paths, capsys: pytest.CaptureFi
 
 def test_s2_run_refuses_without_yes(warehouse: Paths, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--data-root", str(warehouse.root), "s2", "run", "--only", "EOP100754"]) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
 
 
 def test_s2_run_with_yes_calls_the_trend_runner(
@@ -215,7 +220,7 @@ def test_monthly_refuses_without_yes(
     monkeypatch.setattr(cli, "http_fetch", forbidden)
     monkeypatch.setattr(cli, "run_monthly", forbidden)
     assert main(["--data-root", str(tmp_path), "monthly"]) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
 
 
 def test_monthly_with_yes_runs_the_pipeline(
@@ -518,7 +523,7 @@ def test_s2_run_refusal_comes_after_the_yes_and_cap_checks(
 ) -> None:
     args = ["--data-root", str(warehouse.root), "s2", "run", "--only", "EOP100754"]
     assert main([*args, "--memory-gb", "0.01"]) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
     assert main([*args, "--yes", "--cap-gb", "1", "--memory-gb", "0.01"]) == 2
     assert "exceeds the cap" in capsys.readouterr().err
 

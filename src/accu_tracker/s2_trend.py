@@ -801,7 +801,7 @@ def pooled_project_year(
     of raising. A unit fails with class ``no_items`` when its search returns nothing (it is
     then not loaded), and otherwise with the class name of the exception its search, load,
     NDVI or masking raised. The first failing unit ends the project-year, so later units are
-    not loaded (the connection is metered); ``failure`` names that unit. If every unit
+    not loaded; ``failure`` names that unit. If every unit
     succeeds but no pixel is valid (all masked, or no pixel centre inside the extent) the row
     fails with class ``no_valid_pixels`` for every unit, because an ok row must have a
     non-null ``ndvi_median``; ``run(retry_failed=True)`` reruns these too. Invalid arguments

@@ -67,7 +67,7 @@ def test_refuses_without_yes_before_any_request(
 ) -> None:
     monkeypatch.setattr(cli, "http_fetch", never_fetch)
     assert ingest(root, sources) == 2
-    assert "metered" in capsys.readouterr().err
+    assert "refusing to download without --yes" in capsys.readouterr().err
     assert not root.exists()
     assert not sources.exists()
 

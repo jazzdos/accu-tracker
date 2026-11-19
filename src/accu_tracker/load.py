@@ -16,7 +16,7 @@ the whole load with an error naming the file and the missing columns, and the tr
 back. ``raw.offset_accu_overlap`` holds the geometry-only overlap pairs from
 ``curated/offset_accu_overlap.parquet`` and is created empty when that file is absent; the same
 column check applies to it. Extension auto-install and auto-load are switched off so nothing
-reaches the network (metered connection). ``load_accu_tables`` and ``load_offsets_tables``
+reaches the network. ``load_accu_tables`` and ``load_offsets_tables``
 each load their own four tables in their own transaction, and the ACCU part reads no offsets
 file. ``load_tables`` loads all eight in one transaction.
 """
