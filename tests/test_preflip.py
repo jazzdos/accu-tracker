@@ -38,6 +38,20 @@ OFFSETS_FOOTER: dict[str, str] = {
         '<a href="https://www.wa.gov.au/">Department of Water and\n  Environmental Regulation</a>'
     ),
     "DWER licence": "licensed under <b>CC BY-NC 4.0</b>",
+    "DMIRS": (
+        "Mining Tenements (DMIRS-003), Department of Energy, Mines, "
+        "Industry Regulation and Safety, "
+        '<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'
+    ),
+    "DBCA": (
+        "Legislated Lands and Waters (DBCA-011), Department of Biodiversity, "
+        'Conservation and Attractions, <a href="https://creativecommons.org/licenses/by-nc/4.0/">'
+        "CC BY-NC 4.0</a>"
+    ),
+    "DEA Land Cover": (
+        "DEA Land Cover (Landsat, Collection 3), Geoscience Australia, "
+        '<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'
+    ),
     "ABS": (
         "Based on Australian Bureau of Statistics data "
         '(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)'
@@ -46,7 +60,10 @@ OFFSETS_FOOTER: dict[str, str] = {
 }
 OFFSETS_DISCLAIMER = (
     "Not endorsed by the Department of Water and Environmental Regulation, "
-    "the Clean Energy Regulator, Geoscience Australia, the Australian Bureau of Statistics or Esri."
+    "the Department of Energy, Mines, Industry Regulation and Safety, "
+    "the Department of Biodiversity, "
+    "Conservation and Attractions, the Clean Energy Regulator, Geoscience Australia, "
+    "the Australian Bureau of Statistics or Esri."
 )
 PLAIN = {
     "CER": "Based on Clean Energy Regulator material",
@@ -447,7 +464,19 @@ def test_missing_index_fails(tmp_path: Path) -> None:
 def test_offsets_attributions_constants() -> None:
     assert set(preflip.ATTRIBUTIONS) == {"CER", "DEA", "Esri"}
     assert preflip.OFFSETS_ATTRIBUTIONS["DWER"] == "WA Offsets Register (DWER-078)"
-    assert preflip.OFFSETS_ATTRIBUTIONS["DWER licence"] == "CC BY-NC 4.0"
+    assert preflip.OFFSETS_ATTRIBUTIONS["DWER licence"] == "licensed under CC BY-NC 4.0"
+    assert preflip.OFFSETS_ATTRIBUTIONS["DMIRS"] == (
+        "Mining Tenements (DMIRS-003), Department of Energy, Mines, "
+        "Industry Regulation and Safety, CC BY 4.0"
+    )
+    assert preflip.OFFSETS_ATTRIBUTIONS["DBCA"] == (
+        "Legislated Lands and Waters (DBCA-011), Department of Biodiversity, "
+        "Conservation and Attractions, CC BY-NC 4.0"
+    )
+    assert preflip.OFFSETS_ATTRIBUTIONS["DEA Land Cover"] == (
+        "DEA Land Cover (Landsat, Collection 3), Geoscience Australia, CC BY 4.0"
+    )
+    assert len(set(preflip.OFFSETS_ATTRIBUTIONS.values())) == len(preflip.OFFSETS_ATTRIBUTIONS)
     assert (
         preflip.OFFSETS_ATTRIBUTIONS["ABS"]
         == "Based on Australian Bureau of Statistics data (CC BY 4.0)"
@@ -464,7 +493,10 @@ def test_offsets_page_with_every_credit_passes(tmp_path: Path) -> None:
     assert preflip.check_attributions(site) == []
 
 
-@pytest.mark.parametrize("label", ["DWER", "DWER licence", "ABS", "CER", "DEA", "Esri"])
+@pytest.mark.parametrize(
+    "label",
+    ["DWER", "DWER licence", "ABS", "DMIRS", "DBCA", "DEA Land Cover", "CER", "DEA", "Esri"],
+)
 def test_offsets_page_missing_a_credit_fails(tmp_path: Path, label: str) -> None:
     site = make_site(tmp_path / "site")
     make_offsets_page(site, drop=[label])
@@ -474,6 +506,8 @@ def test_offsets_page_missing_a_credit_fails(tmp_path: Path, label: str) -> None
     assert failures[0].file == "offsets.html"
     assert label in failures[0].render()
     if label == "DWER licence":
+        assert "CC BY-NC 4.0" in failures[0].render()
+    if label == "DBCA":
         assert "CC BY-NC 4.0" in failures[0].render()
     if label == "ABS":
         assert "Based on Australian Bureau of Statistics data (CC BY 4.0)" in failures[0].render()

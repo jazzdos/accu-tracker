@@ -25,10 +25,21 @@
       <section>
         <p id="basemap-notice" class="notice" role="status" hidden></p>
         <p id="map-notice" class="notice notice-error" role="alert" hidden></p>
+        <div id="map-controls" class="map-controls">
+          <div id="basemap-control" hidden>
+            <label for="basemap-select">Base map</label>
+            <select id="basemap-select" name="basemap"></select>
+          </div>
+          <fieldset id="context-layers">
+            <legend>Context layers (loaded live from the data custodians)</legend>
+          </fieldset>
+          <p id="context-notice" class="notice" role="status" hidden></p>
+        </div>
         <div class="map-row">
           <div class="map-column">
             <div id="map" class="map"></div>
             <ul id="legend" class="legend"></ul>
+            <p id="legend-rule"></p>
             <p id="offsets-summary"></p>
           </div>
           <section id="detail-panel" class="detail-panel" tabindex="0" aria-labelledby="detail-heading">
@@ -53,6 +64,11 @@
         <div class="table-wrap"><table id="overlap-table"></table></div>
       </section>
       <section>
+        <h2>Method: how the trend classes move with the settings</h2>
+        <p>The first table re-classes the offsets at three significance levels with the same 4-year minimum. The second table shows what the old slope cut-off rule would have given. The class on this page is the 0.10 row of the first table.</p>
+        <div id="sensitivity"></div>
+      </section>
+      <section>
         <h2>Data and coordinate systems</h2>
         <p>The published files behind this page, so any figure can be recomputed:</p>
         <ul id="data-files" class="data-files"></ul>
@@ -65,8 +81,11 @@
     <p>Register and project areas: <a href="https://cer.gov.au/document/accu-scheme-project-register-0">ACCU Scheme project register</a> and <a href="https://data.gov.au/data/dataset/4eac1209-869f-466f-b583-70ffded90a56">ACCU Scheme project areas</a>, Clean Energy Regulator. Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 International licence (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</p>
     <p>Vegetation trend: computed from <a href="https://www.dea.ga.gov.au/">Digital Earth Australia</a> Sentinel-2 analysis ready data, &copy; Commonwealth of Australia (Geoscience Australia), licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Contains modified Copernicus Sentinel data 2015-present.</p>
     <p>WA boundary: Australian Statistical Geography Standard (ASGS) Edition 3, 2021, States and Territories (generalised), Australian Bureau of Statistics. Based on Australian Bureau of Statistics data (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). The boundary was selected for Western Australia, simplified and reprojected.</p>
+    <p>Mining tenements (optional layer): Mining Tenements (DMIRS-003), Department of Energy, Mines, Industry Regulation and Safety, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Loaded live from the custodian's map service, not modified or stored.</p>
+    <p>Legislated lands and waters (optional layer): Legislated Lands and Waters (DBCA-011), Department of Biodiversity, Conservation and Attractions, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>. Loaded live from the custodian's map service, not modified or stored.</p>
+    <p>Land cover (optional layer): DEA Land Cover (Landsat, Collection 3), Geoscience Australia, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. &copy; Commonwealth of Australia (Geoscience Australia). Loaded live from the custodian's map service, not modified or stored.</p>
     <p>Map: ArcGIS Maps SDK for JavaScript. Basemap Powered by Esri; the map's attribution lists the basemap data providers.</p>
-    <p>Not endorsed by the Department of Water and Environmental Regulation, the Clean Energy Regulator, Geoscience Australia, the Australian Bureau of Statistics or Esri. The trends and overlaps describe the published data; they make no claim about whether any offset meets its conditions or whether any project's credits are justified.</p>
+    <p>Not endorsed by the Department of Water and Environmental Regulation, the Department of Energy, Mines, Industry Regulation and Safety, the Department of Biodiversity, Conservation and Attractions, the Clean Energy Regulator, Geoscience Australia, the Australian Bureau of Statistics or Esri. The trends and overlaps describe the published data; they make no claim about whether any offset meets its conditions or whether any project's credits are justified.</p>
   </footer>
 </body>
 </html>
