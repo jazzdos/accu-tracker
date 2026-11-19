@@ -65,7 +65,7 @@ Keep `infra/bootstrap/terraform.tfstate` local; it is gitignored.
 
 The bucket name `jazzdos-accu-tracker-tfstate` is unverified for global availability. If S3 reports it taken, change both the `bucket` in `versions.tf` and the default of `state_bucket_name` in `bootstrap/variables.tf`.
 
-## Offline init (metered connection)
+## Offline init (no provider download)
 
 ```
 terraform -chdir=infra init -backend=false -plugin-dir=$HOME/Documents/swan-wetland-change/infra/.terraform/providers

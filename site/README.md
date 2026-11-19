@@ -76,7 +76,7 @@ The page loads `https://js.arcgis.com/5.1.27/` and the matching `esri/themes/lig
 
 ## Local preview
 
-From the repo root. Everything is offline except that the browser loads the SDK from `js.arcgis.com`, which is a download on a metered link.
+From the repo root. Everything is offline except that the browser loads the SDK from `js.arcgis.com`.
 
 ```
 conda activate accu-tracker

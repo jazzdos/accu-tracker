@@ -41,7 +41,7 @@ Data root is `~/data/accu-tracker/{raw,external,interim,curated,reports}` plus `
 - Fixed CRS pair: vectors are stored in EPSG:7844 (GDA2020 geographic, the source CRS); every area and the Sentinel-2 grid use EPSG:3577 (GDA94 / Australian Albers, DEA's grid). Code asserts both with `geoframe.crs.expect_epsg`; nothing infers a CRS from coordinates.
 - Record the source CRS, operation CRS and units with every output.
 - Notebooks follow the geospatial-framework module skeleton: setup and data download first, outputs to `outputs/`.
-- Nothing downloads without `--yes` (metered connection). Agents never install packages.
+- `accu-tracker` commands that download need `--yes`. Agents never install packages.
 - `accu-tracker monthly --offsets` (off by default on the command line; `system/accu-tracker.service` passes it since 2026-11-18, ops-log entry of that date, and any change to its `--offsets` on luminosity, removal included, needs Jarrod's approval with an ops-log entry written first) runs ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets after every ACCU step, after export and upload, and after the ACCU build marker, also when the ACCU side has no change. The monthly ACCU load reads no offsets file and its dbt build runs with `--exclude tag:offsets`, so offsets cannot hold the ACCU publish. An offsets failure skips the remaining offsets steps and exits 4; an ACCU step failure exits 1.
 
 ## Locked decisions

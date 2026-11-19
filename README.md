@@ -83,8 +83,7 @@ expected fields. `--estimate` with `--yes` requests the count and one page of at
 features, prints the row count and an estimated size, and stores nothing. The layer held 1,813
 features on 2026-11-15 and is about 5 MB uncompressed (about 0.75 MB with gzip; the ingest sends
 no `Accept-Encoding`, so it downloads the uncompressed size), measured by the probe in
-`docs/research/2026-11-15-wa-offsets-service-probe.md`. The command needs `--yes` (metered
-connection). The offsets row in data/SOURCES.md has `redistribute_public` true by Jarrod's
+`docs/research/2026-11-15-wa-offsets-service-probe.md`. The command needs `--yes`. The offsets row in data/SOURCES.md has `redistribute_public` true by Jarrod's
 decision of 2026-11-18: the SLIP layer's Creative Commons Non-Commercial (Any) statement governs,
 read as CC BY-NC 4.0, and DWER was not asked. An ingest never rewrites an existing row's licence or
 `redistribute_public`, and a fresh row with no decision records false. The first real fetch was the
@@ -287,7 +286,7 @@ accu-tracker s2 run --subject offsets --full --yes  # measures those sites with 
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads
-without `--yes`: the owner works on a metered connection and every fetch is a decision.
+without `--yes`.
 
 `accu-tracker monthly --yes` runs the whole refresh in this order: ingest the register; read the
 CKAN package metadata and ingest boundaries only when the resource date differs from the `as_of`
