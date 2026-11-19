@@ -423,17 +423,23 @@ models:
       slope (median of pairwise slopes of annual median NDVI), unlike the least-squares slope the
       site map computes for ACCU projects. The series is the years at or after the decision year,
       or all years when there is no decision year (the placeholder date 2100-01-01 gives none);
-      years with fewer than var min_observations (3) clear observations are dropped. trend_class
-      uses the threshold var offset_trend_threshold (0.005 NDVI per year, strict, with a 1e-9
-      tolerance) and is 'none' when fewer than two years remain. is_small_site uses var
+      years with fewer than var min_observations (3) clear observations are dropped. The trend is
+      tested with Mann-Kendall over the same fitted years. trend_class is rising or falling when
+      the two-sided p is below var offset_trend_alpha (0.10) and the Theil-Sen slope is positive or
+      negative, no_clear_trend when the offset has at least var offset_trend_min_years (4) fitted
+      years and neither holds, and not_tested below that. The p is exact, from the seed
+      offset_mann_kendall_null, for 4 to 10 fitted years without ties; otherwise it is the
+      tie-corrected normal approximation without continuity correction (Abramowitz and Stegun
+      7.1.26 for the normal tail, absolute error below 1.5e-7), which matches
+      scipy.stats.kendalltau. mk_p_value is null below 4 fitted years. is_small_site uses var
       offset_min_pixels, whose default is 50, chosen from the profile of the first real WA
       offsets snapshot in docs/research/2026-11-16-wa-offsets-first-snapshot.md, and is null
-      when there is no pixel_count. no_trend_reason is null when a trend
-      exists and otherwise one of fund_only (the only offset type is Offset funds), no_geometry
-      (no polygon in the latest snapshot), not_measured (no result rows, or only failed rows
-      without a no-valid-pixels failure), no_valid_pixels (every result row failed and one failed
-      for lack of valid pixels) or too_few_years (some usable years, but fewer than two). The
-      first measured year is 2017 (accu_tracker.budget.YEARS), so an offset decided in 2017 or
+      when there is no pixel_count. no_trend_reason is null when the offset has at least
+      offset_trend_min_years fitted years and otherwise one of fund_only (the only offset type is
+      Offset funds), no_geometry (no polygon in the latest snapshot), not_measured (no result
+      rows, or only failed rows without a no-valid-pixels failure), no_valid_pixels (every result
+      row failed and one failed for lack of valid pixels) or too_few_years (1 to 3 fitted years).
+      The first measured year is 2017 (accu_tracker.budget.YEARS), so an offset decided in 2017 or
       earlier has no years before the decision and a null mean_before.
     columns:
       - name: offset_id
@@ -454,6 +460,14 @@ models:
       - name: n_years
         description: >-
           Number of usable years in the series; 0 when none.
+      - name: fitted_years
+        description: >-
+          Number of years the slope and the test use, the usable years at or after the decision
+          year; equals n_years.
+      - name: mk_p_value
+        description: >-
+          Two-sided Mann-Kendall p of the fitted series; null below var offset_trend_min_years
+          fitted years, and 1.0 when S is 0.
       - name: mean_before
         description: >-
           Mean of the annual median NDVI over usable years before the decision year; null when the
@@ -469,19 +483,24 @@ models:
           True when pixel_count is below var offset_min_pixels; null when pixel_count is null.
       - name: trend_class
         description: >-
-          'rising' when slope_per_year exceeds the threshold, 'falling' when it is below minus the
-          threshold, 'flat' otherwise, and 'none' when n_years is below 2.
+          'rising' when mk_p_value is below var offset_trend_alpha and slope_per_year is positive,
+          'falling' when it is below alpha and the slope is negative, 'no_clear_trend' when the
+          offset has at least var offset_trend_min_years fitted years and neither holds, and
+          'not_tested' with fewer fitted years or when the offset was not measured.
         tests:
           - accepted_values:
-              values: ['rising', 'falling', 'flat', 'none']
+              arguments:
+                values: ['rising', 'falling', 'no_clear_trend', 'not_tested']
               config: {tags: [offsets]}
       - name: no_trend_reason
         description: >-
-          Why there is no trend: fund_only, no_geometry, not_measured, no_valid_pixels or
-          too_few_years, checked in that order; null when n_years is 2 or more.
+          Why there is no trend test: fund_only, no_geometry, not_measured, no_valid_pixels or
+          too_few_years (1 to 3 fitted years), checked in that order; null when fitted_years is
+          var offset_trend_min_years or more.
         tests:
           - accepted_values:
-              values: ['fund_only', 'no_geometry', 'not_measured', 'no_valid_pixels', 'too_few_years']
+              arguments:
+                values: ['fund_only', 'no_geometry', 'not_measured', 'no_valid_pixels', 'too_few_years']
               config: {tags: [offsets]}
       - name: offset_type
         description: >-
@@ -492,3 +511,45 @@ models:
       - name: offset_bioregions
         description: >-
           Bioregions of the offset from stg_offsets at the latest snapshot containing the offset.
+  - name: fct_offset_trend_sensitivity
+    description: >-
+      How the offset trend classes move with the method settings, for the method section of the
+      offsets page. One row per (method, parameter, trend_class), 28 rows: the mann_kendall rows
+      re-class fct_offset_vegetation_summary at each alpha in var offset_sensitivity_alphas with
+      the summary's offset_trend_min_years, and the slope_cutoff rows apply the pre-v2 Theil-Sen
+      cut-off rule at each cut-off in var offset_sensitivity_cutoffs. Classes with no offsets
+      have a count of 0.
+    columns:
+      - name: method
+        description: >-
+          'mann_kendall' or 'slope_cutoff'.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+          - accepted_values:
+              arguments:
+                values: ['mann_kendall', 'slope_cutoff']
+              config: {tags: [offsets]}
+      - name: parameter
+        description: >-
+          The alpha (mann_kendall) or the NDVI-per-year cut-off (slope_cutoff) of the row.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: trend_class
+        description: >-
+          rising, falling, no_clear_trend or not_tested for mann_kendall; rising, falling, flat or
+          none for slope_cutoff.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+          - accepted_values:
+              arguments:
+                values: ['rising', 'falling', 'no_clear_trend', 'not_tested', 'flat', 'none']
+              config: {tags: [offsets]}
+      - name: offset_count
+        description: >-
+          Number of current offsets in the class at this parameter; 0 when none.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}

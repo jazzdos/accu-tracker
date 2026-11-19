@@ -19,23 +19,27 @@
     trend: "offset-trend",
     overlap: "offset-overlap",
   });
+  // Published with the offsets files and required in the manifest, but not fetched by the page:
+  // a manifest without it comes from a pre-v2 export, whose trend classes this page cannot read.
+  const REQUIRED_UNFETCHED = Object.freeze(["offset-trend-sensitivity"]);
   const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-  const TREND_CLASSES = Object.freeze(["rising", "flat", "falling", "none"]);
+  const TREND_CLASSES = Object.freeze(["rising", "falling", "no_clear_trend", "not_tested"]);
   const TREND_COLOURS = Object.freeze({
     rising: Object.freeze([0, 158, 115]),
-    flat: Object.freeze([240, 228, 66]),
     falling: Object.freeze([204, 121, 167]),
-    none: Object.freeze([94, 114, 128]),
+    no_clear_trend: Object.freeze([240, 228, 66]),
+    not_tested: Object.freeze([94, 114, 128]),
   });
   const TREND_LABELS = Object.freeze({
     rising: "Rising",
-    flat: "Flat",
     falling: "Falling",
-    none: "No trend",
+    no_clear_trend: "No clear trend",
+    not_tested: "Not tested",
   });
-  // Mirrors the default of dbt var offset_trend_threshold in
-  // dbt/models/marts/fct_offset_vegetation_summary.sql; display only, the class comes from dbt.
-  const TREND_THRESHOLD = 0.005;
+  // These mirror dbt vars offset_trend_alpha and offset_trend_min_years in
+  // dbt/dbt_project.yml and are used for the legend text only; the class comes from dbt.
+  const TREND_ALPHA = 0.1;
+  const TREND_MIN_YEARS = 4;
   const NOT_PUBLISHED_MESSAGE = "The WA offsets data is not published yet.";
   const LAYER_COPYRIGHT = "Department of Water and Environmental Regulation (CC BY-NC 4.0)";
   const BASEMAP = "arcgis/light-gray";
@@ -159,6 +163,12 @@
       }
       wanted.push([key, dataFileUrl(logical, files[logical])]);
     }
+    for (const logical of REQUIRED_UNFETCHED) {
+      if (!files[logical]) {
+        throw new Error(`manifest has no entry for '${logical}'`);
+      }
+      dataFileUrl(logical, files[logical]);
+    }
     const payloads = await Promise.all(
       wanted.map(async ([, url]) => {
         const reply = await fetchFn(url);
@@ -176,7 +186,7 @@
   }
 
   function trendClassOf(value) {
-    return TREND_CLASSES.includes(value) ? value : "none";
+    return TREND_CLASSES.includes(value) ? value : "not_tested";
   }
 
   // GeoJSONLayer has no boolean field type, and the layer needs only the id and the class.
@@ -205,7 +215,7 @@
       type: "unique-value",
       field: "trend_class",
       defaultLabel: "Other",
-      defaultSymbol: fill(TREND_COLOURS.none),
+      defaultSymbol: fill(TREND_COLOURS.not_tested),
       uniqueValueInfos: TREND_CLASSES.map((cls) => ({
         value: cls,
         label: TREND_LABELS[cls],
@@ -215,7 +225,7 @@
   }
 
   function trendCounts(collection) {
-    const counts = { rising: 0, flat: 0, falling: 0, none: 0 };
+    const counts = { rising: 0, falling: 0, no_clear_trend: 0, not_tested: 0 };
     for (const feature of collection.features) {
       counts[trendClassOf((feature.properties || {}).trend_class)] += 1;
     }
@@ -229,26 +239,29 @@
 
   function legendItems(counts) {
     const c = counts || {};
-    const up = "+" + TREND_THRESHOLD.toFixed(3);
-    const down = "-" + TREND_THRESHOLD.toFixed(3);
+    const alpha = TREND_ALPHA.toFixed(2);
     return [
       {
         cls: "rising",
-        label: "Rising (slope above " + up + " per year): " + offsetCount(c.rising),
-      },
-      {
-        cls: "flat",
         label:
-          "Flat (slope from " + down + " to " + up + " per year): " + offsetCount(c.flat),
+          "Rising (Mann-Kendall p below " + alpha + ", Theil-Sen slope above 0): " +
+          offsetCount(c.rising),
       },
       {
         cls: "falling",
-        label: "Falling (slope below " + down + " per year): " + offsetCount(c.falling),
+        label: "Falling (p below " + alpha + ", slope below 0): " + offsetCount(c.falling),
       },
       {
-        cls: "none",
+        cls: "no_clear_trend",
         label:
-          "No trend (fewer than two usable years, or not measured): " + offsetCount(c.none),
+          "No clear trend (p " + alpha + " or above, at least " + TREND_MIN_YEARS +
+          " fitted years): " + offsetCount(c.no_clear_trend),
+      },
+      {
+        cls: "not_tested",
+        label:
+          "Not tested (fewer than " + TREND_MIN_YEARS + " fitted years, or not measured): " +
+          offsetCount(c.not_tested),
       },
     ];
   }
@@ -261,7 +274,7 @@
     const items = legendItems(counts).map((item) => {
       const li = doc.createElement("li");
       const swatch = doc.createElement("span");
-      swatch.setAttribute("class", "swatch swatch-" + item.cls);
+      swatch.setAttribute("class", "swatch swatch-offset-" + item.cls);
       const label = doc.createElement("span");
       label.textContent = item.label;
       li.append(swatch, label);
@@ -829,7 +842,8 @@
     TREND_CLASSES,
     TREND_COLOURS,
     TREND_LABELS,
-    TREND_THRESHOLD,
+    TREND_ALPHA,
+    TREND_MIN_YEARS,
     NOT_PUBLISHED_MESSAGE,
     LAYER_COPYRIGHT,
     BASEMAP,

@@ -33,17 +33,20 @@ the reason, and both manifest entries record ``withheld_cea_rows: N``. When the 
 nothing is withheld and ``withheld_cea_rows`` is 0. Each point in ``trend-by-project.json``
 carries its ``extent`` so a reader can tell which rows are CEA-masked.
 
-Three WA offsets files follow the ACCU files: ``offsets-<sha8>.geojson`` (one dissolved,
+Four WA offsets files follow the ACCU files: ``offsets-<sha8>.geojson`` (one dissolved,
 simplified feature per current offset at the latest offsets ``as_of`` that has a curated
-geometry, in EPSG:4326), ``offset-trend-<sha8>.json`` and ``offset-overlap-<sha8>.json``. They
-are all-or-nothing and never a refusal. They are skipped, with the reason printed to stdout
-(full paths) and recorded under ``skipped.offsets`` in the
+geometry, in EPSG:4326), ``offset-trend-<sha8>.json``, ``offset-overlap-<sha8>.json`` and
+``offset-trend-sensitivity-<sha8>.json`` (the class counts of
+``marts.fct_offset_trend_sensitivity`` at Mann-Kendall alphas 0.05, 0.10 and 0.20 and at the
+pre-v2 slope cut-offs). They are all-or-nothing and never a refusal. They are skipped, with the
+reason printed to stdout (full paths) and recorded under ``skipped.offsets`` in the
 manifest (path-free, because the manifest is uploaded; ``skipped`` is always present, ``{}``
 when nothing is skipped), when the offsets row in ``data/SOURCES.md`` is missing or not
 ``redistribute_public`` true, when an offsets mart is absent from the DuckDB file, when
 ``marts.fct_offset_area`` has no ``as_of``, or when the curated geometry parquet for that
-``as_of`` is missing. Only the fields in ``OFFSET_FEATURE_FIELDS``, ``OFFSET_TREND_FIELDS`` and
-``OFFSET_OVERLAP_FIELDS`` are published; the free-text and party fields in
+``as_of`` is missing. Only the fields in ``OFFSET_FEATURE_FIELDS``, ``OFFSET_TREND_FIELDS``,
+``OFFSET_OVERLAP_FIELDS`` and ``OFFSET_SENSITIVITY_FIELDS`` are published; the free-text and
+party fields in
 ``OFFSET_WITHHELD_FIELDS`` are never written. Each offsets manifest entry records the offsets
 ``as_of``, the CRS pair, the area CRS and unit, the licence and the attribution. Current
 offsets with no curated geometry (the fund-only offsets) are left out of the GeoJSON and counted
@@ -97,8 +100,9 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "offsets": (OFFSETS_SOURCE, DEA_S2_SOURCE),
     "offset-trend": (OFFSETS_SOURCE, DEA_S2_SOURCE),
     "offset-overlap": (OFFSETS_SOURCE, REGISTER_SOURCE, AREAS_SOURCE),
+    "offset-trend-sensitivity": (OFFSETS_SOURCE, DEA_S2_SOURCE),
 }
-OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap", "offset-trend-sensitivity")
 # CEA and the offsets files are optional: a false or missing row skips them instead of refusing
 # the export.
 OPTIONAL_TABLES = frozenset({"cea", *OFFSET_LOGICALS})
@@ -146,6 +150,8 @@ OFFSET_FEATURE_FIELDS = (
     "decision_year",
     "trend_class",
     "slope_per_year",
+    "mk_p_value",
+    "fitted_years",
     "is_small_site",
 )
 OFFSET_TREND_FIELDS = ("offset_id", "year", "ndvi_median", "valid_fraction", "observation_count")
@@ -159,6 +165,7 @@ OFFSET_OVERLAP_FIELDS = (
     "touches_cea",
     "is_sliver",
 )
+OFFSET_SENSITIVITY_FIELDS = ("method", "parameter", "trend_class", "offset_count")
 # Fields that must never be published. Used by tests only; the queries select by name.
 OFFSET_WITHHELD_FIELDS = (
     "proponent",
@@ -179,6 +186,7 @@ OFFSETS_MARTS = (
     "fct_offset_vegetation_summary",
     "fct_offset_vegetation_trend",
     "fct_offset_accu_overlap",
+    "fct_offset_trend_sensitivity",
 )
 OFFSETS_LICENCE = "CC BY-NC 4.0"
 OFFSETS_ATTRIBUTION = (
@@ -192,7 +200,7 @@ SOURCES_MD_NAME = "SOURCES.md"
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
-    "s.slope_per_year, s.is_small_site "
+    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site "
     "from marts.fct_offset_vegetation_summary s "
     "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
 )
@@ -204,6 +212,10 @@ OFFSET_OVERLAP_QUERY = (
     "select offset_id, project_id, project_name, overlap_ha, share_of_offset, "
     "share_of_project, touches_cea, is_sliver "
     "from marts.fct_offset_accu_overlap order by offset_id, project_id"
+)
+OFFSET_SENSITIVITY_QUERY = (
+    "select method, parameter, trend_class, offset_count "
+    "from marts.fct_offset_trend_sensitivity order by method, parameter, trend_class"
 )
 OFFSET_TREND_GRID_QUERY = (
     "select crs, resolution_m, window_start, window_end from marts.fct_offset_vegetation_trend"
@@ -646,7 +658,7 @@ def _write_offsets(
     record: Callable[[str, tuple[str, str], int], None],
     files: dict[str, dict[str, Any]],
 ) -> None:
-    """Write the three offsets files and add their manifest entries to ``files``."""
+    """Write the four offsets files and add their manifest entries to ``files``."""
     collection, transformation, fund_only = _offsets_collection(
         con, paths.offsets_geometry_parquet(as_of), as_of
     )
@@ -691,6 +703,10 @@ def _write_offsets(
     written = _write_json(overlap, paths.export_dir, "offset-overlap")
     record("offset-overlap", written, len(overlap))
     files["offset-overlap"].update(common)
+    sensitivity = _records(con, OFFSET_SENSITIVITY_QUERY)
+    written = _write_json(sensitivity, paths.export_dir, "offset-trend-sensitivity")
+    record("offset-trend-sensitivity", written, len(sensitivity))
+    files["offset-trend-sensitivity"].update(common)
 
 
 def _sha256(path: Path) -> str:

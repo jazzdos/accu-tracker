@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from accu_tracker import export, sources
 from accu_tracker.config import Paths
@@ -39,7 +40,7 @@ from tests.test_site import (
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
 SDK_PIN = "https://js.arcgis.com/5.1.27/"
-TREND_CLASSES = ("rising", "flat", "falling", "none")
+TREND_CLASSES = ("rising", "falling", "no_clear_trend", "not_tested")
 OFFSET_PAGE_IDS = (
     "offsets-as-of",
     "offsets-notice",
@@ -103,6 +104,8 @@ def run_js(node: str, tmp_path: Path, body: str, export_dir: Path | None = None)
 
 STUB_AS_OF = "2026-11-15"
 STUB_HASH = "0123abcd"
+# The files the page fetches; the sensitivity file is published for readers of the export.
+PAGE_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
 STUB_TRANSFORMATION = "EPSG:7844 to EPSG:4326 (fixture)"
 
 
@@ -125,6 +128,8 @@ def _stub_features() -> list[dict[str, Any]]:
                 "decision_year": 2015,
                 "trend_class": "rising",
                 "slope_per_year": 0.012,
+                "mk_p_value": 0.004,
+                "fitted_years": 6,
                 "is_small_site": False,
             },
             (115.80, -32.00),
@@ -138,8 +143,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "stated_area_ha": None,
                 "computed_area_ha": 2.5,
                 "decision_year": None,
-                "trend_class": "none",
+                "trend_class": "not_tested",
                 "slope_per_year": None,
+                "mk_p_value": None,
+                "fitted_years": 0,
                 "is_small_site": True,
             },
             (115.82, -32.00),
@@ -155,6 +162,8 @@ def _stub_features() -> list[dict[str, Any]]:
                 "decision_year": 2012,
                 "trend_class": "falling",
                 "slope_per_year": -0.02,
+                "mk_p_value": 0.01,
+                "fitted_years": 5,
                 "is_small_site": False,
             },
             (115.84, -32.00),
@@ -168,8 +177,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "stated_area_ha": 5.0,
                 "computed_area_ha": 4.0,
                 "decision_year": 2018,
-                "trend_class": "flat",
+                "trend_class": "no_clear_trend",
                 "slope_per_year": 0.001,
+                "mk_p_value": 0.6,
+                "fitted_years": 4,
                 "is_small_site": False,
             },
             (115.86, -32.00),
@@ -256,6 +267,7 @@ def write_stub_export(
             "offsets": (f"offsets-{STUB_HASH}.geojson", collection, len(features)),
             "offset-trend": (f"offset-trend-{STUB_HASH}.json", trend, len(trend)),
             "offset-overlap": (f"offset-overlap-{STUB_HASH}.json", overlap, len(overlap)),
+            "offset-trend-sensitivity": (f"offset-trend-sensitivity-{STUB_HASH}.json", [], 0),
         }
         for logical, (name, payload, row_count) in payloads.items():
             (dest / name).write_text(json.dumps(payload), encoding="utf-8")
@@ -479,26 +491,45 @@ def test_offsets_js_source_reads_the_manifest_entries_and_checks_file_names() ->
 
 def test_offsets_trend_colours_and_labels_in_source() -> None:
     text = site_text("offsets.js")
-    pattern = r"(rising|flat|falling|none): Object\.freeze\(\[(\d+), (\d+), (\d+)\]\)"
+    pattern = (
+        r"(rising|falling|no_clear_trend|not_tested): Object\.freeze\(\[(\d+), (\d+), (\d+)\]\)"
+    )
     found = re.findall(pattern, text)
     assert sorted(match[0] for match in found) == sorted(TREND_CLASSES)
     triples = {match[0]: [int(number) for number in match[1:]] for match in found}
     assert len({tuple(rgb) for rgb in triples.values()}) == 4
+    assert triples == {
+        "rising": [0, 158, 115],
+        "falling": [204, 121, 167],
+        "no_clear_trend": [240, 228, 66],
+        "not_tested": [94, 114, 128],
+    }
     for cls, rgb in triples.items():
-        assert css_rgb(f".swatch-{cls}") == rgb, cls
+        assert css_rgb(f".swatch-offset-{cls}") == rgb, cls
     labels = re.search(r"TREND_LABELS = Object\.freeze\(\{(.*?)\}\)", text, re.DOTALL)
     assert labels is not None
-    for label in ("Rising", "Flat", "Falling", "No trend"):
+    for label in ("Rising", "Falling", "No clear trend", "Not tested"):
         assert f'"{label}"' in labels.group(1), label
 
 
-def test_offsets_trend_threshold_matches_the_dbt_default() -> None:
-    js = re.search(r"TREND_THRESHOLD = ([0-9.]+);", site_text("offsets.js"))
-    assert js is not None
+def test_offsets_trend_alpha_and_min_years_match_the_dbt_vars() -> None:
+    text = site_text("offsets.js")
+    alpha = re.search(r"TREND_ALPHA = ([0-9.]+);", text)
+    years = re.search(r"TREND_MIN_YEARS = (\d+);", text)
+    assert alpha is not None
+    assert years is not None
+    project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text(encoding="utf-8"))
+    assert float(alpha.group(1)) == project["vars"]["offset_trend_alpha"]
+    assert int(years.group(1)) == project["vars"]["offset_trend_min_years"]
     sql = (ROOT / "dbt/models/marts/fct_offset_vegetation_summary.sql").read_text(encoding="utf-8")
-    dbt = re.search(r"var\('offset_trend_threshold',\s*([0-9.]+)\)", sql)
-    assert dbt is not None
-    assert float(js.group(1)) == float(dbt.group(1))
+    sql_alpha = re.search(r"var\('offset_trend_alpha',\s*([0-9.]+)\)", sql)
+    sql_years = re.search(r"var\('offset_trend_min_years',\s*(\d+)\)", sql)
+    assert sql_alpha is not None
+    assert sql_years is not None
+    assert float(alpha.group(1)) == float(sql_alpha.group(1))
+    assert int(years.group(1)) == int(sql_years.group(1))
+    assert "TREND_THRESHOLD" not in text
+    assert "0.005" not in text
 
 
 def test_site_workflow_invalidates_the_offsets_files() -> None:
@@ -573,6 +604,12 @@ def test_load_offsets_refuses_unsafe_or_incomplete_manifests(node: str, tmp_path
         "offset-overlap": write_stub_export(tmp_path / "unsafe-overlap", unsafe="offset-overlap"),
         "offset-trend": write_stub_export(tmp_path / "no-trend", drop="offset-trend"),
         "overlap-missing": write_stub_export(tmp_path / "no-overlap", drop="offset-overlap"),
+        "sensitivity-missing": write_stub_export(
+            tmp_path / "no-sensitivity", drop="offset-trend-sensitivity"
+        ),
+        "sensitivity-unsafe": write_stub_export(
+            tmp_path / "unsafe-sensitivity", unsafe="offset-trend-sensitivity"
+        ),
         "format": write_stub_export(tmp_path / "v2", format_version=2),
     }
     body = (
@@ -598,6 +635,8 @@ out(results);
         ("offset-overlap", "offset-overlap"),
         ("offset-trend", "offset-trend"),
         ("overlap-missing", "offset-overlap"),
+        ("sensitivity-missing", "offset-trend-sensitivity"),
+        ("sensitivity-unsafe", "offset-trend-sensitivity"),
     ):
         assert results[name]["ok"] is False, name
         assert results[name]["calls"] == 1, name
@@ -836,11 +875,11 @@ out({
     assert result["type"] == "FeatureCollection"
     assert result["keys"] == [["offset_id", "trend_class"]] * 3
     assert result["ids"] == ["12", "3", "4"]
-    assert result["classes"] == ["rising", "none", "none"]
+    assert result["classes"] == ["rising", "not_tested", "not_tested"]
     assert result["sameGeometry"] is True
     assert result["field"] == "trend_class"
     assert result["values"] == list(TREND_CLASSES)
-    assert result["labels"] == ["Rising", "Flat", "Falling", "No trend"]
+    assert result["labels"] == ["Rising", "Falling", "No clear trend", "Not tested"]
     assert all(colour[3] == 0.55 for colour in result["colours"])
     assert len({tuple(colour) for colour in result["colours"]}) == 4
     assert result["defaultColour"] == result["colours"][3]
@@ -848,9 +887,9 @@ out({
 
 def test_legend_names_four_classes_with_counts(node: str, tmp_path: Path) -> None:
     body = r"""
-const items = O.legendItems({ rising: 1, flat: 2 });
+const items = O.legendItems({ rising: 1, no_clear_trend: 2 });
 const doc = fakeDocument(PAGE_IDS);
-const filled = O.renderLegend(doc, { rising: 1, flat: 2 });
+const filled = O.renderLegend(doc, { rising: 1, no_clear_trend: 2 });
 const lis = doc.elements.legend.children;
 out({
   classes: items.map((i) => i.cls),
@@ -864,19 +903,24 @@ out({
     result = run_js(node, tmp_path, body)
     assert result["classes"] == list(TREND_CLASSES)
     labels = result["labels"]
-    for label, start in zip(labels, ("Rising", "Flat", "Falling", "No trend"), strict=True):
+    for label, start in zip(
+        labels, ("Rising", "Falling", "No clear trend", "Not tested"), strict=True
+    ):
         assert label.startswith(start)
-    assert "+0.005" in labels[0]
-    assert "-0.005" in labels[2]
-    assert "+0.005" in labels[1]
-    assert "-0.005" in labels[1]
+    assert "0.10" in labels[0]
+    assert "0.10" in labels[1]
+    assert "0.10" in labels[2]
+    assert "Mann-Kendall" in labels[0]
+    assert "4 fitted years" in labels[2]
+    assert "4 fitted years" in labels[3]
+    assert not any("0.005" in label for label in labels)
     assert labels[0].endswith("1 offset")
-    assert labels[1].endswith("2 offsets")
-    assert labels[2].endswith("0 offsets")
+    assert labels[1].endswith("0 offsets")
+    assert labels[2].endswith("2 offsets")
     assert labels[3].endswith("0 offsets")
     assert result["filled"] is True
     assert result["liCount"] == 4
-    assert result["swatches"] == [f"swatch swatch-{cls}" for cls in TREND_CLASSES]
+    assert result["swatches"] == [f"swatch swatch-offset-{cls}" for cls in TREND_CLASSES]
     assert result["missing"] is False
 
 
@@ -885,8 +929,8 @@ def test_sort_rows(node: str, tmp_path: Path) -> None:
 const rows = [
   { offset_id: "12", computed_area_ha: 5, trend_class: "falling" },
   { offset_id: "3", computed_area_ha: 5, trend_class: "rising" },
-  { offset_id: "100", computed_area_ha: null, trend_class: "none" },
-  { offset_id: "7", computed_area_ha: 1, trend_class: "flat" },
+  { offset_id: "100", computed_area_ha: null, trend_class: "not_tested" },
+  { offset_id: "7", computed_area_ha: 1, trend_class: "no_clear_trend" },
 ];
 const ids = (list) => list.map((r) => r.offset_id);
 out({
@@ -903,7 +947,7 @@ out({
     assert result["idDesc"] == ["100", "12", "7", "3"]
     assert result["areaAsc"] == ["7", "3", "12", "100"]
     assert result["areaDesc"] == ["3", "12", "7", "100"]
-    assert result["trendAsc"] == ["3", "7", "12", "100"]
+    assert result["trendAsc"] == ["3", "12", "7", "100"]
     assert result["original"] == ["12", "3", "100", "7"]
 
 
@@ -1273,11 +1317,12 @@ out({
     result = run_js(node, tmp_path, body, offsets_export)
     assert result["calls"][0] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert sorted(call["url"] for call in result["calls"][1:]) == sorted(
-        "data/" + manifest["files"][logical]["file"] for logical in OFFSET_LOGICALS
+        "data/" + manifest["files"][logical]["file"] for logical in PAGE_LOGICALS
     )
     assert len(result["calls"]) == 4
+    assert "offset-trend-sensitivity" in manifest["files"]
     assert result["published"] is True
-    assert set(result["classes"]) <= set(TREND_CLASSES)
+    assert set(result["classes"]) == set(TREND_CLASSES)
     assert result["features"] == manifest["files"]["offsets"]["rows"]
     assert result["counted"] == result["features"]
     assert result["offsetRows"] == result["features"]

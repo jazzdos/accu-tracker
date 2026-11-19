@@ -7,6 +7,7 @@ model-paths: ["models"]
 snapshot-paths: ["snapshots"]
 test-paths: ["tests"]
 macro-paths: ["macros"]
+seed-paths: ["seeds"]
 target-path: target
 clean-targets: ["target", "dbt_packages"]
 
@@ -15,9 +16,19 @@ vars:
   as_of: null
   # Clear observations an annual NDVI median needs to count towards a trend.
   min_observations: 3
-  # NDVI per year, the threshold of the site map in site/dashboard.js. Read by
+  # Mann-Kendall two-sided p below which a fitted offset trend is rising or falling. Read by
   # models/marts/fct_offset_vegetation_summary.sql.
-  offset_trend_threshold: 0.005
+  offset_trend_alpha: 0.10
+  # Fitted years an offset needs for a trend test; at least 4, because the exact table in
+  # seeds/offset_mann_kendall_null.csv starts at 4. Read by models/marts/fct_offset_vegetation_summary.sql
+  # and models/marts/fct_offset_trend_sensitivity.sql.
+  offset_trend_min_years: 4
+  # Alphas the page method section re-classes the offsets at. Read by
+  # models/marts/fct_offset_trend_sensitivity.sql.
+  offset_sensitivity_alphas: [0.05, 0.10, 0.20]
+  # NDVI per year cut-offs of the pre-v2 Theil-Sen slope classes. Read by
+  # models/marts/fct_offset_trend_sensitivity.sql.
+  offset_sensitivity_cutoffs: [0.003, 0.005, 0.0075, 0.01]
   # Pixel count below which an offset site is flagged small. 50 follows
   # docs/research/2026-11-16-wa-offsets-first-snapshot.md. Read by
   # models/marts/fct_offset_vegetation_summary.sql.
@@ -79,3 +90,8 @@ models:
 snapshots:
   accu_tracker:
     +schema: snapshots
+
+seeds:
+  accu_tracker:
+    +schema: seeds
+    +tags: ['offsets']

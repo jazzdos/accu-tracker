@@ -627,7 +627,9 @@ def _ls(paths: Paths, *args: str) -> list[dict[str, Any]]:
 
 
 def test_every_offsets_node_is_tagged_and_selected_by_the_tag(loaded_root: Paths) -> None:
-    nodes = [n for n in _ls(loaded_root) if n["resource_type"] in ("model", "snapshot", "test")]
+    nodes = [
+        n for n in _ls(loaded_root) if n["resource_type"] in ("model", "seed", "snapshot", "test")
+    ]
     tagged = {n["name"] for n in nodes if "offsets" in n["tags"]}
     named = {n["name"] for n in nodes if "offset" in n["name"]}
     assert tagged == named

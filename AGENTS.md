@@ -25,7 +25,7 @@ dbt by hand: `ACCU_TRACKER_DUCKDB=~/data/accu-tracker/curated/accu.duckdb dbt bu
 CLAUDE.md  AGENTS.md  README.md  geospatial-practices.md
 environment.yml  pyproject.toml
 src/accu_tracker/     # ingest, boundaries, offsets, offsets_gpkg, load, snapshots (dbt driver), budget, s2_trend, export, upload, preflip, cli
-dbt/                  # dbt project: models/{staging,marts}, snapshots, tests, macros, profiles.yml
+dbt/                  # dbt project: models/{staging,marts}, seeds, snapshots, tests, macros, profiles.yml
 notebooks/  tests/  tests/fixtures/  data/SOURCES.md  outputs/
 docs/{plans,decisions,handoffs,research}/  docs/ops-log.md
 system/               # systemd user units and install.sh for the monthly run on luminosity
