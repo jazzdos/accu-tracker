@@ -583,6 +583,383 @@ V5_SOURCES = """## Sources
 """
 
 
+V1_INTRO = """# WA offsets: register check (V1)
+
+## Introduction
+
+V1 of design `docs/plans/2026-11-19-offsets-map-v2-design.md` section 6 checks the published WA
+offsets against the latest raw offsets register snapshot, so a reader can tell whether the map
+shows what the register holds.
+
+The check has two parts. The first is automatic: it reconciles the offset counts and ids,
+explains every id that is on one side only, and lists offsets whose stated and computed areas
+disagree. The second is a hand check: the notebook draws a seeded sample of 20 offset ids and
+writes an empty checklist, and the project owner compares each sampled offset with the register's
+own viewer (the WA Offsets Register map).
+"""
+
+V1_OVERVIEW = """## Overview of the task
+
+1. Read the latest raw register snapshot and count its distinct offset ids.
+2. Read the published offsets: the local export copy when there is one, otherwise the warehouse
+   marts. Print which source was used and the three snapshot dates (register snapshot,
+   warehouse, export). A date mismatch is printed as a finding, not raised.
+3. Reconcile: counts, ids on one side only with a reason for each, the published trend class
+   breakdown, and the offsets whose computed area is under half or over twice the stated area.
+   The notebook writes `v1-reconciliation.csv`, `v1-id-differences.csv` and
+   `v1-area-outliers.csv` to the outputs folder.
+4. Draw a seeded sample of min(20, published count) offset ids into `v1-hand-check.csv`, with
+   empty columns for the hand check. The project owner fills them in.
+"""
+
+V1_SETUP_MD = """## Setup and data download
+
+Nothing in this notebook downloads. Build the warehouse and the export first; with the raw
+snapshots on disk every step below is local:
+
+```
+accu-tracker curate offsets
+accu-tracker load
+accu-tracker dbt snapshot-offsets
+accu-tracker dbt build
+accu-tracker export
+```
+
+The export step is optional. The notebook reads the export folder given by the environment
+variable `ACCU_TRACKER_EXPORT` (default `reports/export` under the data root) and falls back to
+the warehouse marts when that folder has no offsets file.
+
+CRS record: polygons are stored in EPSG:7844 (GDA2020 geographic, degrees) and are not used in
+any computation here. The areas compared are in hectares, measured in EPSG:3577 (GDA94
+Australian Albers, metres) when the warehouse was built.
+
+Outputs go to `outputs/` at the repo root, or to the folder in the environment variable
+`ACCU_TRACKER_OUTPUTS`. They stay local: the offsets register is CC BY-NC 4.0, and `outputs/`
+is gitignored. Only published fields are written. Never publish them.
+"""
+
+V1_SETUP = """import datetime
+import json
+import os
+import re
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from accu_tracker.config import Paths
+from accu_tracker.export import (
+    OFFSET_FEATURE_FIELDS,
+    OFFSET_WITHHELD_FIELDS,
+    OFFSETS_FEATURES_QUERY,
+)
+from accu_tracker.offsets import page_files
+
+paths = Paths.from_env()
+here = Path.cwd().resolve()
+repo = next((p for p in (here, *here.parents) if (p / "pyproject.toml").is_file()), here)
+outputs = Path(os.environ.get("ACCU_TRACKER_OUTPUTS", repo / "outputs"))
+outputs.mkdir(parents=True, exist_ok=True)
+SEED = 20261120
+SAMPLE_SIZE = 20
+RATIO_LOW = 0.5
+RATIO_HIGH = 2.0
+EXPORT_ENV = "ACCU_TRACKER_EXPORT"
+export_dir = Path(os.environ.get(EXPORT_ENV, paths.export_dir))
+print(paths.root)
+print(export_dir)
+print(outputs)"""
+
+V1_FUNCTIONS_MD = """## Procedure
+
+### Helper functions
+
+`id_order` sorts offset ids numerically when they are all digits, then as text. The sample draw
+sorts the ids first, so the sample depends on the seed and the set of ids, not on row order.
+`reconcile` lists the ids on one side only, and `explain_differences` gives each one its
+reason. `area_outliers` flags offsets whose computed area divided by the stated area is below
+0.5 or above 2.0; offsets with no stated area, no computed area or a stated area of zero have
+no ratio and are listed apart.
+"""
+
+V1_FUNCTIONS = """def id_order(ids):
+    def key(offset_id):
+        return (0, int(offset_id), offset_id) if offset_id.isdigit() else (1, 0, offset_id)
+
+    return sorted(ids, key=key)
+
+
+def draw_check_sample(offset_ids, n, seed):
+    ordered = id_order(list(offset_ids))
+    rng = np.random.default_rng(seed)
+    chosen = rng.choice(len(ordered), size=min(n, len(ordered)), replace=False)
+    return id_order([ordered[i] for i in chosen])
+
+
+def reconcile(register_ids, export_ids, reasons):
+    register_set, export_set = set(register_ids), set(export_ids)
+    rows = [
+        {
+            "offset_id": offset_id,
+            "in_register": offset_id in register_set,
+            "in_export": offset_id in export_set,
+            "reason": reasons.get(offset_id, ""),
+        }
+        for offset_id in id_order(register_set ^ export_set)
+    ]
+    return pd.DataFrame(rows, columns=["offset_id", "in_register", "in_export", "reason"])
+
+
+def explain_differences(
+    register_ids, published_ids, trend_reasons, no_polygon_ids, warehouse_as_of, snapshot_as_of
+):
+    reasons = {}
+    for offset_id in set(register_ids) - set(published_ids):
+        if offset_id in trend_reasons:
+            reasons[offset_id] = trend_reasons[offset_id]
+        elif offset_id in no_polygon_ids:
+            reasons[offset_id] = "no polygon in snapshot"
+        elif warehouse_as_of != snapshot_as_of:
+            reasons[offset_id] = (
+                f"not in the warehouse build (warehouse as_of {warehouse_as_of}, "
+                f"snapshot as_of {snapshot_as_of})"
+            )
+        else:
+            reasons[offset_id] = "no curated geometry"
+    for offset_id in set(published_ids) - set(register_ids):
+        reasons[offset_id] = (
+            "not in the latest register snapshot (removed, or export older than the snapshot)"
+        )
+    return reasons
+
+
+def area_outliers(frame, low, high):
+    stated = pd.to_numeric(frame["stated_area_ha"], errors="coerce").astype(float)
+    computed = pd.to_numeric(frame["computed_area_ha"], errors="coerce").astype(float)
+    columns = ["offset_id", "stated_area_ha", "computed_area_ha"]
+    areas = pd.DataFrame(
+        {"offset_id": frame["offset_id"], "stated_area_ha": stated, "computed_area_ha": computed}
+    )
+    has_ratio = stated.notna() & computed.notna() & (stated > 0)
+    no_ratio = areas.loc[~has_ratio, columns].reset_index(drop=True)
+    rated = areas.loc[has_ratio].assign(ratio=computed[has_ratio] / stated[has_ratio])
+    flagged = rated[(rated["ratio"] < low) | (rated["ratio"] > high)]
+    return flagged.reset_index(drop=True), no_ratio"""
+
+V1_REGISTER_MD = """### Latest raw register snapshot
+
+The offset count is the number of distinct `o_id` values over all page files of the latest
+`raw/offsets/<as_of>/` folder. A register offset can have several polygon rows, or none, so the
+row count differs from the offset count; the row count is compared with `count` in
+`snapshot.json`.
+"""
+
+V1_REGISTER = """snapshots = paths.offsets_snapshots()
+if not snapshots:
+    raise FileNotFoundError(
+        f"No raw offsets snapshot under {paths.offsets_dir}. Run accu-tracker ingest offsets first."
+    )
+snapshot_as_of, sidecar = snapshots[-1]
+folder = sidecar.parent
+snapshot_count = json.loads(sidecar.read_text(encoding="utf-8")).get("count")
+register_rows = []
+for page in page_files(folder):
+    for feature in json.loads(page.read_text(encoding="utf-8"))["features"]:
+        offset_id = str(feature["attributes"]["o_id"]).strip()
+        has_polygon = bool((feature.get("geometry") or {}).get("rings"))
+        register_rows.append({"offset_id": offset_id, "has_polygon": has_polygon})
+register = pd.DataFrame(register_rows, columns=["offset_id", "has_polygon"])
+register_ids = id_order(set(register["offset_id"]))
+no_polygon_ids = set(register_ids) - set(register.loc[register["has_polygon"], "offset_id"])
+print("register snapshot", snapshot_as_of, folder)
+print("offsets (distinct o_id):", len(register_ids))
+print("feature rows:", len(register), "with a polygon:", int(register["has_polygon"].sum()))
+print("snapshot.json count:", snapshot_count)
+if snapshot_count != len(register):
+    print("FINDING: snapshot.json count differs from the feature rows read")"""
+
+V1_PUBLISHED_MD = """### Published offsets
+
+The published offsets come from the export folder when its `manifest.json` lists an offsets
+file (format version 1); the notebook reads that GeoJSON's feature properties. Without one it
+reads the warehouse marts with the same query the export uses, and keeps only offsets that have a
+curated geometry, as the export does. The warehouse is also read, when present, for the reason an
+offset has no trend.
+"""
+
+V1_PUBLISHED = """SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+FIELDS = list(OFFSET_FEATURE_FIELDS)
+manifest_path = export_dir / "manifest.json"
+export_entry = None
+if manifest_path.is_file():
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    export_entry = manifest.get("files", {}).get("offsets")
+
+warehouse_as_of = None
+trend_reasons = {}
+con = duckdb.connect(str(paths.duckdb), read_only=True) if paths.duckdb.is_file() else None
+try:
+    if con is not None:
+        warehouse_as_of = str(con.sql("select max(as_of) from marts.fct_offset_area").fetchone()[0])
+        reasons_frame = con.sql(
+            "select offset_id, no_trend_reason from marts.fct_offset_vegetation_summary"
+        ).df()
+        reasons_frame = reasons_frame[reasons_frame["no_trend_reason"].notna()]
+        trend_reasons = dict(
+            zip(
+                reasons_frame["offset_id"].astype(str),
+                reasons_frame["no_trend_reason"],
+                strict=True,
+            )
+        )
+    if export_entry:
+        if manifest.get("format_version") != 1:
+            raise ValueError(
+                f"Unsupported export format_version {manifest.get('format_version')!r}"
+            )
+        file_name = export_entry["file"]
+        if not SAFE_NAME.fullmatch(file_name) or ".." in file_name:
+            raise ValueError(f"Unsafe export file name {file_name!r}")
+        collection = json.loads((export_dir / file_name).read_text(encoding="utf-8"))
+        published = pd.DataFrame(
+            [{name: f["properties"].get(name) for name in FIELDS} for f in collection["features"]],
+            columns=FIELDS,
+        )
+        published_source = f"export {file_name}"
+        export_as_of = export_entry["offsets_as_of"]
+    else:
+        if con is None:
+            raise FileNotFoundError(
+                f"No offsets export under {export_dir} and no warehouse at {paths.duckdb}."
+            )
+        published = con.execute(
+            OFFSETS_FEATURES_QUERY, [datetime.date.fromisoformat(warehouse_as_of)]
+        ).df()
+        geometry_ids = set(
+            pd.read_parquet(paths.offsets_geometry_parquet(warehouse_as_of), columns=["offset_id"])[
+                "offset_id"
+            ].astype(str)
+        )
+        published = published[published["offset_id"].astype(str).isin(geometry_ids)]
+        published_source = "DuckDB marts"
+        export_as_of = None
+finally:
+    if con is not None:
+        con.close()
+published = published.astype({"offset_id": str}).reset_index(drop=True)
+published_ids = id_order(set(published["offset_id"]))
+print("published source:", published_source)
+print("as_of: snapshot", snapshot_as_of, "warehouse", warehouse_as_of, "export", export_as_of)
+dates = {"snapshot": snapshot_as_of, "warehouse": warehouse_as_of, "export": export_as_of}
+if len({d for d in dates.values() if d is not None}) > 1:
+    print("FINDING: the as_of dates differ:", dates)
+print("published offsets:", len(published_ids))"""
+
+V1_RECONCILE_MD = """### Reconciliation
+
+An id only in the register gets, in order: the warehouse `no_trend_reason` when the warehouse
+has the offset; `no polygon in snapshot` when every raw feature of the id lacks a polygon;
+`not in the warehouse build` when the warehouse as_of differs from the snapshot as_of;
+otherwise `no curated geometry`. An id only in the export is not in the latest snapshot.
+
+The area check compares `computed_area_ha` (measured in EPSG:3577, hectares) with the register's
+`stated_area_ha`.
+"""
+
+V1_RECONCILE = """reasons = explain_differences(
+    register_ids, published_ids, trend_reasons, no_polygon_ids, warehouse_as_of, snapshot_as_of
+)
+id_differences = reconcile(register_ids, published_ids, reasons)
+outliers, no_ratio = area_outliers(published, RATIO_LOW, RATIO_HIGH)
+only_register = int(id_differences["in_register"].sum())
+only_export = int(id_differences["in_export"].sum())
+reconciliation = pd.DataFrame(
+    [
+        (
+            "offset count",
+            len(register_ids),
+            len(published_ids),
+            len(published_ids) - len(register_ids),
+        ),
+        ("ids only in register", only_register, 0, -only_register),
+        ("ids only in export", 0, only_export, only_export),
+        ("area outliers", None, len(outliers), None),
+        ("offsets with no area ratio", None, len(no_ratio), None),
+    ],
+    columns=["check", "register_snapshot", "published", "difference"],
+).astype({"register_snapshot": "Int64", "published": "Int64", "difference": "Int64"})
+reconciliation.to_csv(outputs / "v1-reconciliation.csv", index=False)
+id_differences.to_csv(outputs / "v1-id-differences.csv", index=False)
+outliers.to_csv(outputs / "v1-area-outliers.csv", index=False)
+print(reconciliation.to_string(index=False))
+print(id_differences.to_string(index=False))
+print(outliers.to_string(index=False))
+print(no_ratio.to_string(index=False))
+print(published["trend_class"].value_counts(dropna=False).to_string())
+not_tested = published.loc[published["trend_class"] == "not_tested", "offset_id"]
+print(not_tested.map(lambda i: trend_reasons.get(i, "unknown")).value_counts().to_string())"""
+
+V1_SAMPLE_MD = """### Hand-check sample
+
+The sample is a seeded random draw of min(20, published count) offset ids, sorted by id, drawn
+without replacement from the ids sorted with `id_order`. The seed is 20261120. The CSV holds the
+published columns of the sampled offsets and six empty columns for the hand check. It is written
+once: a rerun keeps an existing `v1-hand-check.csv` so that filled-in work is never lost. Delete
+the file to draw again.
+
+### Hand-check protocol
+
+1. Open the register's own viewer, the WA Offsets Register map.
+2. For each row of `v1-hand-check.csv`, find the offset by its `offset_id`.
+3. Fill `viewer_found` (yes or no), `viewer_area_ha`, `viewer_type` and `viewer_bioregion` from
+   the viewer.
+4. Set `area_agrees` to yes or no by comparing `viewer_area_ha` with `stated_area_ha` and
+   `computed_area_ha`, and add a `note` for anything odd.
+5. Do not use or record the withheld register fields (proponent, project name, project number
+   and the like). The viewer shows them; the checklist has no column for them.
+"""
+
+V1_SAMPLE = """CHECK_COLUMNS = [
+    "viewer_found",
+    "viewer_area_ha",
+    "viewer_type",
+    "viewer_bioregion",
+    "area_agrees",
+    "note",
+]
+assert not set(CHECK_COLUMNS) & set(OFFSET_WITHHELD_FIELDS)
+HAND_CHECK = outputs / "v1-hand-check.csv"
+TMP_HAND_CHECK = outputs / ".v1-hand-check.tmp.csv"
+
+if HAND_CHECK.exists():
+    print("Existing hand-check kept (delete it to redraw):", HAND_CHECK)
+else:
+    sample_ids = draw_check_sample(published_ids, SAMPLE_SIZE, SEED)
+    rows = published[published["offset_id"].isin(sample_ids)].copy()
+    rows["offset_id"] = rows["offset_id"].astype(str)
+    rows = rows.set_index("offset_id").loc[sample_ids].reset_index()
+    checklist = rows[FIELDS].assign(**{name: "" for name in CHECK_COLUMNS})
+    try:
+        checklist.to_csv(TMP_HAND_CHECK, index=False)
+        os.replace(TMP_HAND_CHECK, HAND_CHECK)
+    finally:
+        TMP_HAND_CHECK.unlink(missing_ok=True)
+    print("seed", SEED, "sample size", len(checklist))
+    print(HAND_CHECK)"""
+
+V1_SOURCES = """## Sources
+
+- WA Offsets Register (DWER-078), Department of Water and Environmental Regulation, CC BY-NC 4.0
+  (Creative Commons Attribution-NonCommercial 4.0).
+- Digital Earth Australia, Sentinel-2 ARD collections `ga_s2am_ard_3`, `ga_s2bm_ard_3` and
+  `ga_s2cm_ard_3`, licensed under Creative Commons Attribution 4.0 (CC BY 4.0), behind the NDVI
+  trend classes in the published offsets.
+- Rows in this repo's `data/SOURCES.md` carry the URL, licence, fetch date, checksum and CRS of
+  each file.
+"""
+
+
 def _notebook(cells: list[nbformat.NotebookNode]) -> nbformat.NotebookNode:
     for index, cell in enumerate(cells):
         cell["id"] = f"cell-{index:02d}"
@@ -660,6 +1037,28 @@ def v5_accuracy() -> nbformat.NotebookNode:
     )
 
 
+def v1_register_check() -> nbformat.NotebookNode:
+    return _notebook(
+        [
+            new_markdown_cell(V1_INTRO),
+            new_markdown_cell(V1_OVERVIEW),
+            new_markdown_cell(V1_SETUP_MD),
+            new_code_cell(V1_SETUP),
+            new_markdown_cell(V1_FUNCTIONS_MD),
+            new_code_cell(V1_FUNCTIONS),
+            new_markdown_cell(V1_REGISTER_MD),
+            new_code_cell(V1_REGISTER),
+            new_markdown_cell(V1_PUBLISHED_MD),
+            new_code_cell(V1_PUBLISHED),
+            new_markdown_cell(V1_RECONCILE_MD),
+            new_code_cell(V1_RECONCILE),
+            new_markdown_cell(V1_SAMPLE_MD),
+            new_code_cell(V1_SAMPLE),
+            new_markdown_cell(V1_SOURCES),
+        ]
+    )
+
+
 def write_all(directory: Path = HERE) -> list[Path]:
     directory.mkdir(parents=True, exist_ok=True)
     written = []
@@ -667,6 +1066,7 @@ def write_all(directory: Path = HERE) -> list[Path]:
         ("01-explore.ipynb", explore),
         ("02-report.ipynb", report),
         ("04-v5-trend-accuracy.ipynb", v5_accuracy),
+        ("05-v1-register-check.ipynb", v1_register_check),
     ):
         path = directory / name
         nbformat.write(builder(), str(path))
