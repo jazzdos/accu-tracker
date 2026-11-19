@@ -6,6 +6,7 @@ The node checks skip when node is missing; nothing touches the network.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import statistics
@@ -129,6 +130,10 @@ STUB_AS_OF = "2026-11-15"
 STUB_HASH = "0123abcd"
 # The files the page fetches; the sensitivity file is published for readers of the export.
 PAGE_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+# The optional map files: fetched when the manifest lists them, skipped otherwise.
+MAP_LOGICALS = ("offset-points", "wa-boundary")
+STUB_POINTS_NAME = f"offset-points-{STUB_HASH}.geojson"
+STUB_BOUNDARY_NAME = f"wa-boundary-{STUB_HASH}.geojson"
 STUB_TRANSFORMATION = "EPSG:7844 to EPSG:4326 (fixture)"
 
 
@@ -216,6 +221,32 @@ def _stub_features() -> list[dict[str, Any]]:
     return features
 
 
+def _stub_points() -> dict[str, Any]:
+    """One Point per stub offset, in the same order, at the centre of its square."""
+    features = []
+    for feature in _stub_features():
+        ring = feature["geometry"]["coordinates"][0]
+        centre = [(ring[0][0] + ring[2][0]) / 2, (ring[0][1] + ring[2][1]) / 2]
+        properties = {
+            "offset_id": feature["properties"]["offset_id"],
+            "trend_class": feature["properties"]["trend_class"],
+        }
+        point = {"type": "Point", "coordinates": centre}
+        features.append({"type": "Feature", "geometry": point, "properties": properties})
+    return {"type": "FeatureCollection", "features": features}
+
+
+# GeoJSON exterior rings run counter-clockwise. The island sits inside the mainland's bounds.
+STUB_MAINLAND = [[113.0, -35.0], [129.0, -35.0], [129.0, -14.0], [113.0, -14.0], [113.0, -35.0]]
+STUB_ISLAND = [[114.0, -21.0], [114.2, -21.0], [114.2, -20.8], [114.0, -20.8], [114.0, -21.0]]
+
+
+def _stub_boundary() -> dict[str, Any]:
+    geometry = {"type": "MultiPolygon", "coordinates": [[STUB_MAINLAND], [STUB_ISLAND]]}
+    feature = {"type": "Feature", "geometry": geometry, "properties": {"state_name": "WA"}}
+    return {"type": "FeatureCollection", "features": [feature]}
+
+
 def _stub_trend() -> list[dict[str, Any]]:
     series = (
         ("12", range(2017, 2021), 0.4),
@@ -255,6 +286,7 @@ def write_stub_export(
     drop: str | None = None,
     unsafe: str | None = None,
     format_version: int = 1,
+    map_files: bool = True,
 ) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     features = _stub_features()
@@ -292,6 +324,10 @@ def write_stub_export(
             "offset-overlap": (f"offset-overlap-{STUB_HASH}.json", overlap, len(overlap)),
             "offset-trend-sensitivity": (f"offset-trend-sensitivity-{STUB_HASH}.json", [], 0),
         }
+        if map_files:
+            points = _stub_points()
+            payloads["offset-points"] = (STUB_POINTS_NAME, points, len(points["features"]))
+            payloads["wa-boundary"] = (STUB_BOUNDARY_NAME, _stub_boundary(), 1)
         for logical, (name, payload, row_count) in payloads.items():
             (dest / name).write_text(json.dumps(payload), encoding="utf-8")
             files[logical] = {"file": name, "rows": row_count, **common}
@@ -588,6 +624,8 @@ def test_offsets_js_source_reads_the_manifest_entries_and_checks_file_names() ->
         '"offsets"',
         '"offset-trend"',
         '"offset-overlap"',
+        '"offset-points"',
+        '"wa-boundary"',
         "/^[A-Za-z0-9][A-Za-z0-9._-]*$/",
         'includes("..")',
     ):
@@ -704,7 +742,7 @@ function allTags(el, found = []) {
 """
 
 
-def test_load_offsets_reads_the_manifest_then_the_three_offsets_files(
+def test_load_offsets_reads_the_manifest_then_the_offsets_files(
     node: str, tmp_path: Path, stub_export: Path
 ) -> None:
     body = (
@@ -717,23 +755,29 @@ out({
   features: data.offsets.features.length,
   trend: data.trend.length,
   overlap: data.overlap.length,
+  points: data.points.features.length,
+  boundary: data.boundary.features.length,
 });
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
     assert result["calls"][0] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert result["early"] == []
-    assert len(result["calls"]) == 4
+    assert len(result["calls"]) == 6
     assert {call["url"] for call in result["calls"][1:]} == {
         f"data/offsets-{STUB_HASH}.geojson",
         f"data/offset-trend-{STUB_HASH}.json",
         f"data/offset-overlap-{STUB_HASH}.json",
+        f"data/{STUB_POINTS_NAME}",
+        f"data/{STUB_BOUNDARY_NAME}",
     }
     assert all(call["cache"] is None for call in result["calls"][1:])
     assert result["published"] is True
     assert result["features"] == 4
     assert result["trend"] == len(_stub_trend())
     assert result["overlap"] == 2
+    assert result["points"] == 4
+    assert result["boundary"] == 1
 
 
 def test_imagery_years_and_data_file_links(node: str, tmp_path: Path, stub_export: Path) -> None:
@@ -820,6 +864,306 @@ out(results);
     assert "2" in results["format"]["message"]
 
 
+def test_load_offsets_without_map_files_fetches_only_the_required_ones(
+    node: str, tmp_path: Path
+) -> None:
+    export_dir = write_stub_export(tmp_path / "no-map", map_files=False)
+    body = (
+        LOAD
+        + r"""
+out({
+  calls: log.calls.length,
+  published: data.published,
+  keys: Object.keys(data).sort(),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, export_dir)
+    assert result["published"] is True
+    assert result["calls"] == 4
+    assert "points" not in result["keys"]
+    assert "boundary" not in result["keys"]
+
+
+def test_load_offsets_refuses_an_unsafe_map_file_name(node: str, tmp_path: Path) -> None:
+    variants = {
+        logical: write_stub_export(tmp_path / f"unsafe-{logical}", unsafe=logical)
+        for logical in MAP_LOGICALS
+    }
+    body = (
+        "const dirs = "
+        + json.dumps({name: str(path) for name, path in variants.items()})
+        + r""";
+const results = {};
+for (const [name, dir] of Object.entries(dirs)) {
+  const log = { calls: [], early: [], manifestDone: false };
+  try {
+    await O.loadOffsets(exportFetch(dir, log));
+    results[name] = { ok: true, calls: log.calls.length, message: null };
+  } catch (error) {
+    results[name] = { ok: false, calls: log.calls.length, message: String(error.message) };
+  }
+}
+out(results);
+"""
+    )
+    results = run_js(node, tmp_path, body)
+    for logical in MAP_LOGICALS:
+        assert results[logical]["ok"] is False, logical
+        assert results[logical]["calls"] == 1, logical
+        assert logical in results[logical]["message"], logical
+
+
+def test_load_offsets_survives_a_map_file_that_fails_to_load(node: str, tmp_path: Path) -> None:
+    export_dir = write_stub_export(tmp_path / "boundary-gone")
+    (export_dir / STUB_BOUNDARY_NAME).unlink()
+    body = (
+        LOAD
+        + r"""
+out({
+  published: data.published,
+  boundary: data.boundary === undefined,
+  hasBoundaryKey: "boundary" in data,
+  points: data.points.features.length,
+  offsets: data.offsets.features.length,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, export_dir)
+    assert result["published"] is True
+    assert result["boundary"] is True
+    assert result["hasBoundaryKey"] is False
+    assert result["points"] == 4
+    assert result["offsets"] == 4
+
+
+def test_load_offsets_still_fails_when_a_required_file_fails_to_load(
+    node: str, tmp_path: Path
+) -> None:
+    export_dir = write_stub_export(tmp_path / "trend-gone")
+    (export_dir / f"offset-trend-{STUB_HASH}.json").unlink()
+    body = r"""
+const log = { calls: [], early: [], manifestDone: false };
+let message = null;
+try {
+  await O.loadOffsets(exportFetch(EXPORT_DIR, log));
+} catch (error) {
+  message = String(error.message);
+}
+out({ message });
+"""
+    result = run_js(node, tmp_path, body, export_dir)
+    assert result["message"] is not None
+    assert "404" in result["message"]
+
+
+MAP_HELPERS_LOAD = (
+    LOAD
+    + r"""
+const rings = O.boundaryRings(data.boundary);
+function samePositions(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+"""
+)
+
+
+def test_boundary_rings_take_exterior_rings_only(node: str, tmp_path: Path) -> None:
+    body = r"""
+const hole = [[1, 1], [1, 2], [2, 2], [2, 1], [1, 1]];
+const outer = [[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]];
+const other = [[10, 10], [11, 10], [11, 11], [10, 11], [10, 10]];
+const short = [[0, 0], [1, 0], [0, 0]];
+const wrap = (...features) => ({ type: "FeatureCollection", features });
+const feat = (geometry) => ({ type: "Feature", geometry, properties: {} });
+out({
+  polygon: O.boundaryRings(wrap(feat({ type: "Polygon", coordinates: [outer, hole] }))),
+  multi: O.boundaryRings(
+    wrap(feat({ type: "MultiPolygon", coordinates: [[outer, hole], [other]] }))
+  ),
+  two: O.boundaryRings(
+    wrap(
+      feat({ type: "Polygon", coordinates: [outer] }),
+      feat({ type: "Polygon", coordinates: [other] })
+    )
+  ),
+  nullGeometry: O.boundaryRings(wrap(feat(null))),
+  point: O.boundaryRings(wrap(feat({ type: "Point", coordinates: [1, 2] }))),
+  shortRing: O.boundaryRings(wrap(feat({ type: "Polygon", coordinates: [short] }))),
+  junk: [
+    O.boundaryRings(null),
+    O.boundaryRings(undefined),
+    O.boundaryRings("text"),
+    O.boundaryRings(7),
+    O.boundaryRings({}),
+    O.boundaryRings({ features: "no" }),
+  ],
+  outer,
+  other,
+});
+"""
+    result = run_js(node, tmp_path, body)
+    outer, other = result["outer"], result["other"]
+    assert result["polygon"] == [outer]
+    assert result["multi"] == [outer, other]
+    assert result["two"] == [outer, other]
+    assert result["nullGeometry"] == []
+    assert result["point"] == []
+    assert result["shortRing"] == []
+    assert result["junk"] == [[], [], [], [], [], []]
+
+
+def test_is_clockwise_reads_both_windings(node: str, tmp_path: Path) -> None:
+    body = r"""
+const ccw = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
+out({ ccw: O.isClockwise(ccw), cw: O.isClockwise([...ccw].reverse()) });
+"""
+    result = run_js(node, tmp_path, body)
+    assert result == {"ccw": False, "cw": True}
+
+
+def test_ring_bounds_and_wa_extent_use_web_mercator(node: str, tmp_path: Path) -> None:
+    body = (
+        MAP_HELPERS_LOAD
+        + r"""
+const bounds = O.ringBounds(rings);
+const R = 6378137;
+const mx = (lon) => R * lon * Math.PI / 180;
+const my = (lat) => R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+const extent = O.waExtent(bounds);
+out({
+  bounds,
+  none: O.ringBounds([]),
+  extent,
+  expected: {
+    xmin: mx(bounds.xmin), ymin: my(bounds.ymin), xmax: mx(bounds.xmax), ymax: my(bounds.ymax),
+  },
+  origin: O.mercator(0, 0),
+  point: O.mercator(115, -32),
+  pointExpected: [mx(115), my(-32)],
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, write_stub_export(tmp_path / "stub"))
+    assert result["bounds"] == {"xmin": 113, "ymin": -35, "xmax": 129, "ymax": -14}
+    assert result["none"] is None
+    extent = result["extent"]
+    assert extent["type"] == "extent"
+    assert extent["spatialReference"] == {"wkid": 3857}
+    for key, value in result["expected"].items():
+        assert extent[key] == pytest.approx(value, rel=1e-12), key
+    assert result["origin"] == [0, pytest.approx(0, abs=1e-9)]
+    assert result["point"] == pytest.approx(result["pointExpected"], rel=1e-12)
+
+
+def test_fit_zoom_matches_the_resolution_formula(node: str, tmp_path: Path) -> None:
+    body = (
+        MAP_HELPERS_LOAD
+        + r"""
+const extent = O.waExtent(O.ringBounds(rings));
+const resolution = Math.max((extent.xmax - extent.xmin) / 1000, (extent.ymax - extent.ymin) / 600);
+out({
+  zoom: O.fitZoom(extent, 1000, 600),
+  expected: Math.log2(156543.03392804097 / resolution),
+  narrow: O.fitZoom(extent, 100, 600),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, write_stub_export(tmp_path / "stub"))
+    assert result["zoom"] == pytest.approx(result["expected"], rel=1e-12)
+    assert result["narrow"] < result["zoom"]
+
+
+def test_mask_polygon_is_a_clockwise_frame_with_counter_clockwise_holes(
+    node: str, tmp_path: Path
+) -> None:
+    body = (
+        MAP_HELPERS_LOAD
+        + r"""
+const before = JSON.stringify(rings);
+const mask = O.maskPolygon(rings);
+const border = O.borderGeometry(rings);
+out({
+  ringCount: rings.length,
+  mask,
+  clockwise: mask.rings.map((ring) => O.isClockwise(ring)),
+  closed: mask.rings.map((ring) => samePositions(ring[0], ring[ring.length - 1])),
+  outerBounds: O.ringBounds([mask.rings[0]]),
+  waBounds: O.ringBounds(rings),
+  unchanged: JSON.stringify(rings) === before,
+  none: O.maskPolygon([]),
+  noneBorder: O.borderGeometry([]),
+  border,
+  swatch: O.maskSymbol(),
+  line: O.borderSymbol(),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, write_stub_export(tmp_path / "stub"))
+    mask = result["mask"]
+    assert result["ringCount"] == 2
+    assert mask["type"] == "polygon"
+    assert mask["spatialReference"] == {"wkid": 4326}
+    assert len(mask["rings"]) == 1 + 2
+    assert result["clockwise"] == [True, False, False]
+    assert all(result["closed"])
+    assert len(mask["rings"][0]) == 5
+    outer, wa = result["outerBounds"], result["waBounds"]
+    assert outer["xmin"] < wa["xmin"]
+    assert outer["xmax"] > wa["xmax"]
+    assert outer["ymin"] < wa["ymin"]
+    assert outer["ymax"] > wa["ymax"]
+    assert -180 <= outer["xmin"] and outer["xmax"] <= 180
+    assert -85 <= outer["ymin"] and outer["ymax"] <= 85
+    assert result["unchanged"] is True
+    assert result["none"] is None
+    assert result["noneBorder"] is None
+    assert result["border"]["type"] == "polyline"
+    assert len(result["border"]["paths"]) == result["ringCount"]
+    assert result["border"]["spatialReference"] == {"wkid": 4326}
+    assert result["swatch"] == {
+        "type": "simple-fill",
+        "color": [245, 245, 245, 0.9],
+        "outline": None,
+    }
+    assert result["line"] == {"type": "simple-line", "color": [90, 90, 90, 1], "width": "1px"}
+
+
+def test_point_renderer_uses_the_trend_colours(node: str, tmp_path: Path) -> None:
+    body = r"""
+const renderer = O.pointRenderer();
+out({
+  renderer,
+  colours: O.TREND_COLOURS,
+  classes: O.TREND_CLASSES,
+  maxScale: O.POINTS_MAX_SCALE,
+});
+"""
+    result = run_js(node, tmp_path, body)
+    renderer = result["renderer"]
+    assert renderer["type"] == "unique-value"
+    assert renderer["field"] == "trend_class"
+    assert renderer["defaultLabel"] == "Other"
+    infos = renderer["uniqueValueInfos"]
+    assert [info["value"] for info in infos] == list(result["classes"])
+    for info in infos:
+        symbol = info["symbol"]
+        assert symbol["type"] == "simple-marker"
+        assert symbol["style"] == "circle"
+        assert symbol["size"] == "8px"
+        assert symbol["color"] == [*result["colours"][info["value"]], 1]
+    default = renderer["defaultSymbol"]
+    assert default["color"] == [*result["colours"]["not_tested"], 1]
+    assert default["outline"] == {
+        "type": "simple-line",
+        "color": [255, 255, 255, 0.9],
+        "width": 0.75,
+    }
+    zoom_11 = 591657527.591555 / 2**11
+    assert result["maxScale"] == pytest.approx(zoom_11, rel=0.01)
+    assert 591657527.591555 / 2**12 < result["maxScale"] < 591657527.591555 / 2**10
+
+
 def test_data_file_url_accepts_bare_names_only(node: str, tmp_path: Path) -> None:
     body = r"""
 const bad = [
@@ -870,7 +1214,8 @@ const quietConsole = { log() {}, info() {}, warn() {}, error() {} };
 function newRecord() {
   const graphics = {};
   return {
-    imports: [], layers: [], maps: [], mapInstances: [], views: [], viewInstances: [],
+    imports: [], layers: [], graphicsLayers: [], maps: [], mapInstances: [], views: [],
+    viewInstances: [],
     mutations: [], goTo: 0, goToTargets: [], hits: [], hitResults: () => [],
     highlights: [], queries: [],
     graphicFor(id) {
@@ -902,6 +1247,18 @@ function fakeSdk(record, basemapFails) {
       const match = /^offset_id = '((?:[^']|'')*)'$/.exec(query.where);
       const id = match ? match[1].split("''").join("'") : null;
       return Promise.resolve({ features: id === null ? [] : [record.graphicFor(id)] });
+    }
+  }
+  class FakeGraphic {
+    constructor(props) {
+      Object.assign(this, props);
+    }
+  }
+  class FakeGraphicsLayer {
+    constructor(props) {
+      Object.assign(this, props);
+      this.graphics = props.graphics || [];
+      record.graphicsLayers.push(this);
     }
   }
   class FakeMap {
@@ -951,6 +1308,7 @@ function fakeSdk(record, basemapFails) {
           layer,
           highlight(target) {
             const handle = {
+              layer,
               target,
               removed: false,
               remove() {
@@ -975,6 +1333,8 @@ function fakeSdk(record, basemapFails) {
         else if (spec === "@arcgis/core/Map.js") found.push(FakeMap);
         else if (spec === "@arcgis/core/views/MapView.js") found.push(FakeView);
         else if (spec === "@arcgis/core/layers/GeoJSONLayer.js") found.push(FakeLayer);
+        else if (spec === "@arcgis/core/layers/GraphicsLayer.js") found.push(FakeGraphicsLayer);
+        else if (spec === "@arcgis/core/Graphic.js") found.push(FakeGraphic);
         else throw new Error("unexpected module " + spec);
       }
       return found;
@@ -989,6 +1349,7 @@ async function runPage({
   basemapFails = true,
   exportDir = EXPORT_DIR,
   narrow,
+  mapSize,
 } = {}) {
   const record = newRecord();
   const log = { calls: [], early: [], manifestDone: false };
@@ -1011,6 +1372,10 @@ async function runPage({
     };
   }
   if (withSdk) sandbox.$arcgis = fakeSdk(record, basemapFails);
+  if (mapSize) {
+    doc.elements.map.clientWidth = mapSize.w;
+    doc.elements.map.clientHeight = mapSize.h;
+  }
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(SITE, "config.js"), "utf8"), sandbox, {
     filename: "config.js",
@@ -1358,8 +1723,10 @@ out({
   maps: record.maps.length,
   basemapId: record.maps[0].basemapId,
   layerCount: record.layers.length,
+  graphicsLayerCount: record.graphicsLayers.length,
   mapLayers: record.maps[0].layers.length,
-  mapLayerIsLayer: record.maps[0].layers[0] === layer,
+  mapLayerIsLayer: record.maps[0].layers[2] === layer,
+  polygonIsFirst: layer.title === "WA offsets",
   url: layer.url.slice(0, 5),
   field: layer.renderer.field,
   popupEnabled: layer.popupEnabled,
@@ -1367,7 +1734,9 @@ out({
   view: {
     container: record.views[0].container,
     wkid: record.views[0].spatialReference.wkid,
-    zoom: record.views[0].zoom,
+    zoom: record.views[0].zoom === undefined ? null : record.views[0].zoom,
+    hasExtent: record.views[0].extent !== undefined,
+    hasConstraints: record.views[0].constraints !== undefined,
   },
   views: record.views.length,
   keySet: "apiKey" in run.sdk.esriConfig,
@@ -1397,22 +1766,30 @@ out({
     assert result["first"] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert result["early"] == []
     assert result["imports"] == result["specs"]
-    assert len(result["imports"]) == 4
+    assert len(result["imports"]) == 6
     assert result["maps"] == 1
     assert result["basemapId"] is None
-    assert result["layerCount"] == 1
-    assert result["mapLayers"] == 1
+    assert result["layerCount"] == 2
+    assert result["graphicsLayerCount"] == 2
+    assert result["mapLayers"] == 4
     assert result["mapLayerIsLayer"] is True
+    assert result["polygonIsFirst"] is True
     assert result["url"] == "blob:"
     assert result["field"] == "trend_class"
     assert result["popupEnabled"] is False
     assert "Department of Water and Environmental Regulation" in result["copyright"]
-    assert result["view"] == {"container": "map", "wkid": 3857, "zoom": 4}
+    assert result["view"] == {
+        "container": "map",
+        "wkid": 3857,
+        "zoom": None,
+        "hasExtent": True,
+        "hasConstraints": True,
+    }
     assert result["views"] == 1
     assert result["keySet"] is False
     assert result["basemapNotice"] == {"hidden": False, "text": result["noKey"]}
     assert result["mapNotice"]["hidden"] is True
-    assert result["goTo"] == 1
+    assert result["goTo"] == 0
     assert result["offsetRows"] == 4
     assert result["overlapRows"] == 2
     assert result["asOf"] == STUB_AS_OF
@@ -1447,14 +1824,23 @@ view.handlers.click({ x: 2, y: 2 });
 await tick();
 await tick();
 const afterOther = textOf(doc.elements["offset-detail"]);
-out({ hits: record.hits.length, after12, afterOther });
+record.hitResults = () => [
+  { graphic: { layer: record.layers[1], attributes: { offset_id: "7" } } },
+];
+view.handlers.click({ x: 3, y: 3 });
+await tick();
+await tick();
+const afterPoint = textOf(doc.elements["offset-detail"]);
+out({ hits: record.hits.length, after12, afterOther, afterPoint });
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
-    assert result["hits"] == 2
+    assert result["hits"] == 3
     assert "Rising" in result["after12"]
     assert "12" in result["after12"]
     assert result["afterOther"] == result["after12"]
+    assert result["afterPoint"] != result["after12"]
+    assert "7" in result["afterPoint"]
 
 
 def test_map_click_selects_and_highlights_the_offset(
@@ -1477,24 +1863,26 @@ await click("12");
 const detail12 = textOf(doc.elements["offset-detail"]);
 const step1 = {
   includeLength: record.hits[0].options.include.length,
-  includeIsLayer: record.hits[0].options.include[0] === record.layers[0],
+  includeIsLayers:
+    record.hits[0].options.include[0] === record.layers[0] &&
+    record.hits[0].options.include[1] === record.layers[1],
   count: record.highlights.length,
-  target: record.highlights[0].target === record.graphicFor("12"),
-  removed: record.highlights[0].removed,
+  target: record.highlights.every((h) => h.target === record.graphicFor("12")),
+  removed: record.highlights.map((h) => h.removed),
   zoomHidden: doc.elements["zoom-to-site"].hidden,
 };
 await click("7");
 const detail7 = textOf(doc.elements["offset-detail"]);
 const step2 = {
   count: record.highlights.length,
-  firstRemoved: record.highlights[0].removed,
-  secondRemoved: record.highlights[1].removed,
-  secondTarget: record.highlights[1].target === record.graphicFor("7"),
+  firstRemoved: record.highlights.slice(0, 2).map((h) => h.removed),
+  secondRemoved: record.highlights.slice(2).map((h) => h.removed),
+  secondTarget: record.highlights.slice(2).every((h) => h.target === record.graphicFor("7")),
 };
 await click(null);
 const step3 = {
   count: record.highlights.length,
-  secondRemoved: record.highlights[1].removed,
+  secondRemoved: record.highlights.slice(2).map((h) => h.removed),
   detailSame: textOf(doc.elements["offset-detail"]) === detail7,
 };
 out({ detail12, detail7, step1, step2, step3, mutations: record.mutations });
@@ -1504,22 +1892,281 @@ out({ detail12, detail7, step1, step2, step3, mutations: record.mutations });
     assert "12" in result["detail12"]
     assert "Rising" in result["detail12"]
     assert result["step1"] == {
-        "includeLength": 1,
-        "includeIsLayer": True,
-        "count": 1,
+        "includeLength": 2,
+        "includeIsLayers": True,
+        "count": 2,
         "target": True,
-        "removed": False,
+        "removed": [False, False],
         "zoomHidden": False,
     }
     assert "7" in result["detail7"]
     assert result["step2"] == {
-        "count": 2,
-        "firstRemoved": True,
-        "secondRemoved": False,
+        "count": 4,
+        "firstRemoved": [True, True],
+        "secondRemoved": [False, False],
         "secondTarget": True,
     }
-    assert result["step3"] == {"count": 2, "secondRemoved": False, "detailSame": True}
+    assert result["step3"] == {
+        "count": 4,
+        "secondRemoved": [False, False],
+        "detailSame": True,
+    }
     assert result["mutations"] == []
+
+
+def test_map_layer_order_and_points_scale(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage();
+const { record } = run;
+const layers = record.maps[0].layers;
+const points = layers[3];
+out({
+  titles: layers.map((l) => l.title),
+  listModes: layers.map((l) => l.listMode),
+  graphicsFirstTwo:
+    record.graphicsLayers.length === 2 &&
+    layers[0] === record.graphicsLayers[0] &&
+    layers[1] === record.graphicsLayers[1],
+  geojson: record.layers.map((l) => l.title),
+  maxScale: points.maxScale,
+  minScale: points.minScale === undefined ? null : points.minScale,
+  field: points.renderer.field,
+  popupEnabled: points.popupEnabled,
+  url: points.url.slice(0, 5),
+  outFields: points.outFields,
+  copyright: points.copyright,
+  mutations: record.mutations,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["titles"] == ["WA mask", "WA border", "WA offsets", "WA offset points"]
+    assert result["listModes"][:2] == ["hide", "hide"]
+    assert result["graphicsFirstTwo"] is True
+    assert result["geojson"] == ["WA offsets", "WA offset points"]
+    zoom_0_scale = 591657527.591555
+    assert result["maxScale"] == pytest.approx(zoom_0_scale / 2**11, rel=0.01)
+    assert zoom_0_scale / 2**12 < result["maxScale"] < zoom_0_scale / 2**10
+    assert result["minScale"] in (None, 0)
+    assert result["field"] == "trend_class"
+    assert result["popupEnabled"] is False
+    assert result["url"] == "blob:"
+    assert result["outFields"] == ["*"]
+    assert "Department of Water and Environmental Regulation" in result["copyright"]
+    assert result["mutations"] == []
+
+
+def _mercator(lon: float, lat: float) -> tuple[float, float]:
+    radius = 6378137
+    return (
+        radius * lon * math.pi / 180,
+        radius * math.log(math.tan(math.pi / 4 + lat * math.pi / 360)),
+    )
+
+
+def test_view_constraints_fit_wa(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage({ mapSize: { w: 1000, h: 600 } });
+const { record } = run;
+const view = record.views[0];
+out({
+  extent: view.extent,
+  constraints: view.constraints,
+  center: view.center === undefined ? null : view.center,
+  zoom: view.zoom === undefined ? null : view.zoom,
+  wkid: view.spatialReference.wkid,
+  goTo: record.goTo,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    xmin, ymin = _mercator(113.0, -35.0)
+    xmax, ymax = _mercator(129.0, -14.0)
+    expected = {
+        "type": "extent",
+        "xmin": xmin,
+        "ymin": ymin,
+        "xmax": xmax,
+        "ymax": ymax,
+        "spatialReference": {"wkid": 3857},
+    }
+    constraints = result["constraints"]
+    for actual in (result["extent"], constraints["geometry"]):
+        assert actual["type"] == "extent"
+        assert actual["spatialReference"] == {"wkid": 3857}
+        for key in ("xmin", "ymin", "xmax", "ymax"):
+            assert actual[key] == pytest.approx(expected[key], rel=1e-12)
+    resolution = max((xmax - xmin) / 1000, (ymax - ymin) / 600)
+    assert constraints["minZoom"] == pytest.approx(
+        math.log2(156543.03392804097 / resolution), abs=1e-9
+    )
+    # Without a basemap the view has no levels of detail and ignores minZoom, so the same
+    # limit is set as minScale (checked in a browser: the view stays at the fit scale).
+    assert constraints["minScale"] == pytest.approx(
+        591657527.591555 / 2 ** constraints["minZoom"], rel=1e-12
+    )
+    assert constraints["minScale"] == pytest.approx(
+        resolution * 591657527.591555 / 156543.03392804097, rel=1e-9
+    )
+    assert constraints["snapToZoom"] is False
+    assert result["center"] is None
+    assert result["zoom"] is None
+    assert result["wkid"] == 3857
+    assert result["goTo"] == 0
+
+
+def test_mask_geometry_and_symbol(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage();
+const { record } = run;
+const [mask, border] = record.graphicsLayers;
+const geometry = mask.graphics[0].geometry;
+out({
+  counts: [mask.graphics.length, border.graphics.length],
+  type: geometry.type,
+  windings: geometry.rings.map((ring) => O.isClockwise(ring)),
+  outer: O.ringBounds([geometry.rings[0]]),
+  maskSymbol: mask.graphics[0].symbol,
+  borderType: border.graphics[0].geometry.type,
+  paths: border.graphics[0].geometry.paths.length,
+  borderSymbol: border.graphics[0].symbol,
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["counts"] == [1, 1]
+    assert result["type"] == "polygon"
+    assert result["windings"] == [True, False, False]
+    outer = result["outer"]
+    assert outer["xmin"] < 113.0
+    assert outer["xmax"] > 129.0
+    assert outer["ymin"] < -35.0
+    assert outer["ymax"] > -14.0
+    assert result["maskSymbol"]["color"] == [245, 245, 245, 0.9]
+    assert result["maskSymbol"]["outline"] is None
+    assert result["borderType"] == "polyline"
+    assert result["paths"] == 2
+    assert result["borderSymbol"]["color"] == [90, 90, 90, 1]
+    assert result["borderSymbol"]["width"] == "1px"
+
+
+def test_point_click_selects_and_highlights_both_layers(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage();
+const { record, doc } = run;
+const view = record.viewInstances[0];
+record.hitResults = () => [
+  { graphic: { layer: record.layers[1], attributes: { offset_id: "12" } } },
+];
+view.handlers.click({ x: 1, y: 1 });
+for (let i = 0; i < 4; i += 1) await tick();
+const live = record.highlights.filter((handle) => !handle.removed);
+out({
+  detail: textOf(doc.elements["offset-detail"]),
+  live: live.length,
+  layers: [live[0].layer === record.layers[0], live[1].layer === record.layers[1]],
+  targets: live.map((handle) => handle.target === record.graphicFor("12")),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert "12" in result["detail"]
+    assert "Rising" in result["detail"]
+    assert result["live"] == 2
+    assert sorted(result["layers"]) == [True, True]
+    assert result["targets"] == [True, True]
+
+
+def _write_manifest_without(dest: Path, logical: str) -> None:
+    manifest_path = dest / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["files"][logical]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+NO_MAP_BODY = (
+    PAGE_HARNESS
+    + r"""
+const run = await runPage();
+const { record, doc } = run;
+const view = record.views[0];
+out({
+  status: run.status,
+  geojson: record.layers.map((l) => l.title),
+  graphicsLayers: record.graphicsLayers.length,
+  mapLayers: record.maps[0].layers.map((l) => l.title),
+  center: view.center === undefined ? null : view.center,
+  zoom: view.zoom === undefined ? null : view.zoom,
+  hasExtent: view.extent !== undefined,
+  hasConstraints: view.constraints !== undefined,
+  goTo: record.goTo,
+  mapNotice: notice(doc, "map-notice"),
+  highlights: record.highlights.length,
+  mutations: record.mutations,
+  wa: { center: O.WA_CENTER, zoom: O.WA_ZOOM },
+});
+"""
+)
+
+
+def test_page_without_map_files_draws_polygons_only(node: str, tmp_path: Path) -> None:
+    result = run_js(
+        node, tmp_path, NO_MAP_BODY, write_stub_export(tmp_path / "nomap", map_files=False)
+    )
+    assert result["status"] == "map"
+    assert result["geojson"] == ["WA offsets"]
+    assert result["graphicsLayers"] == 0
+    assert result["mapLayers"] == ["WA offsets"]
+    assert result["center"] == [122.5, -25.5] == result["wa"]["center"]
+    assert result["zoom"] == 4 == result["wa"]["zoom"]
+    assert result["hasExtent"] is False
+    assert result["hasConstraints"] is False
+    assert result["goTo"] == 1
+    assert result["mapNotice"]["hidden"] is True
+    assert result["highlights"] == 0
+    assert result["mutations"] == []
+
+
+def test_page_with_only_the_points_file_draws_polygons_and_points(
+    node: str, tmp_path: Path
+) -> None:
+    export_dir = write_stub_export(tmp_path / "pointsonly")
+    _write_manifest_without(export_dir, "wa-boundary")
+    result = run_js(node, tmp_path, NO_MAP_BODY, export_dir)
+    assert result["status"] == "map"
+    assert result["mapLayers"] == ["WA offsets", "WA offset points"]
+    assert result["graphicsLayers"] == 0
+    assert result["hasConstraints"] is False
+    assert result["zoom"] == 4
+    assert result["goTo"] == 1
+    assert result["mapNotice"]["hidden"] is True
+
+
+def test_page_with_only_the_boundary_file_draws_the_mask_and_polygons(
+    node: str, tmp_path: Path
+) -> None:
+    export_dir = write_stub_export(tmp_path / "boundaryonly")
+    _write_manifest_without(export_dir, "offset-points")
+    result = run_js(node, tmp_path, NO_MAP_BODY, export_dir)
+    assert result["status"] == "map"
+    assert result["mapLayers"] == ["WA mask", "WA border", "WA offsets"]
+    assert result["geojson"] == ["WA offsets"]
+    assert result["graphicsLayers"] == 2
+    assert result["hasExtent"] is True
+    assert result["hasConstraints"] is True
+    assert result["zoom"] is None
+    assert result["goTo"] == 0
+    assert result["mapNotice"]["hidden"] is True
 
 
 def test_table_id_click_selects_and_highlights_the_offset(
@@ -1547,7 +2194,7 @@ out({
     result = run_js(node, tmp_path, body, stub_export)
     assert result["selected"] == ["100"]
     assert "100" in result["detail"]
-    assert result["count"] == 1
+    assert result["count"] == 2
     assert result["target"] is True
 
 
@@ -1574,7 +2221,7 @@ out({
     )
     result = run_js(node, tmp_path, body, stub_export)
     assert result["hiddenBefore"] is False
-    assert result["goTo"] == 2
+    assert result["goTo"] == 1
     assert result["target"] is True
 
 
@@ -1593,12 +2240,17 @@ for (let i = 0; i < 5; i += 1) await tick();
 const live = record.highlights.filter((handle) => !handle.removed);
 out({
   live: live.length,
-  target: live.length === 1 && live[0].target === record.graphicFor("7"),
+  target: live.every((handle) => handle.target === record.graphicFor("7")),
+  layers: live.map((handle) => handle.layer.title).sort(),
 });
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
-    assert result == {"live": 1, "target": True}
+    assert result == {
+        "live": 2,
+        "target": True,
+        "layers": ["WA offset points", "WA offsets"],
+    }
 
 
 def test_selection_made_before_the_map_is_highlighted_once_it_loads(
@@ -1622,7 +2274,7 @@ out({
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
-    assert result == {"count": 1, "target": True, "zoomHidden": False}
+    assert result == {"count": 2, "target": True, "zoomHidden": False}
 
 
 def test_panel_scrolls_into_view_on_selection(node: str, tmp_path: Path, stub_export: Path) -> None:
@@ -1775,10 +2427,12 @@ out({
     )
     result = run_js(node, tmp_path, body, offsets_export)
     assert result["calls"][0] == {"url": "data/manifest.json", "cache": "no-cache"}
+    fetched = PAGE_LOGICALS + tuple(name for name in MAP_LOGICALS if name in manifest["files"])
+    assert "offset-points" in manifest["files"]
     assert sorted(call["url"] for call in result["calls"][1:]) == sorted(
-        "data/" + manifest["files"][logical]["file"] for logical in PAGE_LOGICALS
+        "data/" + manifest["files"][logical]["file"] for logical in fetched
     )
-    assert len(result["calls"]) == 4
+    assert len(result["calls"]) == 1 + len(fetched)
     assert "offset-trend-sensitivity" in manifest["files"]
     assert result["published"] is True
     assert set(result["classes"]) == set(TREND_CLASSES)
