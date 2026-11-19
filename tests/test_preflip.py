@@ -157,11 +157,12 @@ OFFSETS_FILES = {
     "offsets": "offsets-0123abcd.geojson",
     "offset-trend": "offset-trend-0123abcd.json",
     "offset-overlap": "offset-overlap-0123abcd.json",
+    "offset-trend-sensitivity": "offset-trend-sensitivity-0123abcd.json",
 }
 
 
 def add_offsets_entries(export: Path) -> Path:
-    """Add the three offsets files and their manifest entries to an export from make_export."""
+    """Add the four offsets files and their manifest entries to an export from make_export."""
     manifest_path = export / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for logical, file in OFFSETS_FILES.items():
@@ -284,7 +285,11 @@ def test_offsets_dea_false_fails_trend_but_not_overlap(tmp_path: Path) -> None:
     failures = [
         f for f in preflip.check_sources(export, sources_md) if f.file in OFFSETS_FILES.values()
     ]
-    assert {f.file for f in failures} == {OFFSETS_FILES["offsets"], OFFSETS_FILES["offset-trend"]}
+    assert {f.file for f in failures} == {
+        OFFSETS_FILES["offsets"],
+        OFFSETS_FILES["offset-trend"],
+        OFFSETS_FILES["offset-trend-sensitivity"],
+    }
     assert all(DEA_S2_SOURCE in f.detail and OFFSETS_SOURCE not in f.detail for f in failures)
 
 

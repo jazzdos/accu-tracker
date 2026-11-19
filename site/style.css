@@ -131,6 +131,22 @@ h2 {
   background: rgb(94 114 128);
 }
 
+.swatch-offset-rising {
+  background: rgb(0 158 115);
+}
+
+.swatch-offset-falling {
+  background: rgb(204 121 167);
+}
+
+.swatch-offset-no_clear_trend {
+  background: rgb(240 228 66);
+}
+
+.swatch-offset-not_tested {
+  background: rgb(94 114 128);
+}
+
 .swatch-changed {
   background: rgb(230 97 0);
 }

@@ -20,7 +20,8 @@ from accu_tracker.offsets import OFFSETS_SOURCE
 from accu_tracker.offsets_gpkg import (
     MIN_OBSERVATIONS,
     SMALL_SITE_MIN_PIXELS,
-    TREND_THRESHOLD,
+    TREND_ALPHA,
+    TREND_MIN_YEARS,
     OffsetsGpkg,
     write_offsets_gpkg,
 )
@@ -62,7 +63,10 @@ ABOUT_KEYS = [
     "ndvi_window",
     "ndvi_years",
     "slope_method",
-    "trend_threshold_per_year",
+    "trend_test",
+    "trend_class_rule",
+    "trend_alpha",
+    "trend_min_fitted_years",
     "min_clear_observations_per_year",
     "small_site_min_pixels",
     "as_of",
@@ -143,9 +147,9 @@ def test_offsets_layer_has_one_multipolygon_per_current_offset(copy: Paths, gpkg
 
 def test_offsets_layer_values_match_the_marts(copy: Paths, gpkg: Path) -> None:
     gdf = pyogrio.read_dataframe(gpkg, layer="offsets").set_index("offset_id")
-    none_row = gdf.loc["900003"]
-    assert none_row["trend_class"] == "none"
-    assert none_row["no_trend_reason"] == "fund_only"
+    untested = gdf.loc["900003"]
+    assert untested["trend_class"] == "not_tested"
+    assert untested["no_trend_reason"] == "fund_only"
     slope, trend, area, polygons = query(
         copy,
         "select v.slope_per_year, v.trend_class, a.computed_area_ha, a.polygon_count "
@@ -193,6 +197,13 @@ def test_about_table_carries_source_row_and_method(copy: Paths, tmp_path: Path, 
     assert about["area_units"] == "hectares"
     assert about["ndvi_window"] == "1 August to 31 October"
     assert about["ndvi_years"] == "2017 to 2026"
+    assert "Theil-Sen" in about["slope_method"]
+    assert "Mann-Kendall" in about["trend_test"]
+    assert "Mann-Kendall" in about["trend_class_rule"]
+    assert "alpha 0.10" in about["trend_class_rule"]
+    assert "4 fitted years" in about["trend_class_rule"]
+    assert about["trend_alpha"] == "0.10"
+    assert about["trend_min_fitted_years"] == "4"
     assert about["as_of"] == AS_OF
     assert about["written_at"] == NOW.isoformat(timespec="seconds")
 
@@ -259,6 +270,8 @@ def test_missing_curated_geometry_points_to_curate_offsets(
 def test_method_constants_match_the_dbt_vars() -> None:
     project = yaml.safe_load(Path("dbt/dbt_project.yml").read_text(encoding="utf-8"))
     dbt_vars = project["vars"]
-    assert dbt_vars["offset_trend_threshold"] == TREND_THRESHOLD
+    assert dbt_vars["offset_trend_alpha"] == TREND_ALPHA
+    assert dbt_vars["offset_trend_min_years"] == TREND_MIN_YEARS
+    assert "offset_trend_threshold" not in dbt_vars
     assert dbt_vars["min_observations"] == MIN_OBSERVATIONS
     assert dbt_vars["offset_min_pixels"] == SMALL_SITE_MIN_PIXELS

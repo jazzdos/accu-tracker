@@ -171,7 +171,13 @@ def test_readme_documents_the_offsets_vegetation_marts() -> None:
         "fct_offset_vegetation_trend",
         "fct_offset_vegetation_summary",
         "Theil-Sen",
-        "offset_trend_threshold",
+        "offset_trend_alpha",
+        "offset_trend_min_years",
+        "Mann-Kendall",
+        "mk_p_value",
+        "fitted_years",
+        "fct_offset_trend_sensitivity",
+        "offset_mann_kendall_null",
         "offset_min_pixels",
         "no_trend_reason",
         "fund_only",
@@ -182,6 +188,11 @@ def test_readme_documents_the_offsets_vegetation_marts() -> None:
     ):
         assert name in text
     assert "does not load the offsets results file yet" not in text
+    assert "offset_trend_threshold" not in text
+
+
+def test_readme_names_the_offsets_sensitivity_export() -> None:
+    assert "offset-trend-sensitivity" in README.read_text(encoding="utf-8")
 
 
 def test_findings_has_one_st_8c74_row() -> None:
@@ -193,6 +204,18 @@ def test_findings_has_one_st_8c74_row() -> None:
     assert len(rows) == 1
     for name in ("fct_offset_vegetation_summary", "Theil-Sen", "offset_vegetation_trend"):
         assert name in rows[0]
+
+
+def test_findings_has_one_st_26c2_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-26c2 |")
+    ]
+    assert len(rows) == 1
+    for name in ("Mann-Kendall", "offset_mann_kendall_null", "fct_offset_vegetation_summary"):
+        assert name in rows[0]
+    assert EM_DASH not in rows[0]
 
 
 MONTHLY_OFFSETS_STEPS = (
@@ -240,13 +263,19 @@ def test_site_readme_documents_the_offsets_page() -> None:
         "offset-overlap",
         "The WA offsets data is not published yet.",
         "Theil-Sen",
-        "offset_trend_threshold",
+        "offset_trend_alpha",
+        "offset_trend_min_years",
+        "Mann-Kendall",
+        "offset-trend-sensitivity",
+        "swatch-offset-",
         "Department of Water and Environmental Regulation",
         "CC BY-NC 4.0",
         "https://creativecommons.org/licenses/by-nc/4.0/",
         "tests/test_offsets_site.py",
     ):
         assert name in text
+    assert "offset_trend_threshold" not in text
+    assert "TREND_THRESHOLD" not in text
     assert EM_DASH not in text
 
 

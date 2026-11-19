@@ -43,6 +43,23 @@ Snapshot 2 (`2026-11-15`) differs from snapshot 1 (`2026-10-15`) in these ways o
 
 Every `objectid` and `id` differs between snapshots: snapshot 1 uses `objectid` 1 to 14 and `id` 101 to 114, snapshot 2 uses `objectid` 1001 to 1014 and `id` 5001 to 5014. The relative row order within each offset is kept.
 
+## NDVI scenarios
+
+`offset_vegetation_trend.csv` is built so each current offset exercises one branch of the trend rule in `fct_offset_vegetation_summary` (Theil-Sen slope, Mann-Kendall S and two-sided p, alpha 0.10, at least 4 fitted years). Fitted years equal `n_years` in the summary. Offset 900007 is not current. The p values were checked with `scipy.stats.kendalltau`.
+
+| offset | fitted years | slope per year | S | p | trend_class | no_trend_reason | notes |
+|---|---|---|---|---|---|---|---|
+| 900001 | 6 | 0.018 | 15 | 0.00278 (exact) | rising | null | mean_before 0.305, mean_after 0.365 |
+| 900002 | 5 | -0.01875 | -10 | 0.01667 (exact) | falling | null | mean_before 0.52, mean_after 0.464 |
+| 900003 | 0 | null | | null | not_tested | fund_only | |
+| 900004 | 3 | 0.0050000000000000044 | | null | not_tested | too_few_years | raw pairwise (0.31 - 0.3) / 2 is above 0.005 with float error |
+| 900005 | 5 | 0.01 | 8 | 0.08333 (exact) | rising | null | decision year 2017, no mean_before |
+| 900006 | 5 | 0.008333333333333333 | 6 | 0.23333 (exact) | no_clear_trend | null | no decision year |
+| 900008 | 0 | null | | null | not_tested | no_valid_pixels | |
+| 900009 | 0 | null | | null | not_tested | not_measured | |
+| 900010 | 1 | null | | null | not_tested | too_few_years | |
+| 900011 | 4 | 0.002 | 5 | 0.07095 (normal, one tie) | rising | null | scipy gives 0.07095149; the 2023 and 2024 values tie |
+
 ## Value conventions
 
 - A blank value is a single space, `" "`. `p_version` and `o_loc_id` are always blank, and `d_mstmtno` is blank on Part V rows.

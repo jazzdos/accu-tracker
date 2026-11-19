@@ -6,13 +6,15 @@ with the register attributes, the area figures and the Sentinel-2 NDVI trend sum
 dbt marts; an offset with no curated geometry keeps a null geometry. ``offset_accu_overlap`` is
 ``marts.fct_offset_accu_overlap`` as a table without geometry. ``about`` is a key and value
 table that records the source row from ``data/SOURCES.md`` (licence and ``redistribute_public``
-verbatim), the source and area CRS, area units, the NDVI window and years, the trend method and
-its thresholds, the snapshot date and the write time.
+verbatim), the source and area CRS, area units, the NDVI window and years, the trend method
+(Theil-Sen slope, Mann-Kendall test) with its alpha and minimum fitted years, the snapshot date
+and the write time.
 
 The file is local only. It is never written under ``reports/export/``, which the upload reads,
-and the export has no offsets output. The curated geometry and the warehouse must come from
-the same snapshot; otherwise nothing is written. The write goes through a hidden temp file in
-the target folder and ``os.replace``, so a failed run leaves no partial file.
+and the export writes its own offsets files from the marts, never from this file. The curated
+geometry and the warehouse must come from the same snapshot; otherwise nothing is written. The
+write goes through a hidden temp file in the target folder and ``os.replace``, so a failed run
+leaves no partial file.
 """
 
 from __future__ import annotations
@@ -36,8 +38,13 @@ from accu_tracker.config import Paths
 from accu_tracker.offsets import OFFSETS_CRS, OFFSETS_EPSG, OFFSETS_SOURCE
 
 DBT_HINT = "run `accu-tracker dbt build` first"
-TREND_THRESHOLD = 0.005
-"""NDVI per year; mirrors dbt var ``offset_trend_threshold`` in ``dbt/dbt_project.yml``."""
+TREND_ALPHA = 0.1
+"""Mann-Kendall two-sided p below which a fitted trend is rising or falling.
+
+Mirrors dbt var ``offset_trend_alpha``.
+"""
+TREND_MIN_YEARS = 4
+"""Fitted years below which an offset is not tested; mirrors dbt var ``offset_trend_min_years``."""
 MIN_OBSERVATIONS = 3
 """Clear observations per year; mirrors dbt var ``min_observations``."""
 SMALL_SITE_MIN_PIXELS = 50
@@ -182,7 +189,20 @@ def _about_table(row: sources.SourceRow, as_of: str, now: datetime | None) -> pa
         ("ndvi_window", _window_text()),
         ("ndvi_years", f"{min(YEARS)} to {max(YEARS)}"),
         ("slope_method", "Theil-Sen: median of pairwise slopes of annual median NDVI"),
-        ("trend_threshold_per_year", str(TREND_THRESHOLD)),
+        (
+            "trend_test",
+            "Mann-Kendall, two-sided: exact p from the null distribution for 4 to 10 fitted "
+            "years without ties, tie-corrected normal approximation otherwise",
+        ),
+        (
+            "trend_class_rule",
+            f"rising or falling when Mann-Kendall p is below alpha {TREND_ALPHA:.2f} and the "
+            f"Theil-Sen slope is above or below 0, with at least {TREND_MIN_YEARS} fitted years; "
+            f"no_clear_trend when p is {TREND_ALPHA:.2f} or above; not_tested with fewer than "
+            f"{TREND_MIN_YEARS} fitted years or no measurement",
+        ),
+        ("trend_alpha", f"{TREND_ALPHA:.2f}"),
+        ("trend_min_fitted_years", str(TREND_MIN_YEARS)),
         ("min_clear_observations_per_year", str(MIN_OBSERVATIONS)),
         ("small_site_min_pixels", str(SMALL_SITE_MIN_PIXELS)),
         ("as_of", as_of),

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import shutil
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,7 @@ from accu_tracker.export import (
     NO_TRANSFORMATION,
     OFFSET_FEATURE_FIELDS,
     OFFSET_OVERLAP_FIELDS,
+    OFFSET_SENSITIVITY_FIELDS,
     OFFSET_TREND_FIELDS,
     OFFSET_WITHHELD_FIELDS,
     OFFSETS_ATTRIBUTION,
@@ -816,11 +818,11 @@ def test_export_carries_nothing_about_offsets_while_the_offsets_row_is_false(
 # --- WA offsets files -------------------------------------------------------------------------
 
 OFFSETS_AS_OF = "2026-11-15"
-OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+OFFSET_LOGICALS = ("offsets", "offset-trend", "offset-overlap", "offset-trend-sensitivity")
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
-    "s.slope_per_year, s.is_small_site "
+    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site "
     "from marts.fct_offset_vegetation_summary s "
     "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
 )
@@ -885,8 +887,11 @@ def test_offsets_constants() -> None:
         "decision_year",
         "trend_class",
         "slope_per_year",
+        "mk_p_value",
+        "fitted_years",
         "is_small_site",
     )
+    assert OFFSET_SENSITIVITY_FIELDS == ("method", "parameter", "trend_class", "offset_count")
     assert OFFSET_TREND_FIELDS == (
         "offset_id",
         "year",
@@ -914,6 +919,7 @@ def test_offsets_table_sources() -> None:
     assert TABLE_SOURCES["offsets"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
     assert TABLE_SOURCES["offset-trend"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
     assert TABLE_SOURCES["offset-overlap"] == (OFFSETS_SOURCE, REGISTER_SOURCE, AREAS_SOURCE)
+    assert TABLE_SOURCES["offset-trend-sensitivity"] == (OFFSETS_SOURCE, DEA_S2_SOURCE)
     for logical in (*OFFSET_LOGICALS, "cea"):
         assert logical not in REQUIRED_TABLE_SOURCES
     assert set(REQUIRED_TABLE_SOURCES) == set(TABLE_SOURCES) - {"cea", *OFFSET_LOGICALS}
@@ -955,6 +961,9 @@ def test_offsets_files_written_with_matching_manifest_entries(
         "offset-overlap": mart_rows(
             offsets_paths, "select count(*) from marts.fct_offset_accu_overlap"
         )[0][0],
+        "offset-trend-sensitivity": mart_rows(
+            offsets_paths, "select count(*) from marts.fct_offset_trend_sensitivity"
+        )[0][0],
     }
     summary_count = mart_rows(
         offsets_paths, "select count(*) from marts.fct_offset_vegetation_summary"
@@ -962,7 +971,13 @@ def test_offsets_files_written_with_matching_manifest_entries(
     assert counts["offsets"] == summary_count > 0
     assert counts["offset-trend"] > 0
     assert counts["offset-overlap"] > 0
-    ext = {"offsets": "geojson", "offset-trend": "json", "offset-overlap": "json"}
+    assert counts["offset-trend-sensitivity"] > 0
+    ext = {
+        "offsets": "geojson",
+        "offset-trend": "json",
+        "offset-overlap": "json",
+        "offset-trend-sensitivity": "json",
+    }
     for logical in OFFSET_LOGICALS:
         entry = manifest["files"][logical]
         written = offsets_paths.export_dir / entry["file"]
@@ -995,14 +1010,58 @@ def test_offsets_features_carry_only_the_allowlist_and_match_the_marts(
     for feature in features:
         assert set(feature["properties"]) == set(OFFSET_FEATURE_FIELDS)
         want = expected[feature["properties"]["offset_id"]]
-        for key in ("trend_class", "slope_per_year", "is_small_site"):
+        for key in ("trend_class", "slope_per_year", "fitted_years", "is_small_site"):
             assert feature["properties"][key] == want[key]
+        if want["mk_p_value"] is None:
+            assert feature["properties"]["mk_p_value"] is None
+        else:
+            assert feature["properties"]["mk_p_value"] == pytest.approx(want["mk_p_value"])
         for key in ("computed_area_ha", "stated_area_ha"):
             assert feature["properties"][key] == pytest.approx(want[key])
         classes.add(feature["properties"]["trend_class"])
     assert len(classes) > 1
+    p_values = [f["properties"]["mk_p_value"] for f in features]
+    assert any(p is not None for p in p_values)
+    assert any(p is None for p in p_values)
     small = {f["properties"]["is_small_site"] for f in features}
     assert {True, False} <= small
+
+
+def test_offset_trend_sensitivity_file_matches_the_mart_and_the_geojson(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    exported = exported_json(offsets_paths, manifest, "offset-trend-sensitivity")
+    rows = mart_rows(
+        offsets_paths,
+        "select method, parameter, trend_class, offset_count "
+        "from marts.fct_offset_trend_sensitivity order by method, parameter, trend_class",
+    )
+    assert len(exported) == len(rows) > 0
+    for got, want in zip(exported, rows, strict=True):
+        assert set(got) == set(OFFSET_SENSITIVITY_FIELDS)
+        assert got["method"] == want[0]
+        assert got["parameter"] == pytest.approx(want[1])
+        assert got["trend_class"] == want[2]
+        assert got["offset_count"] == want[3]
+    assert manifest["files"]["offset-trend-sensitivity"]["rows"] == len(exported)
+
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    in_geojson = {f["properties"]["offset_id"] for f in features}
+    summary = mart_rows(
+        offsets_paths,
+        "select offset_id, trend_class from marts.fct_offset_vegetation_summary",
+    )
+    left_out = [trend_class for offset_id, trend_class in summary if offset_id not in in_geojson]
+    assert len(left_out) == manifest["files"]["offsets"]["fund_only_offsets"]
+    expected = Counter(f["properties"]["trend_class"] for f in features) + Counter(left_out)
+    alpha_10 = {
+        row["trend_class"]: row["offset_count"]
+        for row in exported
+        if row["method"] == "mann_kendall" and row["parameter"] == pytest.approx(0.1)
+    }
+    assert alpha_10 == {k: expected.get(k, 0) for k in alpha_10}
+    assert {k: v for k, v in alpha_10.items() if v} == dict(expected)
 
 
 def test_offsets_features_are_not_vacuous_about_areas(offsets_paths: Paths, tmp_path: Path) -> None:
@@ -1248,6 +1307,30 @@ def test_offsets_skipped_when_geometry_parquet_absent(
     reason = assert_offsets_skipped(paths, manifest, "geometry", OFFSETS_AS_OF)
     assert str(tmp_path) not in reason
     assert f"curated/offsets/geometry/{OFFSETS_AS_OF}.parquet" in reason
+
+
+def test_offsets_skipped_when_the_sensitivity_mart_is_absent(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    """The first monthly export after deploy runs before the offsets dbt build adds the mart."""
+    copy = tmp_path / "no-sensitivity.duckdb"
+    shutil.copy(offsets_paths.duckdb, copy)
+    con = duckdb.connect(str(copy))
+    try:
+        kind = con.execute(
+            "select table_type from information_schema.tables "
+            "where table_schema = 'marts' and table_name = 'fct_offset_trend_sensitivity'"
+        ).fetchone()
+        assert kind is not None
+        con.execute(
+            f"drop {'view' if kind[0] == 'VIEW' else 'table'} marts.fct_offset_trend_sensitivity"
+        )
+    finally:
+        con.close()
+    paths = Paths(root=offsets_paths.root, duckdb_override=copy)
+    manifest = run_export(paths, offsets_sources(tmp_path))
+    assert_offsets_skipped(paths, manifest, "fct_offset_trend_sensitivity")
+    assert set(manifest["files"]) == LOGICAL_NAMES
 
 
 @pytest.mark.parametrize("cause", ["row_missing", "marts_absent", "geometry_absent"])
