@@ -20,21 +20,28 @@
     overlap: "offset-overlap",
     points: "offset-points",
     boundary: "wa-boundary",
+    sensitivity: "offset-trend-sensitivity",
   });
   // Map files: fetched when the manifest lists them, skipped when it does not, and a failed
   // fetch leaves the page without that map layer instead of failing the load.
   const OPTIONAL_OFFSET_FILES = Object.freeze(["points", "boundary"]);
-  // Published with the offsets files and required in the manifest, but not fetched by the page:
-  // a manifest without it comes from a pre-v2 export, whose trend classes this page cannot read.
-  const REQUIRED_UNFETCHED = Object.freeze(["offset-trend-sensitivity"]);
   const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   const TREND_CLASSES = Object.freeze(["rising", "falling", "no_clear_trend", "not_tested"]);
   const TREND_COLOURS = Object.freeze({
     rising: Object.freeze([0, 158, 115]),
     falling: Object.freeze([204, 121, 167]),
-    no_clear_trend: Object.freeze([240, 228, 66]),
-    not_tested: Object.freeze([94, 114, 128]),
+    no_clear_trend: Object.freeze([220, 220, 220]),
+    // not_tested has no fill: this is its outline colour.
+    not_tested: Object.freeze([40, 40, 40]),
   });
+  const TREND_OUTLINES = Object.freeze({
+    rising: Object.freeze([0, 158, 115]),
+    falling: Object.freeze([204, 121, 167]),
+    no_clear_trend: Object.freeze([90, 90, 90]),
+    not_tested: Object.freeze([40, 40, 40]),
+  });
+  // Opacity of every filled symbol; not_tested is unfilled (alpha 0).
+  const TREND_FILL_ALPHA = 0.9;
   const TREND_LABELS = Object.freeze({
     rising: "Rising",
     falling: "Falling",
@@ -50,7 +57,55 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const NOT_PUBLISHED_MESSAGE = "The WA offsets data is not published yet.";
   const LAYER_COPYRIGHT = "Department of Water and Environmental Regulation (CC BY-NC 4.0)";
-  const BASEMAP = "arcgis/light-gray";
+  const BASEMAP_STYLES = Object.freeze([
+    Object.freeze({ id: "arcgis/light-gray", label: "Light grey" }),
+    Object.freeze({ id: "arcgis/hillshade/light", label: "Hillshade" }),
+    Object.freeze({ id: "arcgis/terrain", label: "Terrain" }),
+    Object.freeze({ id: "arcgis/imagery", label: "Imagery" }),
+  ]);
+  const BASEMAP = BASEMAP_STYLES[0].id;
+  // Switchable layers drawn live from the custodians' own services. They sit below every offsets
+  // layer and are off at load. A sublayer is a MapServer sublayer id (MapImageLayer) or a layer
+  // name (WMSLayer). The licence terms were checked on 2026-11-19.
+  const CONTEXT_LAYERS = Object.freeze([
+    Object.freeze({
+      id: "mining",
+      label: "Mining tenements (DMIRS-003)",
+      title: "Mining tenements (DMIRS-003)",
+      kind: "MapImageLayer",
+      url: "https://public-services.slip.wa.gov.au/public/rest/services/SLIP_Public_Services/Industry_and_Mining/MapServer",
+      sublayer: 3,
+      copyright:
+        "Department of Energy, Mines, Industry Regulation and Safety, Mining Tenements (DMIRS-003), " +
+        "CC BY 4.0",
+      credit: "Department of Energy, Mines, Industry Regulation and Safety",
+    }),
+    Object.freeze({
+      id: "dbca",
+      label: "DBCA legislated lands and waters (DBCA-011)",
+      title: "DBCA legislated lands and waters (DBCA-011)",
+      kind: "MapImageLayer",
+      url: "https://public-services.slip.wa.gov.au/public/rest/services/SLIP_Public_Services/Property_and_Planning/MapServer",
+      sublayer: 15,
+      copyright:
+        "Department of Biodiversity, Conservation and Attractions, Legislated Lands and Waters " +
+        "(DBCA-011), CC BY-NC 4.0",
+      credit: "Department of Biodiversity, Conservation and Attractions",
+    }),
+    Object.freeze({
+      id: "landcover",
+      label: "DEA Land Cover",
+      title: "DEA Land Cover",
+      kind: "WMSLayer",
+      url: "https://ows.dea.ga.gov.au/",
+      sublayer: "ga_ls_landcover_c3",
+      copyright:
+        "\u00a9 Commonwealth of Australia (Geoscience Australia), DEA Land Cover " +
+        "(Landsat, Collection 3), CC BY 4.0",
+      credit: "Geoscience Australia",
+    }),
+  ]);
+  const CONTEXT_OPACITY = 0.7;
   const WA_CENTER = Object.freeze([122.5, -25.5]);
   const WA_ZOOM = 4;
   const VIEW_WKID = 3857;
@@ -75,6 +130,13 @@
       "Basemap could not load: the ArcGIS key was refused or this month's basemap allowance " +
       "is used up. Offset areas are still drawn.",
   });
+  function contextFailureMessage(titles) {
+    return (
+      "Could not load: " +
+      titles.join(", ") +
+      ". The data custodian's service may be down or blocked. Offset areas and the other layers are unaffected."
+    );
+  }
   const SDK_MODULES = [
     "@arcgis/core/config.js",
     "@arcgis/core/Map.js",
@@ -82,6 +144,8 @@
     "@arcgis/core/layers/GeoJSONLayer.js",
     "@arcgis/core/layers/GraphicsLayer.js",
     "@arcgis/core/Graphic.js",
+    "@arcgis/core/layers/MapImageLayer.js",
+    "@arcgis/core/layers/WMSLayer.js",
   ];
   // Mirrors the @media (min-width: 900px) layout rule in style.css: at or below this width the
   // detail panel sits under the map instead of beside it.
@@ -207,12 +271,6 @@
       }
       wanted.push([key, dataFileUrl(logical, files[logical]), optional]);
     }
-    for (const logical of REQUIRED_UNFETCHED) {
-      if (!files[logical]) {
-        throw new Error(`manifest has no entry for '${logical}'`);
-      }
-      dataFileUrl(logical, files[logical]);
-    }
     const payloads = await Promise.all(
       wanted.map(async ([, url, optional]) => {
         try {
@@ -256,11 +314,12 @@
     return { type: "FeatureCollection", features };
   }
 
-  function fill(rgb) {
+  function fill(cls) {
+    const filled = cls !== "not_tested";
     return {
       type: "simple-fill",
-      color: [...rgb, 0.55],
-      outline: { type: "simple-line", color: [...rgb, 1], width: 1 },
+      color: [...TREND_COLOURS[cls], filled ? TREND_FILL_ALPHA : 0],
+      outline: { type: "simple-line", color: [...TREND_OUTLINES[cls], 1], width: 1 },
     };
   }
 
@@ -269,22 +328,30 @@
       type: "unique-value",
       field: "trend_class",
       defaultLabel: "Other",
-      defaultSymbol: fill(TREND_COLOURS.not_tested),
+      defaultSymbol: fill("not_tested"),
       uniqueValueInfos: TREND_CLASSES.map((cls) => ({
         value: cls,
         label: TREND_LABELS[cls],
-        symbol: fill(TREND_COLOURS[cls]),
+        symbol: fill(cls),
       })),
     };
   }
 
-  function marker(rgb) {
+  function marker(cls) {
+    const base = { type: "simple-marker", style: "circle", size: POINT_SIZE };
+    if (cls === "not_tested") {
+      return {
+        ...base,
+        color: [...TREND_COLOURS[cls], 0],
+        outline: { type: "simple-line", color: [...TREND_OUTLINES[cls], 1], width: 1.5 },
+      };
+    }
+    // A white edge vanishes against the light neutral fill, so that class uses its outline.
+    const edge = cls === "no_clear_trend" ? [...TREND_OUTLINES[cls], 1] : [255, 255, 255, 0.9];
     return {
-      type: "simple-marker",
-      style: "circle",
-      size: POINT_SIZE,
-      color: [...rgb, 1],
-      outline: { type: "simple-line", color: [255, 255, 255, 0.9], width: 0.75 },
+      ...base,
+      color: [...TREND_COLOURS[cls], TREND_FILL_ALPHA],
+      outline: { type: "simple-line", color: edge, width: 0.75 },
     };
   }
 
@@ -293,11 +360,11 @@
       type: "unique-value",
       field: "trend_class",
       defaultLabel: "Other",
-      defaultSymbol: marker(TREND_COLOURS.not_tested),
+      defaultSymbol: marker("not_tested"),
       uniqueValueInfos: TREND_CLASSES.map((cls) => ({
         value: cls,
         label: TREND_LABELS[cls],
-        symbol: marker(TREND_COLOURS[cls]),
+        symbol: marker(cls),
       })),
     };
   }
@@ -488,6 +555,141 @@
       return li;
     });
     legend.replaceChildren(...items);
+    return true;
+  }
+
+  function legendRule() {
+    return (
+      "Trend class rule: Mann-Kendall p < " + TREND_ALPHA.toFixed(2) + " on at least " +
+      TREND_MIN_YEARS + " fitted years; the Theil-Sen slope sets the direction."
+    );
+  }
+
+  function renderLegendRule(doc) {
+    return setText(doc, "legend-rule", legendRule());
+  }
+
+  // The sensitivity file: how many offsets fall in each class at each setting, per method.
+  const SENSITIVITY_METHODS = Object.freeze([
+    {
+      method: "mann_kendall",
+      title:
+        "Mann-Kendall classes by significance level, with the same " + TREND_MIN_YEARS +
+        "-year minimum",
+      parameterHeading: "Significance level",
+      parameterLabel: (parameter) => "p < " + parameter.toFixed(2),
+      columns: Object.freeze([
+        { key: "rising", label: "Rising" },
+        { key: "falling", label: "Falling" },
+        { key: "no_clear_trend", label: "No clear trend" },
+        { key: "not_tested", label: "Not tested" },
+      ]),
+    },
+    {
+      method: "slope_cutoff",
+      title: "The old slope cut-off rule, per year, for comparison",
+      parameterHeading: "Slope cut-off",
+      parameterLabel: (parameter) => "cut-off " + String(parameter),
+      columns: Object.freeze([
+        { key: "rising", label: "Rising" },
+        { key: "falling", label: "Falling" },
+        { key: "flat", label: "Flat" },
+        { key: "none", label: "None" },
+      ]),
+    },
+  ]);
+  const NO_SENSITIVITY_MESSAGE = "No sensitivity figures were published.";
+
+  function sensitivityTables(rows) {
+    const tables = [];
+    for (const spec of SENSITIVITY_METHODS) {
+      const byParameter = new Map();
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || row.method !== spec.method || !Number.isFinite(row.parameter)) {
+          continue;
+        }
+        if (!byParameter.has(row.parameter)) {
+          const counts = {};
+          for (const column of spec.columns) {
+            counts[column.key] = 0;
+          }
+          byParameter.set(row.parameter, counts);
+        }
+        const counts = byParameter.get(row.parameter);
+        if (row.trend_class in counts && Number.isFinite(row.offset_count)) {
+          counts[row.trend_class] = row.offset_count;
+        }
+      }
+      if (byParameter.size === 0) {
+        continue;
+      }
+      const parameters = [...byParameter.keys()].sort((a, b) => a - b);
+      tables.push({
+        method: spec.method,
+        title: spec.title,
+        parameterHeading: spec.parameterHeading,
+        columns: spec.columns.map((column) => ({ ...column })),
+        rows: parameters.map((parameter) => ({
+          parameter,
+          label: spec.parameterLabel(parameter),
+          counts: byParameter.get(parameter),
+        })),
+      });
+    }
+    return tables;
+  }
+
+  function sensitivityElement(doc, table) {
+    const element = doc.createElement("table");
+    const caption = doc.createElement("caption");
+    caption.textContent = table.title;
+    const thead = doc.createElement("thead");
+    const headRow = doc.createElement("tr");
+    const corner = doc.createElement("th");
+    corner.setAttribute("scope", "col");
+    corner.textContent = table.parameterHeading;
+    headRow.append(corner);
+    for (const column of table.columns) {
+      const th = doc.createElement("th");
+      th.setAttribute("scope", "col");
+      th.textContent = column.label;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    const tbody = doc.createElement("tbody");
+    for (const row of table.rows) {
+      const tr = doc.createElement("tr");
+      const header = doc.createElement("th");
+      header.setAttribute("scope", "row");
+      header.textContent = row.label;
+      tr.append(header);
+      for (const column of table.columns) {
+        const td = doc.createElement("td");
+        td.textContent = String(row.counts[column.key]);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    element.append(caption, thead, tbody);
+    const wrap = doc.createElement("div");
+    wrap.setAttribute("class", "table-wrap");
+    wrap.append(element);
+    return wrap;
+  }
+
+  function renderSensitivity(doc, rows) {
+    const container = doc.getElementById("sensitivity");
+    if (!container) {
+      return false;
+    }
+    const tables = sensitivityTables(rows);
+    if (tables.length === 0) {
+      const p = doc.createElement("p");
+      p.textContent = NO_SENSITIVITY_MESSAGE;
+      container.replaceChildren(p);
+      return true;
+    }
+    container.replaceChildren(...tables.map((table) => sensitivityElement(doc, table)));
     return true;
   }
 
@@ -703,7 +905,7 @@
       OFFSET_FILES.offsets,
       OFFSET_FILES.trend,
       OFFSET_FILES.overlap,
-      ...REQUIRED_UNFETCHED,
+      OFFSET_FILES.sensitivity,
     ]) {
       const entry = files[logical];
       if (entry) {
@@ -1122,6 +1324,8 @@
     setHidden(doc, "zoom-to-site", true);
     setHidden(doc, "offset-chart", true);
     renderLegend(doc, trendCounts(data.offsets));
+    renderLegendRule(doc);
+    renderSensitivity(doc, data.sensitivity);
     const fundOnly = Number.isFinite(entry.fund_only_offsets) ? entry.fund_only_offsets : 0;
     setText(
       doc,
@@ -1358,6 +1562,39 @@
     return Boolean(layer) && basemapLayers(basemap).includes(layer);
   }
 
+  // One option descriptor per basemap style, in menu order.
+  function basemapOptions() {
+    return BASEMAP_STYLES.map((style) => ({
+      value: style.id,
+      text: style.label,
+      selected: style.id === BASEMAP,
+    }));
+  }
+
+  // Builds one labelled checkbox per context layer in the #context-layers fieldset, unchecked.
+  // Returns [{ context, input }] for wiring.
+  function contextLayerControls(doc) {
+    const fieldset = doc.getElementById("context-layers");
+    return CONTEXT_LAYERS.map((context) => {
+      const input = doc.createElement("input");
+      input.setAttribute("type", "checkbox");
+      input.setAttribute("id", "ctx-" + context.id);
+      input.setAttribute("name", "ctx-" + context.id);
+      input.type = "checkbox";
+      input.id = "ctx-" + context.id;
+      input.name = "ctx-" + context.id;
+      input.checked = false;
+      const text = doc.createElement("span");
+      text.textContent = context.label;
+      const label = doc.createElement("label");
+      label.append(input, text);
+      if (fieldset) {
+        fieldset.append(label);
+      }
+      return { context, input };
+    });
+  }
+
   // Reports a blocked basemap at most once. It never touches the map's own layers.
   function watchBasemap(view, onBlocked) {
     let reported = false;
@@ -1441,9 +1678,42 @@
     });
   }
 
+  // The base map menu exists only with a key; without one no basemap is requested at all.
+  function wireBasemapSwitch(doc, map, hasKey, onSwitched) {
+    const select = doc.getElementById("basemap-select");
+    if (!hasKey || !select) {
+      setHidden(doc, "basemap-control", true);
+      return false;
+    }
+    select.replaceChildren(
+      ...basemapOptions().map((spec) => {
+        const option = doc.createElement("option");
+        option.value = spec.value;
+        option.textContent = spec.text;
+        option.selected = spec.selected;
+        return option;
+      })
+    );
+    select.value = BASEMAP;
+    setHidden(doc, "basemap-control", false);
+    select.addEventListener("change", () => {
+      map.basemap = select.value;
+      onSwitched();
+    });
+    return true;
+  }
+
   async function initMap(win, sdk, data, page, apiKey) {
-    const [esriConfig, ArcGISMap, MapView, GeoJSONLayer, GraphicsLayer, Graphic] =
-      await sdk.import(SDK_MODULES);
+    const [
+      esriConfig,
+      ArcGISMap,
+      MapView,
+      GeoJSONLayer,
+      GraphicsLayer,
+      Graphic,
+      MapImageLayer,
+      WMSLayer,
+    ] = await sdk.import(SDK_MODULES);
     if (apiKey) {
       esriConfig.apiKey = apiKey;
     }
@@ -1488,9 +1758,29 @@
             }),
           ];
     const selectable = pointsLayer ? [layer, pointsLayer] : [layer];
-    // Bottom to top: mask, border, polygons, points. Every layer goes in through the constructor
-    // and none is added or removed afterwards.
-    const layers = [...maskLayers, layer, ...(pointsLayer ? [pointsLayer] : [])];
+    const contextLayers = CONTEXT_LAYERS.map((context) => {
+      const common = {
+        title: context.title,
+        copyright: context.copyright,
+        visible: false,
+        opacity: CONTEXT_OPACITY,
+      };
+      return context.kind === "WMSLayer"
+        ? new WMSLayer({ ...common, url: context.url, sublayers: [{ name: context.sublayer }] })
+        : new MapImageLayer({
+            ...common,
+            url: context.url,
+            sublayers: [{ id: context.sublayer, visible: true }],
+          });
+    });
+    // Bottom to top: context layers (landcover, dbca, mining), mask, border, polygons, points.
+    // Every layer goes in through the constructor and none is added or removed afterwards.
+    const layers = [
+      ...contextLayers.slice().reverse(),
+      ...maskLayers,
+      layer,
+      ...(pointsLayer ? [pointsLayer] : []),
+    ];
     // With no key no basemap is requested, which avoids an Esri sign-in prompt.
     const map = new ArcGISMap({
       basemap: apiKey ? BASEMAP : null,
@@ -1534,9 +1824,44 @@
       };
     }
     const view = new MapView(viewProps);
-    watchBasemap(view, (reason, error) => {
-      console.warn("Basemap unavailable:", reason, error);
-      showBasemapNotice(win.document, reason);
+    const watchCurrentBasemap = () =>
+      watchBasemap(view, (reason, error) => {
+        console.warn("Basemap unavailable:", reason, error);
+        showBasemapNotice(win.document, reason);
+      });
+    watchCurrentBasemap();
+    wireBasemapSwitch(win.document, map, Boolean(apiKey), () => {
+      setHidden(win.document, "basemap-notice", true);
+      watchCurrentBasemap();
+    });
+    // A context layer that fails to load shows nothing, so name it in a notice while it is ticked.
+    // The API reports load errors for layers that were never ticked, so failures are remembered
+    // for every layer and the notice lists only the ticked ones, re-evaluated on each change.
+    const failedContext = new Set();
+    const showContextFailures = () => {
+      const shown = CONTEXT_LAYERS.map((context, index) => ({ context, index }))
+        .filter(({ context, index }) => failedContext.has(context.title) && contextLayers[index].visible)
+        .map(({ context }) => context.title);
+      if (shown.length === 0) {
+        setHidden(win.document, "context-notice", true);
+        return;
+      }
+      showNotice(win.document, "context-notice", contextFailureMessage(shown));
+    };
+    view.on("layerview-create-error", (event) => {
+      const index = event ? contextLayers.indexOf(event.layer) : -1;
+      if (index < 0) {
+        return;
+      }
+      console.warn("Context layer unavailable:", CONTEXT_LAYERS[index].title, event.error);
+      failedContext.add(CONTEXT_LAYERS[index].title);
+      showContextFailures();
+    });
+    contextLayerControls(win.document).forEach(({ input }, index) => {
+      input.addEventListener("change", () => {
+        contextLayers[index].visible = Boolean(input.checked);
+        showContextFailures();
+      });
     });
     view.on("click", (event) =>
       Promise.resolve(view.hitTest(event, { include: selectable }))
@@ -1653,12 +1978,16 @@
     SAFE_FILE_NAME,
     TREND_CLASSES,
     TREND_COLOURS,
+    TREND_OUTLINES,
+    TREND_FILL_ALPHA,
     TREND_LABELS,
     TREND_ALPHA,
     TREND_MIN_YEARS,
     NOT_PUBLISHED_MESSAGE,
     LAYER_COPYRIGHT,
     BASEMAP,
+    BASEMAP_STYLES,
+    CONTEXT_LAYERS,
     WA_CENTER,
     WA_ZOOM,
     VIEW_WKID,
@@ -1698,6 +2027,10 @@
     trendCounts,
     legendItems,
     renderLegend,
+    legendRule,
+    renderLegendRule,
+    sensitivityTables,
+    renderSensitivity,
     formatNumber,
     formatHectares,
     formatShare,
@@ -1724,6 +2057,9 @@
     setHidden,
     showBasemapNotice,
     watchBasemap,
+    basemapOptions,
+    contextLayerControls,
+    contextFailureMessage,
     loadLocalConfig,
     waitForSdk,
     initMap,

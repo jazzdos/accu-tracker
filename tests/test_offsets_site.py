@@ -50,8 +50,15 @@ OFFSET_PAGE_IDS = (
     "offsets-content",
     "basemap-notice",
     "map-notice",
+    "map-controls",
+    "basemap-control",
+    "basemap-select",
+    "context-layers",
+    "context-notice",
     "map",
     "legend",
+    "legend-rule",
+    "sensitivity",
     "offsets-summary",
     "detail-hint",
     "offset-detail",
@@ -128,8 +135,8 @@ def run_js(node: str, tmp_path: Path, body: str, export_dir: Path | None = None)
 
 STUB_AS_OF = "2026-11-15"
 STUB_HASH = "0123abcd"
-# The files the page fetches; the sensitivity file is published for readers of the export.
-PAGE_LOGICALS = ("offsets", "offset-trend", "offset-overlap")
+# The required files the page fetches; the map files are optional.
+PAGE_LOGICALS = ("offsets", "offset-trend", "offset-overlap", "offset-trend-sensitivity")
 # The optional map files: fetched when the manifest lists them, skipped otherwise.
 MAP_LOGICALS = ("offset-points", "wa-boundary")
 STUB_POINTS_NAME = f"offset-points-{STUB_HASH}.geojson"
@@ -268,6 +275,42 @@ def _stub_trend() -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: (row["offset_id"], row["year"]))
 
 
+# Counts per setting for the stub's four offsets. The 0.10 Mann-Kendall row matches the stub
+# offsets' own classes (one in each class), as the dbt mart's does for the page's classes.
+STUB_MK_COUNTS: dict[float, tuple[int, int, int, int]] = {
+    0.05: (1, 0, 2, 1),
+    0.10: (1, 1, 1, 1),
+    0.20: (2, 1, 0, 1),
+}
+STUB_SLOPE_COUNTS: dict[float, tuple[int, int, int, int]] = {
+    0.003: (2, 1, 1, 0),
+    0.005: (1, 1, 1, 1),
+    0.0075: (1, 0, 2, 1),
+    0.01: (0, 0, 3, 1),
+}
+MK_CLASSES = ("rising", "falling", "no_clear_trend", "not_tested")
+SLOPE_CLASSES = ("rising", "falling", "flat", "none")
+
+
+def _stub_sensitivity() -> list[dict[str, Any]]:
+    rows = []
+    for method, classes, table in (
+        ("mann_kendall", MK_CLASSES, STUB_MK_COUNTS),
+        ("slope_cutoff", SLOPE_CLASSES, STUB_SLOPE_COUNTS),
+    ):
+        for parameter, counts in table.items():
+            for trend_class, count in zip(classes, counts, strict=True):
+                rows.append(
+                    {
+                        "method": method,
+                        "parameter": parameter,
+                        "trend_class": trend_class,
+                        "offset_count": count,
+                    }
+                )
+    return rows
+
+
 def _stub_overlap() -> list[dict[str, Any]]:
     values = [
         ("12", "ERF101339", "Fixture project", 1.25, 0.125, 0.5, True, False),
@@ -292,6 +335,7 @@ def write_stub_export(
     features = _stub_features()
     trend = _stub_trend()
     overlap = _stub_overlap()
+    sensitivity = _stub_sensitivity()
     summary_name = f"summary-{STUB_HASH}.json"
     (dest / summary_name).write_text("{}", encoding="utf-8")
     files: dict[str, dict[str, Any]] = {
@@ -322,7 +366,11 @@ def write_stub_export(
             "offsets": (f"offsets-{STUB_HASH}.geojson", collection, len(features)),
             "offset-trend": (f"offset-trend-{STUB_HASH}.json", trend, len(trend)),
             "offset-overlap": (f"offset-overlap-{STUB_HASH}.json", overlap, len(overlap)),
-            "offset-trend-sensitivity": (f"offset-trend-sensitivity-{STUB_HASH}.json", [], 0),
+            "offset-trend-sensitivity": (
+                f"offset-trend-sensitivity-{STUB_HASH}.json",
+                sensitivity,
+                len(sensitivity),
+            ),
         }
         if map_files:
             points = _stub_points()
@@ -493,6 +541,10 @@ def test_offsets_footer_credits() -> None:
         theirs = [paragraph for paragraph in index_credits if marker in paragraph]
         assert len(ours) == 1, marker
         assert ours == theirs, marker
+    land_cover = [p for p in credits if "DEA Land Cover (Landsat, Collection 3)" in p]
+    assert len(land_cover) == 1
+    assert "\u00a9 Commonwealth of Australia (Geoscience Australia)" in land_cover[0]
+    assert "Department of Energy, Mines, Industry Regulation and Safety" in footer
     dea = next(paragraph for paragraph in credits if "Digital Earth Australia" in paragraph)
     assert dea.endswith("Contains modified Copernicus Sentinel data 2015-present.")
 
@@ -632,23 +684,62 @@ def test_offsets_js_source_reads_the_manifest_entries_and_checks_file_names() ->
         assert needle in text, needle
 
 
+def css_block(selector: str) -> str:
+    css = site_text("style.css")
+    block = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert block is not None, selector
+    return block.group(1)
+
+
+def css_declaration_rgb(selector: str, prop: str) -> list[int]:
+    """The rgb() triple in the first `prop` declaration of the selector's block."""
+    found = re.search(
+        r"(?:^|[\s;])" + re.escape(prop) + r":[^;]*?rgb\((\d+)\s+(\d+)\s+(\d+)\)",
+        css_block(selector),
+    )
+    assert found is not None, (selector, prop)
+    return [int(n) for n in found.groups()]
+
+
 def test_offsets_trend_colours_and_labels_in_source() -> None:
     text = site_text("offsets.js")
+    assert "TREND_FILL_ALPHA = 0.9;" in text
+    colours_block = re.search(r"TREND_COLOURS = Object\.freeze\(\{(.*?)\}\);", text, re.DOTALL)
+    outlines_block = re.search(r"TREND_OUTLINES = Object\.freeze\(\{(.*?)\}\);", text, re.DOTALL)
+    assert colours_block is not None
+    assert outlines_block is not None
     pattern = (
         r"(rising|falling|no_clear_trend|not_tested): Object\.freeze\(\[(\d+), (\d+), (\d+)\]\)"
     )
-    found = re.findall(pattern, text)
-    assert sorted(match[0] for match in found) == sorted(TREND_CLASSES)
-    triples = {match[0]: [int(number) for number in match[1:]] for match in found}
+
+    def triples_of(block: str) -> dict[str, list[int]]:
+        found = re.findall(pattern, block)
+        assert sorted(match[0] for match in found) == sorted(TREND_CLASSES)
+        return {match[0]: [int(number) for number in match[1:]] for match in found}
+
+    triples = triples_of(colours_block.group(1))
+    outlines = triples_of(outlines_block.group(1))
     assert len({tuple(rgb) for rgb in triples.values()}) == 4
     assert triples == {
         "rising": [0, 158, 115],
         "falling": [204, 121, 167],
-        "no_clear_trend": [240, 228, 66],
-        "not_tested": [94, 114, 128],
+        "no_clear_trend": [220, 220, 220],
+        "not_tested": [40, 40, 40],
     }
-    for cls, rgb in triples.items():
-        assert css_rgb(f".swatch-offset-{cls}") == rgb, cls
+    assert outlines == {
+        "rising": [0, 158, 115],
+        "falling": [204, 121, 167],
+        "no_clear_trend": [90, 90, 90],
+        "not_tested": [40, 40, 40],
+    }
+    for cls in ("rising", "falling", "no_clear_trend"):
+        assert css_rgb(f".swatch-offset-{cls}") == triples[cls], cls
+    assert "background: transparent" in css_block(".swatch-offset-not_tested")
+    assert css_declaration_rgb(".swatch-offset-not_tested", "border") == triples["not_tested"]
+    assert (
+        css_declaration_rgb(".swatch-offset-no_clear_trend", "border-color")
+        == outlines["no_clear_trend"]
+    )
     labels = re.search(r"TREND_LABELS = Object\.freeze\(\{(.*?)\}\)", text, re.DOTALL)
     assert labels is not None
     for label in ("Rising", "Falling", "No clear trend", "Not tested"):
@@ -755,6 +846,7 @@ out({
   features: data.offsets.features.length,
   trend: data.trend.length,
   overlap: data.overlap.length,
+  sensitivity: data.sensitivity.length,
   points: data.points.features.length,
   boundary: data.boundary.features.length,
 });
@@ -763,11 +855,12 @@ out({
     result = run_js(node, tmp_path, body, stub_export)
     assert result["calls"][0] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert result["early"] == []
-    assert len(result["calls"]) == 6
+    assert len(result["calls"]) == 7
     assert {call["url"] for call in result["calls"][1:]} == {
         f"data/offsets-{STUB_HASH}.geojson",
         f"data/offset-trend-{STUB_HASH}.json",
         f"data/offset-overlap-{STUB_HASH}.json",
+        f"data/offset-trend-sensitivity-{STUB_HASH}.json",
         f"data/{STUB_POINTS_NAME}",
         f"data/{STUB_BOUNDARY_NAME}",
     }
@@ -776,6 +869,7 @@ out({
     assert result["features"] == 4
     assert result["trend"] == len(_stub_trend())
     assert result["overlap"] == 2
+    assert result["sensitivity"] == len(_stub_sensitivity())
     assert result["points"] == 4
     assert result["boundary"] == 1
 
@@ -810,7 +904,9 @@ out({
     assert result["labels"][0].startswith("manifest.json")
     assert len(result["labels"]) == 5
     for label, rows in zip(
-        result["labels"][1:], ("4 rows", "9 rows", "2 rows", "0 rows"), strict=True
+        result["labels"][1:],
+        ("4 rows", "9 rows", "2 rows", f"{len(_stub_sensitivity())} rows"),
+        strict=True,
     ):
         assert f"({rows})" in label
 
@@ -880,7 +976,8 @@ out({
     )
     result = run_js(node, tmp_path, body, export_dir)
     assert result["published"] is True
-    assert result["calls"] == 4
+    assert result["calls"] == 5
+    assert "sensitivity" in result["keys"]
     assert "points" not in result["keys"]
     assert "boundary" not in result["keys"]
 
@@ -1135,6 +1232,8 @@ const renderer = O.pointRenderer();
 out({
   renderer,
   colours: O.TREND_COLOURS,
+  outlines: O.TREND_OUTLINES,
+  alpha: O.TREND_FILL_ALPHA,
   classes: O.TREND_CLASSES,
   maxScale: O.POINTS_MAX_SCALE,
 });
@@ -1151,14 +1250,24 @@ out({
         assert symbol["type"] == "simple-marker"
         assert symbol["style"] == "circle"
         assert symbol["size"] == "8px"
-        assert symbol["color"] == [*result["colours"][info["value"]], 1]
+        cls = info["value"]
+        if cls == "not_tested":
+            assert symbol["color"] == [*result["colours"][cls], 0]
+            assert symbol["outline"] == {
+                "type": "simple-line",
+                "color": [*result["colours"][cls], 1],
+                "width": 1.5,
+            }
+        else:
+            assert symbol["color"] == [*result["colours"][cls], 0.9]
+            assert symbol["outline"]["width"] == 0.75
+            expected = (
+                [*result["outlines"][cls], 1] if cls == "no_clear_trend" else [255, 255, 255, 0.9]
+            )
+            assert symbol["outline"]["color"] == expected, cls
+    assert result["alpha"] == 0.9
     default = renderer["defaultSymbol"]
-    assert default["color"] == [*result["colours"]["not_tested"], 1]
-    assert default["outline"] == {
-        "type": "simple-line",
-        "color": [255, 255, 255, 0.9],
-        "width": 0.75,
-    }
+    assert default == renderer["uniqueValueInfos"][3]["symbol"]
     zoom_11 = 591657527.591555 / 2**11
     assert result["maxScale"] == pytest.approx(zoom_11, rel=0.01)
     assert 591657527.591555 / 2**12 < result["maxScale"] < 591657527.591555 / 2**10
@@ -1215,7 +1324,7 @@ function newRecord() {
   const graphics = {};
   return {
     imports: [], layers: [], graphicsLayers: [], maps: [], mapInstances: [], views: [],
-    viewInstances: [],
+    viewInstances: [], contextLayers: [], basemapChanges: [],
     mutations: [], goTo: 0, goToTargets: [], hits: [], hitResults: () => [],
     highlights: [], queries: [],
     graphicFor(id) {
@@ -1261,21 +1370,39 @@ function fakeSdk(record, basemapFails) {
       record.graphicsLayers.push(this);
     }
   }
+  // Context layers (MapImageLayer, WMSLayer): record the props as given, `visible` included.
+  class FakeContextLayer {
+    constructor(props) {
+      Object.assign(this, props);
+      record.contextLayers.push(this);
+    }
+  }
+  class FakeMapImageLayer extends FakeContextLayer {}
+  class FakeWMSLayer extends FakeContextLayer {}
+  const fakeBasemap = (id) =>
+    typeof id !== "string"
+      ? null
+      : {
+          id,
+          baseLayers: [{ loadStatus: basemapFails ? "failed" : "loaded" }],
+          referenceLayers: [],
+          loadAll: () =>
+            basemapFails ? Promise.reject(new Error("Invalid token")) : Promise.resolve(),
+        };
   class FakeMap {
     constructor(props) {
       this.layers = props.layers;
       record.maps.push({ basemapId: props.basemap, layers: props.layers.slice() });
       record.mapInstances.push(this);
-      this.basemap =
-        typeof props.basemap !== "string"
-          ? null
-          : {
-              id: props.basemap,
-              baseLayers: [{ loadStatus: basemapFails ? "failed" : "loaded" }],
-              referenceLayers: [],
-              loadAll: () =>
-                basemapFails ? Promise.reject(new Error("Invalid token")) : Promise.resolve(),
-            };
+      this._basemap = fakeBasemap(props.basemap);
+    }
+    // Like the SDK, assigning a string id builds the basemap from that style.
+    get basemap() {
+      return this._basemap;
+    }
+    set basemap(value) {
+      if (typeof value === "string") record.basemapChanges.push(value);
+      this._basemap = fakeBasemap(value);
     }
     add() { record.mutations.push("add"); }
     remove() { record.mutations.push("remove"); }
@@ -1286,11 +1413,13 @@ function fakeSdk(record, basemapFails) {
     constructor(props) {
       Object.assign(this, props);
       this.handlers = {};
+      this.listeners = {};
       record.views.push(props);
       record.viewInstances.push(this);
     }
     on(name, fn) {
       this.handlers[name] = fn;
+      (this.listeners[name] = this.listeners[name] || []).push(fn);
       return { remove() {} };
     }
     goTo(target) {
@@ -1335,6 +1464,8 @@ function fakeSdk(record, basemapFails) {
         else if (spec === "@arcgis/core/layers/GeoJSONLayer.js") found.push(FakeLayer);
         else if (spec === "@arcgis/core/layers/GraphicsLayer.js") found.push(FakeGraphicsLayer);
         else if (spec === "@arcgis/core/Graphic.js") found.push(FakeGraphic);
+        else if (spec === "@arcgis/core/layers/MapImageLayer.js") found.push(FakeMapImageLayer);
+        else if (spec === "@arcgis/core/layers/WMSLayer.js") found.push(FakeWMSLayer);
         else throw new Error("unexpected module " + spec);
       }
       return found;
@@ -1354,6 +1485,8 @@ async function runPage({
   const record = newRecord();
   const log = { calls: [], early: [], manifestDone: false };
   const doc = offsetsDocument(PAGE_IDS);
+  // The page ships this control hidden; the script un-hides it only when there is a key.
+  doc.elements["basemap-control"].hidden = true;
   const sandbox = {
     console: quietConsole,
     setTimeout: (fn) => setImmediate(fn),
@@ -1455,7 +1588,10 @@ out({
   values: renderer.uniqueValueInfos.map((i) => i.value),
   labels: renderer.uniqueValueInfos.map((i) => i.label),
   colours: renderer.uniqueValueInfos.map((i) => i.symbol.color),
-  defaultColour: renderer.defaultSymbol.color,
+  outlines: renderer.uniqueValueInfos.map((i) => i.symbol.outline),
+  defaultSymbol: renderer.defaultSymbol,
+  rgb: O.TREND_COLOURS,
+  edge: O.TREND_OUTLINES,
 });
 """
     result = run_js(node, tmp_path, body)
@@ -1467,9 +1603,225 @@ out({
     assert result["field"] == "trend_class"
     assert result["values"] == list(TREND_CLASSES)
     assert result["labels"] == ["Rising", "Falling", "No clear trend", "Not tested"]
-    assert all(colour[3] == 0.55 for colour in result["colours"])
+    assert [colour[3] for colour in result["colours"]] == [0.9, 0.9, 0.9, 0]
+    assert [colour[:3] for colour in result["colours"]] == [
+        result["rgb"][cls] for cls in TREND_CLASSES
+    ]
     assert len({tuple(colour) for colour in result["colours"]}) == 4
-    assert result["defaultColour"] == result["colours"][3]
+    for cls, outline in zip(TREND_CLASSES, result["outlines"], strict=True):
+        assert outline == {
+            "type": "simple-line",
+            "color": [*result["edge"][cls], 1],
+            "width": 1,
+        }, cls
+    default = result["defaultSymbol"]
+    assert default["color"] == result["colours"][3]
+    assert default["outline"] == result["outlines"][3]
+
+
+def test_legend_rule_states_the_test_and_the_minimum_years(node: str, tmp_path: Path) -> None:
+    body = r"""
+const doc = offsetsDocument(PAGE_IDS);
+const filled = O.renderLegendRule(doc);
+out({
+  rule: O.legendRule(),
+  filled,
+  text: doc.elements["legend-rule"].textContent,
+  missing: O.renderLegendRule({ getElementById: () => null }),
+});
+"""
+    result = run_js(node, tmp_path, body)
+    rule = result["rule"]
+    assert rule.startswith("Trend class rule:")
+    assert "Mann-Kendall" in rule
+    assert "p < 0.10" in rule
+    assert "at least 4 fitted years" in rule
+    assert "Theil-Sen" in rule
+    assert result["filled"] is True
+    assert result["text"] == rule
+    assert result["missing"] is False
+
+
+def test_sensitivity_tables_are_built_from_the_rows(node: str, tmp_path: Path) -> None:
+    body = r"""
+const stub = JSON.parse(fs.readFileSync(
+  path.join(EXPORT_DIR, "offset-trend-sensitivity-" + HASH + ".json"), "utf8"));
+const shuffled = stub.slice().reverse();
+const partial = [
+  { method: "mann_kendall", parameter: 0.2, trend_class: "rising", offset_count: 3 },
+  { method: "mann_kendall", parameter: 0.05, trend_class: "falling", offset_count: 2 },
+  { method: "unknown_method", parameter: 1, trend_class: "rising", offset_count: 9 },
+];
+out({
+  tables: O.sensitivityTables(stub),
+  reversed: O.sensitivityTables(shuffled),
+  partial: O.sensitivityTables(partial),
+  empty: O.sensitivityTables([]),
+  nothing: O.sensitivityTables(undefined),
+});
+""".replace("HASH", json.dumps(STUB_HASH))
+    stub_dir = tmp_path / "stub"
+    write_stub_export(stub_dir)
+    result = run_js(node, tmp_path, body, stub_dir)
+    mk, slope = result["tables"]
+    assert mk["method"] == "mann_kendall"
+    assert slope["method"] == "slope_cutoff"
+    assert [c["label"] for c in mk["columns"]] == [
+        "Rising",
+        "Falling",
+        "No clear trend",
+        "Not tested",
+    ]
+    assert [c["key"] for c in mk["columns"]] == list(MK_CLASSES)
+    assert [c["label"] for c in slope["columns"]] == ["Rising", "Falling", "Flat", "None"]
+    assert [c["key"] for c in slope["columns"]] == list(SLOPE_CLASSES)
+    assert [r["label"] for r in mk["rows"]] == ["p < 0.05", "p < 0.10", "p < 0.20"]
+    assert [r["label"] for r in slope["rows"]] == [
+        "cut-off 0.003",
+        "cut-off 0.005",
+        "cut-off 0.0075",
+        "cut-off 0.01",
+    ]
+    for table, classes, expected in (
+        (mk, MK_CLASSES, STUB_MK_COUNTS),
+        (slope, SLOPE_CLASSES, STUB_SLOPE_COUNTS),
+    ):
+        assert "title" in table
+        for row, (parameter, counts) in zip(table["rows"], expected.items(), strict=True):
+            assert row["parameter"] == parameter
+            assert [row["counts"][c] for c in classes] == list(counts)
+    assert result["reversed"] == result["tables"]
+    partial_mk = result["partial"]
+    assert [t["method"] for t in partial_mk] == ["mann_kendall"]
+    assert [r["label"] for r in partial_mk[0]["rows"]] == ["p < 0.05", "p < 0.20"]
+    assert partial_mk[0]["rows"][0]["counts"] == {
+        "rising": 0,
+        "falling": 2,
+        "no_clear_trend": 0,
+        "not_tested": 0,
+    }
+    assert partial_mk[0]["rows"][1]["counts"]["rising"] == 3
+    assert result["empty"] == []
+    assert result["nothing"] == []
+
+
+def test_render_sensitivity_builds_two_accessible_tables(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + r"""
+function cells(tr) {
+  return tr.children.map((c) => ({
+    tag: c.tagName,
+    scope: c.attributes.scope || null,
+    text: textOf(c).trim(),
+  }));
+}
+function describe(wrap) {
+  const table = wrap.children[0];
+  const caption = table.children.find((c) => c.tagName === "caption");
+  const thead = table.children.find((c) => c.tagName === "thead");
+  const tbody = table.children.find((c) => c.tagName === "tbody");
+  return {
+    wrapTag: wrap.tagName,
+    wrapClass: wrap.attributes.class,
+    tableTag: table.tagName,
+    caption: caption ? textOf(caption).trim() : null,
+    head: cells(thead.children[0]),
+    body: tbody.children.map(cells),
+  };
+}
+const doc = offsetsDocument(PAGE_IDS);
+const filled = O.renderSensitivity(doc, data.sensitivity);
+const container = doc.elements.sensitivity;
+const emptyDoc = offsetsDocument(PAGE_IDS);
+O.renderSensitivity(emptyDoc, []);
+out({
+  filled,
+  tables: container.children.map(describe),
+  empty: emptyDoc.elements.sensitivity.children.map((c) => ({
+    tag: c.tagName,
+    text: c.textContent,
+  })),
+  missing: O.renderSensitivity({ getElementById: () => null }, []),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["filled"] is True
+    mk, slope = result["tables"]
+    for table in (mk, slope):
+        assert table["wrapTag"] == "div"
+        assert table["wrapClass"] == "table-wrap"
+        assert table["tableTag"] == "table"
+        assert table["caption"]
+        assert all(cell["tag"] == "th" and cell["scope"] == "col" for cell in table["head"])
+        for row in table["body"]:
+            assert row[0]["tag"] == "th"
+            assert row[0]["scope"] == "row"
+            assert all(cell["tag"] == "td" for cell in row[1:])
+    assert [c["text"] for c in mk["head"][1:]] == [
+        "Rising",
+        "Falling",
+        "No clear trend",
+        "Not tested",
+    ]
+    assert [c["text"] for c in slope["head"][1:]] == ["Rising", "Falling", "Flat", "None"]
+    assert [row[0]["text"] for row in mk["body"]] == ["p < 0.05", "p < 0.10", "p < 0.20"]
+    assert [row[0]["text"] for row in slope["body"]][1] == "cut-off 0.005"
+    for row, counts in zip(mk["body"], STUB_MK_COUNTS.values(), strict=True):
+        assert [cell["text"] for cell in row[1:]] == [str(n) for n in counts]
+    for row, counts in zip(slope["body"], STUB_SLOPE_COUNTS.values(), strict=True):
+        assert [cell["text"] for cell in row[1:]] == [str(n) for n in counts]
+    # The 0.10 row is the page's own classification: one offset in each stub class.
+    assert [cell["text"] for cell in mk["body"][1][1:]] == ["1", "1", "1", "1"]
+    assert result["empty"] == [{"tag": "p", "text": "No sensitivity figures were published."}]
+    assert result["missing"] is False
+
+
+def test_full_page_fills_the_legend_rule_and_the_sensitivity_tables(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        PAGE_HARNESS
+        + r"""
+const run = await runPage();
+const { doc } = run;
+const sens = doc.elements.sensitivity;
+out({
+  status: run.status,
+  rule: doc.elements["legend-rule"].textContent,
+  tables: sens.children.map((wrap) => wrap.children[0].tagName),
+  cells: sens.children.map((wrap) =>
+    wrap.children[0].children.find((c) => c.tagName === "tbody").children.map((tr) =>
+      tr.children.slice(1).map((td) => td.textContent))),
+  urls: run.log.calls.map((call) => call.url),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["rule"].startswith("Trend class rule:")
+    assert "Mann-Kendall" in result["rule"]
+    assert result["tables"] == ["table", "table"]
+    mk_cells, slope_cells = result["cells"]
+    assert mk_cells[1] == ["1", "1", "1", "1"]
+    assert mk_cells[0] == [str(n) for n in STUB_MK_COUNTS[0.05]]
+    assert slope_cells[3] == [str(n) for n in STUB_SLOPE_COUNTS[0.01]]
+    assert f"data/offset-trend-sensitivity-{STUB_HASH}.json" in result["urls"]
+
+
+def test_offsets_page_has_the_legend_rule_and_sensitivity_containers() -> None:
+    by_id = {
+        attrs["id"]: (tag, attrs) for tag, attrs in parse("offsets.html").tags if attrs.get("id")
+    }
+    assert by_id["legend-rule"][0] == "p"
+    assert by_id["sensitivity"][0] == "div"
+    html = site_text("offsets.html")
+    assert html.index('id="legend"') < html.index('id="legend-rule"')
+    assert html.index('id="legend-rule"') < html.index('id="offsets-summary"')
+    assert "Method: how the trend classes move with the settings" in html
+    assert html.index('id="sensitivity"') < html.index("Data and coordinate systems")
 
 
 def test_legend_names_four_classes_with_counts(node: str, tmp_path: Path) -> None:
@@ -1725,7 +2077,7 @@ out({
   layerCount: record.layers.length,
   graphicsLayerCount: record.graphicsLayers.length,
   mapLayers: record.maps[0].layers.length,
-  mapLayerIsLayer: record.maps[0].layers[2] === layer,
+  mapLayerIsLayer: record.maps[0].layers[5] === layer,
   polygonIsFirst: layer.title === "WA offsets",
   url: layer.url.slice(0, 5),
   field: layer.renderer.field,
@@ -1766,12 +2118,12 @@ out({
     assert result["first"] == {"url": "data/manifest.json", "cache": "no-cache"}
     assert result["early"] == []
     assert result["imports"] == result["specs"]
-    assert len(result["imports"]) == 6
+    assert len(result["imports"]) == 8
     assert result["maps"] == 1
     assert result["basemapId"] is None
     assert result["layerCount"] == 2
     assert result["graphicsLayerCount"] == 2
-    assert result["mapLayers"] == 4
+    assert result["mapLayers"] == 7
     assert result["mapLayerIsLayer"] is True
     assert result["polygonIsFirst"] is True
     assert result["url"] == "blob:"
@@ -1920,9 +2272,14 @@ def test_map_layer_order_and_points_scale(node: str, tmp_path: Path, stub_export
         + r"""
 const run = await runPage();
 const { record } = run;
-const layers = record.maps[0].layers;
+const contextTitles = O.CONTEXT_LAYERS.map((c) => c.title);
+const all = record.maps[0].layers;
+// The three context layers sit at the bottom, below the mask.
+const layers = all.slice(3);
 const points = layers[3];
 out({
+  contextBelow: all.slice(0, 3).map((l) => l.title),
+  contextTitles,
   titles: layers.map((l) => l.title),
   listModes: layers.map((l) => l.listMode),
   graphicsFirstTwo:
@@ -1942,6 +2299,7 @@ out({
 """
     )
     result = run_js(node, tmp_path, body, stub_export)
+    assert result["contextBelow"] == result["contextTitles"][::-1]
     assert result["titles"] == ["WA mask", "WA border", "WA offsets", "WA offset points"]
     assert result["listModes"][:2] == ["hide", "hide"]
     assert result["graphicsFirstTwo"] is True
@@ -2097,6 +2455,7 @@ def _write_manifest_without(dest: Path, logical: str) -> None:
 NO_MAP_BODY = (
     PAGE_HARNESS
     + r"""
+const CONTEXT_TITLES = O.CONTEXT_LAYERS.map((c) => c.title);
 const run = await runPage();
 const { record, doc } = run;
 const view = record.views[0];
@@ -2104,7 +2463,8 @@ out({
   status: run.status,
   geojson: record.layers.map((l) => l.title),
   graphicsLayers: record.graphicsLayers.length,
-  mapLayers: record.maps[0].layers.map((l) => l.title),
+  mapLayers: record.maps[0].layers.map((l) => l.title).filter((t) => !CONTEXT_TITLES.includes(t)),
+  contextCount: record.maps[0].layers.filter((l) => CONTEXT_TITLES.includes(l.title)).length,
   center: view.center === undefined ? null : view.center,
   zoom: view.zoom === undefined ? null : view.zoom,
   hasExtent: view.extent !== undefined,
@@ -2127,6 +2487,7 @@ def test_page_without_map_files_draws_polygons_only(node: str, tmp_path: Path) -
     assert result["geojson"] == ["WA offsets"]
     assert result["graphicsLayers"] == 0
     assert result["mapLayers"] == ["WA offsets"]
+    assert result["contextCount"] == 3
     assert result["center"] == [122.5, -25.5] == result["wa"]["center"]
     assert result["zoom"] == 4 == result["wa"]["zoom"]
     assert result["hasExtent"] is False
@@ -2145,6 +2506,7 @@ def test_page_with_only_the_points_file_draws_polygons_and_points(
     result = run_js(node, tmp_path, NO_MAP_BODY, export_dir)
     assert result["status"] == "map"
     assert result["mapLayers"] == ["WA offsets", "WA offset points"]
+    assert result["contextCount"] == 3
     assert result["graphicsLayers"] == 0
     assert result["hasConstraints"] is False
     assert result["zoom"] == 4
@@ -2160,6 +2522,7 @@ def test_page_with_only_the_boundary_file_draws_the_mask_and_polygons(
     result = run_js(node, tmp_path, NO_MAP_BODY, export_dir)
     assert result["status"] == "map"
     assert result["mapLayers"] == ["WA mask", "WA border", "WA offsets"]
+    assert result["contextCount"] == 3
     assert result["geojson"] == ["WA offsets"]
     assert result["graphicsLayers"] == 2
     assert result["hasExtent"] is True
@@ -2348,7 +2711,6 @@ out({
     assert "Rising" in result["detail"]
     assert result["mapNotice"]["hidden"] is False
     assert "js.arcgis.com" in result["mapNotice"]["text"]
-    assert result["basemapNotice"]["hidden"] is True
     assert result["rows"] == 4
 
 
@@ -2720,3 +3082,254 @@ out({ mismatch, empty });
     assert "The chart marks 4 fitted years; the export counts 6." in mismatch["caption"]
     assert result["empty"]["hidden"] is True
     assert result["empty"]["childCount"] == 0
+
+
+BASEMAP_IDS = ["arcgis/light-gray", "arcgis/hillshade/light", "arcgis/terrain", "arcgis/imagery"]
+CONTEXT_IDS = ["mining", "dbca", "landcover"]
+
+MAP_CONTROLS_BODY = (
+    PAGE_HARNESS
+    + r"""
+const options = (doc) => doc.elements["basemap-select"].children;
+const checkboxes = (doc) =>
+  doc.elements["context-layers"].children.map((label) => label.children[0]);
+const keyed = await runPage({ apiKey: "test-key", basemapFails: false });
+const select = keyed.doc.elements["basemap-select"];
+const initial = {
+  basemapId: keyed.record.maps[0].basemapId,
+  optionIds: options(keyed.doc).map((o) => o.value),
+  optionLabels: options(keyed.doc).map((o) => o.textContent),
+  selected: select.value,
+  hidden: keyed.doc.elements["basemap-control"].hidden,
+  notice: notice(keyed.doc, "basemap-notice"),
+};
+const switched = [];
+for (const id of O.BASEMAP_STYLES.map((s) => s.id).slice(1)) {
+  select.value = id;
+  fire(select, "change");
+  await tick();
+  switched.push(keyed.record.mapInstances[0].basemap.id);
+}
+const afterSwitch = {
+  changes: keyed.record.basemapChanges,
+  notice: notice(keyed.doc, "basemap-notice"),
+  mutations: keyed.record.mutations,
+  maps: keyed.record.maps.length,
+};
+const bare = await runPage({});
+const failing = await runPage({ apiKey: "test-key", basemapFails: true });
+failing.doc.elements["basemap-select"].value = "arcgis/terrain";
+fire(failing.doc.elements["basemap-select"], "change");
+await tick();
+await tick();
+const ctx = await runPage({});
+const byTitle = Object.fromEntries(ctx.record.contextLayers.map((l) => [l.title, l]));
+const boxes = checkboxes(ctx.doc);
+const mapTitles = ctx.record.maps[0].layers.map((l) => l.title);
+const loadState = {
+  layerVisible: ctx.record.contextLayers.map((l) => l.visible),
+  boxChecked: boxes.map((b) => b.checked),
+  boxIds: boxes.map((b) => b.id),
+  boxTypes: boxes.map((b) => b.type),
+  labelText: ctx.doc.elements["context-layers"].children.map((l) => textOf(l).trim()),
+  opacity: ctx.record.contextLayers.map((l) => l.opacity),
+  kinds: ctx.record.contextLayers.map((l) => l.constructor.name),
+  titles: ctx.record.contextLayers.map((l) => l.title),
+  copyrights: ctx.record.contextLayers.map((l) => l.copyright),
+  mapTitles,
+};
+const toggles = [];
+for (const [i, c] of O.CONTEXT_LAYERS.entries()) {
+  const layer = byTitle[c.title];
+  boxes[i].checked = true;
+  fire(boxes[i], "change");
+  const on = layer.visible;
+  const othersOff = ctx.record.contextLayers.filter((l) => l !== layer && l.visible).length;
+  boxes[i].checked = false;
+  fire(boxes[i], "change");
+  toggles.push({ on, othersOff, off: layer.visible });
+}
+out({
+  initial,
+  switched,
+  afterSwitch,
+  bare: {
+    hidden: bare.doc.elements["basemap-control"].hidden,
+    options: options(bare.doc).length,
+    basemapId: bare.record.maps[0].basemapId,
+    notice: notice(bare.doc, "basemap-notice"),
+    noKey: O.BASEMAP_NOTICES["no-key"],
+    changes: bare.record.basemapChanges,
+  },
+  failing: notice(failing.doc, "basemap-notice"),
+  loadState,
+  toggles,
+  contextMutations: ctx.record.mutations,
+  styles: O.BASEMAP_STYLES,
+  basemap: O.BASEMAP,
+  contexts: O.CONTEXT_LAYERS,
+  frozen: [Object.isFrozen(O.BASEMAP_STYLES), Object.isFrozen(O.CONTEXT_LAYERS)],
+  modules: O.SDK_MODULES.slice(-2),
+});
+"""
+)
+
+
+def test_base_map_switch_and_context_layers(node: str, tmp_path: Path, stub_export: Path) -> None:
+    result = run_js(node, tmp_path, MAP_CONTROLS_BODY, stub_export)
+    assert result["styles"] == [
+        {"id": "arcgis/light-gray", "label": "Light grey"},
+        {"id": "arcgis/hillshade/light", "label": "Hillshade"},
+        {"id": "arcgis/terrain", "label": "Terrain"},
+        {"id": "arcgis/imagery", "label": "Imagery"},
+    ]
+    assert result["basemap"] == BASEMAP_IDS[0]
+    assert result["frozen"] == [True, True]
+    assert result["modules"] == [
+        "@arcgis/core/layers/MapImageLayer.js",
+        "@arcgis/core/layers/WMSLayer.js",
+    ]
+    initial = result["initial"]
+    assert initial["basemapId"] == "arcgis/light-gray"
+    assert initial["optionIds"] == BASEMAP_IDS
+    assert initial["optionLabels"] == ["Light grey", "Hillshade", "Terrain", "Imagery"]
+    assert initial["selected"] == "arcgis/light-gray"
+    assert initial["hidden"] is False
+    assert initial["notice"]["hidden"] is True
+    assert result["switched"] == BASEMAP_IDS[1:]
+    after = result["afterSwitch"]
+    assert after["changes"] == BASEMAP_IDS[1:]
+    assert after["notice"]["hidden"] is True
+    assert after["mutations"] == []
+    assert after["maps"] == 1
+    bare = result["bare"]
+    assert bare["hidden"] is True
+    assert bare["options"] == 0
+    assert bare["basemapId"] is None
+    assert bare["notice"] == {"hidden": False, "text": bare["noKey"]}
+    assert bare["changes"] == []
+    assert result["failing"]["hidden"] is False
+    assert "could not load" in result["failing"]["text"]
+
+    state = result["loadState"]
+    assert state["layerVisible"] == [False, False, False]
+    assert state["boxChecked"] == [False, False, False]
+    assert state["boxIds"] == [f"ctx-{i}" for i in CONTEXT_IDS]
+    assert state["boxTypes"] == ["checkbox"] * 3
+    assert state["opacity"] == [0.7, 0.7, 0.7]
+    assert sorted(state["kinds"]) == ["FakeMapImageLayer", "FakeMapImageLayer", "FakeWMSLayer"]
+    assert state["titles"] == [c["title"] for c in result["contexts"]]
+    assert all(state["copyrights"])
+    # Bottom to top: landcover, dbca, mining, then the mask, border, polygons and points.
+    assert state["mapTitles"][:3] == state["titles"][::-1]
+    assert state["mapTitles"][3:] == ["WA mask", "WA border", "WA offsets", "WA offset points"]
+    for text, context in zip(state["labelText"], result["contexts"], strict=True):
+        assert context["label"] in text
+    for toggle in result["toggles"]:
+        assert toggle == {"on": True, "othersOff": 0, "off": False}
+    assert result["contextMutations"] == []
+
+
+CONTEXT_FAILURE_BODY = (
+    PAGE_HARNESS
+    + r"""
+const run = await runPage({});
+const view = run.record.viewInstances[0];
+const boxes = run.doc.elements["context-layers"].children.map((label) => label.children[0]);
+const layers = run.record.contextLayers;
+const fireError = (layer) =>
+  view.listeners["layerview-create-error"].forEach((fn) =>
+    fn({ layer, error: new Error("blocked") })
+  );
+const states = [];
+const snap = () => states.push(notice(run.doc, "context-notice"));
+snap();
+fireError({ title: "not a context layer" });
+snap();
+fireError(layers[1]);
+snap();
+boxes[1].checked = true;
+fire(boxes[1], "change");
+snap();
+boxes[1].checked = false;
+fire(boxes[1], "change");
+snap();
+boxes[0].checked = true;
+fire(boxes[0], "change");
+fireError(layers[0]);
+snap();
+boxes[2].checked = true;
+fire(boxes[2], "change");
+fireError(layers[2]);
+snap();
+boxes[0].checked = false;
+fire(boxes[0], "change");
+snap();
+boxes[2].checked = false;
+fire(boxes[2], "change");
+snap();
+out({
+  states,
+  titles: O.CONTEXT_LAYERS.map((c) => c.title),
+  basemapNotice: notice(run.doc, "basemap-notice"),
+  listeners: view.listeners["layerview-create-error"].length,
+});
+"""
+)
+
+
+def test_context_layer_load_failure_shows_a_notice_naming_the_layer(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    result = run_js(node, tmp_path, CONTEXT_FAILURE_BODY, stub_export)
+    titles = result["titles"]
+    states = result["states"]
+    assert states[0]["hidden"] is True
+    assert states[1]["hidden"] is True
+    # A failure reported for a layer that was never ticked shows no notice.
+    assert states[2]["hidden"] is True
+    # Ticking that layer afterwards shows the notice, and unticking it clears it again.
+    assert states[3]["hidden"] is False and titles[1] in states[3]["text"]
+    assert states[4]["hidden"] is True
+    assert states[5]["hidden"] is False
+    assert titles[0] in states[5]["text"]
+    assert titles[2] not in states[5]["text"]
+    assert titles[0] in states[6]["text"] and titles[2] in states[6]["text"]
+    assert states[7]["hidden"] is False
+    assert titles[0] not in states[7]["text"] and titles[2] in states[7]["text"]
+    assert states[8]["hidden"] is True
+
+
+def test_context_layer_constants() -> None:
+    text = site_text("offsets.js")
+    for url, sublayer in (
+        (
+            "https://public-services.slip.wa.gov.au/public/rest/services/"
+            "SLIP_Public_Services/Industry_and_Mining/MapServer",
+            "3",
+        ),
+        (
+            "https://public-services.slip.wa.gov.au/public/rest/services/"
+            "SLIP_Public_Services/Property_and_Planning/MapServer",
+            "15",
+        ),
+    ):
+        assert url in text
+        assert re.search(r"sublayer:\s*" + sublayer + r"\b", text)
+    assert "https://ows.dea.ga.gov.au/" in text
+    assert re.search(r'sublayer:\s*"ga_ls_landcover_c3"', text)
+    for licence in ("CC BY 4.0", "CC BY-NC 4.0"):
+        assert licence in text
+
+
+def test_offsets_html_has_the_map_controls() -> None:
+    ids = {attrs.get("id") for _, attrs in parse("offsets.html").tags}
+    for element_id in ("map-controls", "basemap-control", "basemap-select", "context-layers"):
+        assert element_id in ids
+    control = next(
+        attrs for _, attrs in parse("offsets.html").tags if attrs.get("id") == "basemap-control"
+    )
+    assert "hidden" in control
+    text = site_text("offsets.html")
+    assert "Base map" in text
+    assert "Context layers" in text

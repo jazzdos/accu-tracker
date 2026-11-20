@@ -96,9 +96,49 @@ h2 {
 
 .map-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 8px 24px;
   margin: 0 0 8px;
+}
+
+.map-controls fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.map-controls legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 0.875em;
+}
+
+.map-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-controls select {
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font: inherit;
+}
+
+.map-controls select:focus-visible,
+.map-controls input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
 }
 
 .legend {
@@ -145,11 +185,20 @@ h2 {
 }
 
 .swatch-offset-no_clear_trend {
-  background: rgb(240 228 66);
+  background: rgb(220 220 220);
+  border-color: rgb(90 90 90);
 }
 
 .swatch-offset-not_tested {
-  background: rgb(94 114 128);
+  background: transparent;
+  border: 2px solid rgb(40 40 40);
+}
+
+@media (prefers-color-scheme: dark) {
+  /* The dark outline would vanish against the dark page, so ring the swatch in the text colour. */
+  .swatch-offset-not_tested {
+    box-shadow: 0 0 0 1px var(--muted);
+  }
 }
 
 .swatch-changed {
@@ -206,6 +255,16 @@ td {
 
 th {
   font-weight: 600;
+}
+
+caption {
+  padding: 6px 0;
+  font-weight: 600;
+  text-align: left;
+}
+
+#sensitivity td {
+  font-variant-numeric: tabular-nums;
 }
 
 #offset-ndvi-table th,

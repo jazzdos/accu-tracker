@@ -40,8 +40,17 @@ ATTRIBUTIONS: dict[str, str] = {
 OFFSETS_PAGE = "offsets.html"
 OFFSETS_ATTRIBUTIONS: dict[str, str] = {
     "DWER": "WA Offsets Register (DWER-078)",
-    "DWER licence": "CC BY-NC 4.0",
+    "DWER licence": "licensed under CC BY-NC 4.0",
     "ABS": "Based on Australian Bureau of Statistics data (CC BY 4.0)",
+    "DMIRS": (
+        "Mining Tenements (DMIRS-003), Department of Energy, Mines, "
+        "Industry Regulation and Safety, CC BY 4.0"
+    ),
+    "DBCA": (
+        "Legislated Lands and Waters (DBCA-011), Department of Biodiversity, "
+        "Conservation and Attractions, CC BY-NC 4.0"
+    ),
+    "DEA Land Cover": "DEA Land Cover (Landsat, Collection 3), Geoscience Australia, CC BY 4.0",
     **ATTRIBUTIONS,
 }
 TABLE_ALIASES: dict[str, str] = {"trend-by-project": "trend"}
