@@ -20,7 +20,7 @@ LAND_COVER = "DEA Land Cover Collection 3 (Geoscience Australia)"
 # source name -> (CONTEXT_LAYERS id, licence text, redistribute_public, native CRS)
 EXPECTED = {
     MINING: ("mining", "CC BY 4.0", "true", "EPSG:7844"),
-    DBCA: ("dbca", "CC BY-NC 4.0", "false", "EPSG:7844"),
+    DBCA: ("dbca", "CC BY-NC 4.0", "true", "EPSG:7844"),
     LAND_COVER: ("landcover", "CC BY 4.0", "true", "EPSG:3857"),
 }
 
@@ -68,11 +68,14 @@ def test_licence_urls_name_the_catalogue_records() -> None:
     )
 
 
-def test_dbca_row_is_not_redistributable_and_matches_the_offsets_terms() -> None:
+def test_dbca_row_is_redistributable_by_owner_ruling_and_matches_the_offsets_terms() -> None:
     row = context_row(DBCA)
-    assert row.redistribute_public == "false"
+    assert row.redistribute_public == "true"
     assert "CC BY-NC 4.0" in row.licence
     assert "match the offsets register" in row.notes
+    assert "2026-11-20" in row.notes
+    assert "held value" not in row.notes
+    assert "pending" not in row.notes
 
 
 def test_layer_identifiers_are_in_the_notes() -> None:
