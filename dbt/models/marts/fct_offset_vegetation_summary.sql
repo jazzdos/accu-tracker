@@ -2,16 +2,17 @@
 
 -- One row per current offset in dim_offset, measured or not. slope_per_year is a Theil-Sen slope
 -- (median of pairwise slopes) of the annual median NDVI over the years at or after the decision
--- year, or over all years when there is no decision year. The site map uses a least-squares slope
--- for ACCU projects, so the two are not the same estimator. Years with fewer than
+-- year, or over all years when there is no decision year. fct_vegetation_summary uses the same
+-- Theil-Sen slope and Mann-Kendall class for ACCU projects. Years with fewer than
 -- var('min_observations') clear observations are dropped first.
 --
--- The trend test is Mann-Kendall over the same fitted years: S is the sum of sign(later - earlier)
--- over the same pairs. The two-sided p is exact, read from ref('offset_mann_kendall_null'), for 4
--- to 10 fitted years without ties. Otherwise it is the tie-corrected normal approximation without
--- continuity correction, which matches scipy.stats.kendalltau. A trend is rising or falling when
--- p is below var('offset_trend_alpha') and the Theil-Sen slope is positive or negative; with
--- fewer than var('offset_trend_min_years') fitted years p is null and the offset is not tested.
+-- The trend test is Mann-Kendall over the same fitted years, in the shared macro
+-- mann_kendall_p_values: S is the sum of sign(later - earlier) over the same pairs. The two-sided
+-- p is exact, read from ref('offset_mann_kendall_null'), for 4 to 10 fitted years without ties.
+-- Otherwise it is the tie-corrected normal approximation without continuity correction, which
+-- matches scipy.stats.kendalltau. A trend is rising or falling when p is below
+-- var('offset_trend_alpha') and the Theil-Sen slope is positive or negative; with fewer than
+-- var('offset_trend_min_years') fitted years p is null and the offset is not tested.
 {% set min_obs = var('min_observations', 3) %}
 {% set min_pixels = var('offset_min_pixels', 50) %}
 {% set alpha = var('offset_trend_alpha', 0.10) %}
@@ -65,8 +66,7 @@ pairs as (
 
     select
         a.offset_id,
-        (b.ndvi_median - a.ndvi_median) / (b.year - a.year) as slope,
-        sign(b.ndvi_median - a.ndvi_median) as pair_sign
+        (b.ndvi_median - a.ndvi_median) / (b.year - a.year) as slope
     from in_window a
     join in_window b
         on a.offset_id = b.offset_id
@@ -76,7 +76,7 @@ pairs as (
 
 slopes as (
 
-    select offset_id, median(slope) as slope_per_year, sum(pair_sign) as mk_s
+    select offset_id, median(slope) as slope_per_year
     from pairs
     group by 1
 
@@ -90,64 +90,9 @@ window_stats as (
 
 ),
 
-tie_groups as (
-
-    select offset_id, count(*) as tied
-    from in_window
-    group by offset_id, ndvi_median
-    having count(*) > 1
-
-),
-
--- Years are unique, so only NDVI ties count.
-ties as (
-
-    select offset_id, sum(tied * (tied - 1) * (2 * tied + 5)) as tie_term
-    from tie_groups
-    group by 1
-
-),
-
-mann_kendall as (
-
-    select
-        w.offset_id,
-        w.n_years as fitted_years,
-        s.mk_s,
-        t.tie_term is not null as has_ties,
-        (w.n_years * (w.n_years - 1) * (2 * w.n_years + 5) - coalesce(t.tie_term, 0)) / 18.0 as mk_var
-    from window_stats w
-    join slopes s using (offset_id)
-    left join ties t using (offset_id)
-    where w.n_years >= {{ min_years }}
-
-),
-
-exact_p as (
-
-    select
-        m.offset_id,
-        cast(sum(k.permutations) filter (where abs(k.s) >= abs(m.mk_s)) as double)
-            / cast(sum(k.permutations) as double) as p_exact
-    from mann_kendall m
-    join {{ ref('offset_mann_kendall_null') }} k on k.n = m.fitted_years
-    where not m.has_ties
-    group by 1
-
-),
-
 p_values as (
 
-    select
-        m.offset_id,
-        case
-            when m.mk_s = 0 then 1.0::double
-            when m.has_ties or m.fitted_years > {{ exact_max_years }}
-                then {{ offset_normal_two_sided_p('m.mk_s / sqrt(m.mk_var)') }}
-            else e.p_exact
-        end as mk_p_value
-    from mann_kendall m
-    left join exact_p e using (offset_id)
+    {{ mann_kendall_p_values('in_window', 'offset_id', ref('offset_mann_kendall_null'), min_years, exact_max_years) }}
 
 ),
 

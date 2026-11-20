@@ -164,16 +164,18 @@ h2 {
   background: rgb(0 158 115);
 }
 
-.swatch-flat {
-  background: rgb(240 228 66);
-}
-
 .swatch-falling {
   background: rgb(204 121 167);
 }
 
-.swatch-none {
-  background: rgb(94 114 128);
+.swatch-no_clear_trend {
+  background: rgb(220 220 220);
+  border-color: rgb(90 90 90);
+}
+
+.swatch-not_tested {
+  background: transparent;
+  border: 2px solid rgb(40 40 40);
 }
 
 .swatch-offset-rising {
@@ -196,6 +198,7 @@ h2 {
 
 @media (prefers-color-scheme: dark) {
   /* The dark outline would vanish against the dark page, so ring the swatch in the text colour. */
+  .swatch-not_tested,
   .swatch-offset-not_tested {
     box-shadow: 0 0 0 1px var(--muted);
   }

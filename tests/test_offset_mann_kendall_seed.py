@@ -17,6 +17,7 @@ from accu_tracker.snapshots import PROJECT_DIR, DbtError, run_dbt
 
 GENERATOR = PROJECT_DIR / "seeds" / "make_offset_mann_kendall_null.py"
 SEED_CSV = PROJECT_DIR / "seeds" / "offset_mann_kendall_null.csv"
+ACCU_SEED_CSV = PROJECT_DIR / "seeds" / "mann_kendall_null.csv"
 SINGULAR = "assert_offset_mann_kendall_null_is_complete"
 SIZES = range(4, 11)
 
@@ -36,6 +37,26 @@ def generator() -> ModuleType:
 
 def test_the_committed_seed_equals_the_regenerated_one(generator: ModuleType) -> None:
     assert generator.render() == SEED_CSV.read_text()
+
+
+def test_the_accu_seed_equals_the_regenerated_one_and_the_offsets_seed(
+    generator: ModuleType,
+) -> None:
+    assert ACCU_SEED_CSV.read_bytes() == SEED_CSV.read_bytes()
+    assert generator.render() == ACCU_SEED_CSV.read_text()
+
+
+def test_main_without_out_writes_both_seeds(
+    generator: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(generator, "SEED_DIR", tmp_path)
+    assert generator.main([]) == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "mann_kendall_null.csv",
+        "offset_mann_kendall_null.csv",
+    ]
+    for path in tmp_path.iterdir():
+        assert path.read_text() == generator.render()
 
 
 def test_main_writes_render_to_the_out_path(generator: ModuleType, tmp_path: Path) -> None:

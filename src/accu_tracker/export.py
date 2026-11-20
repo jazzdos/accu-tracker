@@ -13,7 +13,16 @@ directory is created.
 curated boundaries (EPSG:7844). Geometries are simplified in EPSG:7844 degrees, then transformed
 once to EPSG:4326 for web maps (RFC 7946 has no ``crs`` member); the manifest entry records both
 CRS codes, the transformation actually used, the simplification tolerance with its unit and CRS,
-and the boundary snapshot date.
+and the boundary snapshot date. Each feature's properties are ``project_id``, ``name``,
+``method_family``, ``changed`` and the four trend fields ``trend_class``, ``slope_per_year``,
+``mk_p_value`` and ``fitted_years`` (``PROJECT_AREA_TREND_FIELDS``), read from
+``marts.fct_vegetation_summary``. ``trend_class`` is ``rising`` or ``falling`` when the
+Mann-Kendall p-value is below 0.10 on at least 4 fitted years and the Theil-Sen slope is positive
+or negative, ``no_clear_trend`` otherwise and ``not_tested`` below 4 years (the same rule as the
+offsets page); a project with no summary row is ``not_tested`` with 0 fitted years. While the
+CEA source row is not true, a project with any CEA-masked trend row gets ``not_tested`` and null
+slope, p-value and fitted years, because the class would derive from CEA rows. ``FORMAT_VERSION``
+is unchanged because the new properties are additive.
 
 ``cea-<sha8>.geojson`` holds one feature per curated Carbon Estimation Area polygon of the
 current WA projects, read from ``curated/cea.parquet`` (EPSG:7844) and simplified and
@@ -144,16 +153,42 @@ ISSUANCE_JSON_QUERY = (
     "from marts.fct_issuance order by project_id, unit_type, fy_start_year"
 )
 CHANGES_QUERY = "select * from marts.fct_register_changes order by project_id"
-PROJECT_AREAS_QUERY = (
-    "select a.project_id, p.project_name as name, a.method_family, "
-    "(c.project_id is not null) as changed "
-    "from marts.fct_project_area a "
-    "join marts.dim_project p on p.project_id = a.project_id and p.is_current "
-    "left join marts.fct_register_changes c on c.project_id = a.project_id "
-    "where a.project_id in "
-    "(select project_id from staging.stg_project_state where state = 'Western Australia') "
-    "order by a.project_id"
-)
+PROJECT_AREA_TREND_FIELDS = ("trend_class", "slope_per_year", "mk_p_value", "fitted_years")
+
+
+def project_areas_query(withhold_cea: bool) -> str:
+    """Project-area attributes with the vegetation trend class from the summary mart.
+
+    A project with no summary row is ``not_tested`` with zero fitted years. While
+    ``withhold_cea`` is true, a project with any CEA-masked trend row gets the
+    ``not_tested`` class and null slope, p-value and fitted years, so nothing derived from CEA
+    rows is published.
+    """
+    masked = (
+        "a.project_id in (select project_id from marts.fct_vegetation_trend "
+        f"where extent = '{EXTENT_CEA}')"
+        if withhold_cea
+        else "false"
+    )
+    return (
+        "select a.project_id, p.project_name as name, a.method_family, "
+        "(c.project_id is not null) as changed, "
+        f"case when {masked} then 'not_tested' "
+        "else coalesce(v.trend_class, 'not_tested') end as trend_class, "
+        f"case when {masked} then null else v.ndvi_slope_per_year end as slope_per_year, "
+        f"case when {masked} then null else v.mk_p_value end as mk_p_value, "
+        f"case when {masked} then null else coalesce(v.fitted_years, 0) end as fitted_years "
+        "from marts.fct_project_area a "
+        "join marts.dim_project p on p.project_id = a.project_id and p.is_current "
+        "left join marts.fct_register_changes c on c.project_id = a.project_id "
+        "left join marts.fct_vegetation_summary v on v.project_id = a.project_id "
+        "where a.project_id in "
+        "(select project_id from staging.stg_project_state where state = 'Western Australia') "
+        "order by a.project_id"
+    )
+
+
+PROJECT_AREAS_QUERY = project_areas_query(False)
 BOUNDARIES_AS_OF_QUERY = "select max(boundary_as_of) from marts.fct_project_area"
 SIMPLIFY_TOLERANCE = 0.0001
 SIMPLIFY_UNIT = "degree"
@@ -527,6 +562,7 @@ def _project_area_collection(
             "name": attrs["name"],
             "method_family": attrs["method_family"],
             "changed": bool(attrs["changed"]),
+            **{field: _jsonable(attrs[field]) for field in PROJECT_AREA_TREND_FIELDS},
         }
         items.append((properties, simplified.loc[project_id]))
     features, description = _web_features(items, "project areas")
@@ -919,7 +955,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
                 ).fetchone()
                 withheld_cea_rows = int(withheld_row[0]) if withheld_row else 0
             summary = _summary(con, as_of)
-            area_attributes = _records(con, PROJECT_AREAS_QUERY)
+            area_attributes = _records(con, project_areas_query(withhold_cea))
             boundary_row = con.execute(BOUNDARIES_AS_OF_QUERY).fetchone()
             if boundary_row is None or boundary_row[0] is None:
                 raise ValueError("marts.fct_project_area has no boundary snapshot")

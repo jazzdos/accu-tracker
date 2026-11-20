@@ -56,7 +56,7 @@
     if (apiKey) {
       esriConfig.apiKey = apiKey;
     }
-    const flagged = D.withChangeFlag(data.areas, data.trend);
+    const flagged = D.withChangeFlag(data.areas);
     const blob = new Blob([JSON.stringify(flagged)], {
       type: "application/geo+json",
     });

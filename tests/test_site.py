@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from accu_tracker import sources
 from accu_tracker.boundaries import curate
@@ -360,38 +361,66 @@ out(result);
     assert "2" in result["version"]["message"]
 
 
+TREND_KEYS = ("rising", "falling", "no_clear_trend", "not_tested")
+TREND_LABELS_PLAIN = ("Rising", "Falling", "No clear trend", "Not tested")
+FLAG_KEYS = {
+    "project_id",
+    "name",
+    "method_family",
+    "change_flag",
+    "trend_class",
+    "slope_per_year",
+    "mk_p_value",
+    "fitted_years",
+}
+
+
 def test_change_flag_and_renderer(node: str, tmp_path: Path, fixture_export: Path) -> None:
     body = (
         LOAD
         + r"""
 const flagged = D.withChangeFlag(data.areas);
-const trended = D.withChangeFlag(data.areas, data.trend);
+const ignored = D.withChangeFlag(data.areas, { anything: [] });
+const bare = D.withChangeFlag({
+  type: "FeatureCollection",
+  features: [
+    { type: "Feature", geometry: null, properties: { project_id: "A", name: "a" } },
+    { type: "Feature", geometry: null, properties: { project_id: "B", trend_class: "flat" } },
+    { type: "Feature", geometry: null, properties: null },
+  ],
+});
 out({
   properties: flagged.features.map((f) => f.properties),
-  trendProperties: trended.features.map((f) => f.properties),
-  expectedClasses: trended.features.map((f) => D.trendClass(data.trend[f.properties.project_id])),
+  ignoredProperties: ignored.features.map((f) => f.properties),
+  bare: bare.features.map((f) => f.properties),
+  bareKeys: bare.features.map((f) => Object.keys(f.properties).sort()),
+  exported: data.areas.features.map((f) => f.properties),
   originalChanged: data.areas.features.map((f) => f.properties.changed),
   renderer: D.projectRenderer(),
   sameGeometry: flagged.features[0].geometry === data.areas.features[0].geometry,
-  sameGeometryTrended: trended.features[0].geometry === data.areas.features[0].geometry,
 });
 """
     )
     result = run_js(node, tmp_path, body, fixture_export)
     properties = result["properties"]
-    keys = {"project_id", "name", "method_family", "change_flag", "trend_class"}
-    assert all(set(p) == keys for p in properties)
-    assert all(p["trend_class"] == "none" for p in properties)
+    assert all(set(p) == FLAG_KEYS for p in properties)
+    assert result["ignoredProperties"] == properties
+    assert all(p["trend_class"] in TREND_KEYS for p in properties)
+    exported = {p["project_id"]: p for p in result["exported"]}
+    for p in properties:
+        source = exported[p["project_id"]]
+        assert p["trend_class"] == source["trend_class"]
+        assert p["slope_per_year"] == source["slope_per_year"]
+        assert p["mk_p_value"] == source["mk_p_value"]
+        assert p["fitted_years"] == source["fitted_years"]
     flags = {p["project_id"]: p["change_flag"] for p in properties}
     assert flags.pop("ERF101339") == "changed"
     assert set(flags.values()) == {"unchanged"}
     assert len(flags) == 4
-    trend_properties = result["trendProperties"]
-    assert all(set(p) == keys for p in trend_properties)
-    classes = {"rising", "flat", "falling", "none"}
-    assert all(p["trend_class"] in classes for p in trend_properties)
-    assert [p["trend_class"] for p in trend_properties] == result["expectedClasses"]
-    assert [p["change_flag"] for p in trend_properties] == [p["change_flag"] for p in properties]
+    assert all(set(keys) == FLAG_KEYS for keys in result["bareKeys"])
+    assert [p["trend_class"] for p in result["bare"]] == ["not_tested"] * 3
+    assert all(p[key] is None for p in result["bare"] for key in ("slope_per_year", "mk_p_value"))
+    assert all(p["fitted_years"] is None for p in result["bare"])
     assert all(isinstance(value, bool) for value in result["originalChanged"])
     assert result["renderer"]["type"] == "unique-value"
     assert result["renderer"]["field"] == "change_flag"
@@ -400,56 +429,29 @@ out({
         "unchanged",
     }
     assert result["sameGeometry"] is True
-    assert result["sameGeometryTrended"] is True
 
 
-def test_trend_class_boundaries(node: str, tmp_path: Path) -> None:
+def test_trend_class_of_passes_only_the_four_keys(node: str, tmp_path: Path) -> None:
     body = r"""
-const s = (...pairs) => pairs.map(([year, ndvi_median]) => ({ year, ndvi_median }));
 out({
-  threshold: D.TREND_THRESHOLD,
-  flatUp: D.trendClass(s([2020, 0.30], [2021, 0.305])),
-  flatDown: D.trendClass(s([2020, 0.50], [2021, 0.495])),
-  flatThree: D.trendClass(s([2020, 0.25], [2021, 0.255], [2022, 0.26])),
-  rising: D.trendClass(s([2020, 0.30], [2021, 0.306])),
-  falling: D.trendClass(s([2020, 0.50], [2021, 0.494])),
-  steep: D.trendClass(s([2020, 0.3], [2021, 0.4])),
-  constant: D.trendClass(s([2020, 0.4], [2021, 0.4], [2022, 0.4])),
-  undef: D.trendClass(undefined),
-  nul: D.trendClass(null),
-  empty: D.trendClass([]),
-  one: D.trendClass(s([2020, 0.3])),
-  sameYear: D.trendClass(s([2020, 0.3], [2020, 0.4])),
-  nullNdvi: D.trendClass([
-    { year: 2020, ndvi_median: 0.3 },
-    { year: 2021, ndvi_median: null },
-  ]),
+  classes: D.TREND_CLASSES,
+  valid: D.TREND_CLASSES.map((c) => D.trendClassOf(c)),
+  junk: [undefined, null, "flat", "none", "", "Rising", 3, {}].map((v) => D.trendClassOf(v)),
 });
 """
     result = run_js(node, tmp_path, body)
-    assert result.pop("threshold") == 0.005
-    expected = {
-        "flatUp": "flat",
-        "flatDown": "flat",
-        "flatThree": "flat",
-        "rising": "rising",
-        "falling": "falling",
-        "steep": "rising",
-        "constant": "flat",
-        "undef": "none",
-        "nul": "none",
-        "empty": "none",
-        "one": "none",
-        "sameYear": "none",
-        "nullNdvi": "none",
-    }
-    assert result == expected
+    assert result["classes"] == list(TREND_KEYS)
+    assert result["valid"] == list(TREND_KEYS)
+    assert result["junk"] == ["not_tested"] * 8
 
 
 def test_trend_renderer_uses_four_distinct_colours(node: str, tmp_path: Path) -> None:
     body = r"""
 out({
   colours: D.TREND_COLOURS,
+  outlines: D.TREND_OUTLINES,
+  labels: D.TREND_LABELS,
+  fillAlpha: D.TREND_FILL_ALPHA,
   change: D.CHANGE_COLOURS,
   renderer: D.trendRenderer(),
   changeRenderer: D.rendererFor("change"),
@@ -464,10 +466,24 @@ out({
     assert colours == {
         "rising": [0, 158, 115],
         "falling": [204, 121, 167],
-        "flat": [240, 228, 66],
-        "none": [94, 114, 128],
+        "no_clear_trend": [220, 220, 220],
+        "not_tested": [40, 40, 40],
     }
     assert len({tuple(rgb) for rgb in colours.values()}) == 4
+    outlines = result["outlines"]
+    assert outlines == {
+        "rising": [0, 158, 115],
+        "falling": [204, 121, 167],
+        "no_clear_trend": [90, 90, 90],
+        "not_tested": [40, 40, 40],
+    }
+    assert result["fillAlpha"] == 0.9
+    assert result["labels"] == {
+        "rising": "Rising",
+        "falling": "Falling",
+        "no_clear_trend": "No clear trend",
+        "not_tested": "Not tested",
+    }
     assert result["change"] == {"changed": [230, 97, 0], "unchanged": [94, 114, 128]}
     assert result["defaultMode"] == "trend"
     renderer = result["renderer"]
@@ -475,40 +491,52 @@ out({
     assert renderer["field"] == "trend_class"
     assert renderer["defaultLabel"] == "Other"
     infos = renderer["uniqueValueInfos"]
-    assert [i["value"] for i in infos] == ["rising", "flat", "falling", "none"]
-    assert [i["label"] for i in infos] == ["Rising", "Little change", "Falling", "No trend"]
+    assert [i["value"] for i in infos] == list(TREND_KEYS)
+    assert [i["label"] for i in infos] == [
+        "Rising",
+        "Falling",
+        "No clear trend",
+        "Not tested",
+    ]
     for info in infos:
-        assert info["symbol"]["color"] == [*colours[info["value"]], 0.55]
-    assert renderer["defaultSymbol"]["color"] == [*colours["none"], 0.55]
+        cls = info["value"]
+        alpha = 0 if cls == "not_tested" else 0.9
+        assert info["symbol"]["type"] == "simple-fill"
+        assert info["symbol"]["color"] == [*colours[cls], alpha]
+        assert info["symbol"]["outline"]["color"] == [*outlines[cls], 1]
+    assert renderer["defaultSymbol"] == infos[3]["symbol"]
     assert result["changeRenderer"] == result["projectRenderer"]
+    for info in result["changeRenderer"]["uniqueValueInfos"]:
+        assert info["symbol"]["color"][3] == 0.55
     assert result["trendFor"]["field"] == "trend_class"
     assert result["bogusFor"]["field"] == "trend_class"
 
 
 def test_trend_counts_and_legend_items(node: str, tmp_path: Path) -> None:
     body = r"""
-const s = (...pairs) => pairs.map(([year, ndvi_median]) => ({ year, ndvi_median }));
-const feature = (id) => ({
+const feature = (id, cls) => ({
   type: "Feature",
   geometry: null,
-  properties: { project_id: id, name: id, method_family: "x", changed: false },
+  properties: { project_id: id, name: id, method_family: "x", changed: false, trend_class: cls },
 });
 const collection = {
   type: "FeatureCollection",
-  features: ["A", "B", "C", "D", "E"].map(feature),
+  features: [
+    feature("A", "rising"),
+    feature("B", "rising"),
+    feature("C", "falling"),
+    feature("D", "no_clear_trend"),
+    feature("E", "flat"),
+    feature("F", undefined),
+  ],
 };
-const trend = {
-  A: s([2020, 0.3], [2021, 0.4]),
-  B: s([2020, 0.3], [2021, 0.4]),
-  C: s([2020, 0.4], [2021, 0.3]),
-  D: s([2020, 0.3], [2021, 0.3]),
-};
-const flagged = D.withChangeFlag(collection, trend);
+const flagged = D.withChangeFlag(collection);
 const counts = D.trendCounts(flagged);
 out({
   counts,
-  oneArg: D.trendCounts(D.withChangeFlag(collection)),
   total: flagged.features.length,
+  alpha: D.TREND_ALPHA,
+  minYears: D.TREND_MIN_YEARS,
   trendItems: D.legendItems("trend", counts),
   changeItems: D.legendItems("change", counts),
   missing: D.legendItems("trend", {}),
@@ -516,15 +544,26 @@ out({
 """
     result = run_js(node, tmp_path, body)
     counts = result["counts"]
-    assert counts == {"rising": 2, "flat": 1, "falling": 1, "none": 1}
+    assert counts == {"rising": 2, "falling": 1, "no_clear_trend": 1, "not_tested": 2}
     assert sum(counts.values()) == result["total"]
-    assert result["oneArg"] == {"rising": 0, "flat": 0, "falling": 0, "none": 5}
+    assert result["alpha"] == 0.1
+    assert result["minYears"] == 4
     items = result["trendItems"]
-    assert [i["cls"] for i in items] == ["rising", "flat", "falling", "none"]
-    assert items[0]["label"] == "Rising (slope above +0.005 per year): 2 projects"
-    assert items[1]["label"] == "Little change (slope from -0.005 to +0.005 per year): 1 project"
-    assert items[2]["label"] == "Falling (slope below -0.005 per year): 1 project"
-    assert items[3]["label"] == "No trend (no series or fewer than two years): 1 project"
+    assert [i["cls"] for i in items] == list(TREND_KEYS)
+    assert items[0]["label"] == (
+        "Rising (Mann-Kendall p below 0.10, at least 4 fitted years): 2 projects"
+    )
+    assert items[1]["label"] == (
+        "Falling (Mann-Kendall p below 0.10, at least 4 fitted years): 1 project"
+    )
+    assert items[2]["label"] == (
+        "No clear trend (at least 4 fitted years, p 0.10 or above): 1 project"
+    )
+    assert items[3]["label"] == (
+        "Not tested (fewer than 4 fitted years or not measured): 2 projects"
+    )
+    for item, plain in zip(items, TREND_LABELS_PLAIN, strict=True):
+        assert item["label"].startswith(plain)
     assert all(i["label"].endswith("0 projects") for i in result["missing"])
     assert result["changeItems"] == [
         {"cls": "changed", "label": "Changed this month"},
@@ -535,7 +574,7 @@ out({
 def test_render_legend_and_apply_colour_mode(node: str, tmp_path: Path) -> None:
     body = r"""
 const doc = fakeDocument(["legend"]);
-const counts = { rising: 3, flat: 2, falling: 1, none: 4 };
+const counts = { rising: 3, falling: 2, no_clear_trend: 1, not_tested: 4 };
 const layer = { renderer: null };
 const legend = doc.elements["legend"];
 const snapshot = () => ({
@@ -567,9 +606,7 @@ out({
     assert result["trendState"]["items"] == 4
     assert result["trendState"]["field"] == "trend_class"
     assert set(result["trendState"]["tags"]) == {"li"}
-    assert result["trendState"]["swatches"] == [
-        f"swatch swatch-{cls}" for cls in ("rising", "flat", "falling", "none")
-    ]
+    assert result["trendState"]["swatches"] == [f"swatch swatch-{cls}" for cls in TREND_KEYS]
     assert "3 projects" in result["trendState"]["text"][0]
     assert result["bogus"] == "trend"
     assert result["bogusState"]["items"] == 4
@@ -605,32 +642,6 @@ out({
     assert sum(result["byProject"].values()) == total
 
 
-def test_ndvi_slope(node: str, tmp_path: Path) -> None:
-    body = r"""
-const base = [
-  { year: 2020, ndvi_median: 0.30 },
-  { year: 2021, ndvi_median: 0.32 },
-  { year: 2022, ndvi_median: 0.34 },
-];
-out({
-  plain: D.ndviSlope(base),
-  withNull: D.ndviSlope([...base, { year: 2023, ndvi_median: null }]),
-  one: D.ndviSlope([base[0]]),
-  empty: D.ndviSlope([]),
-  sameYear: D.ndviSlope([
-    { year: 2020, ndvi_median: 0.3 },
-    { year: 2020, ndvi_median: 0.4 },
-  ]),
-});
-"""
-    result = run_js(node, tmp_path, body)
-    assert result["plain"] == pytest.approx(0.02)
-    assert result["withNull"] == pytest.approx(0.02)
-    assert result["one"] is None
-    assert result["empty"] is None
-    assert result["sameYear"] is None
-
-
 def test_popup_shows_change_issuance_and_ndvi_and_escapes_html(
     node: str, tmp_path: Path, fixture_export: Path
 ) -> None:
@@ -643,6 +654,10 @@ const html = D.popupHtml(
     name: "Ichthys <b>x</b>",
     method_family: "plantation forestry",
     change_flag: "changed",
+    trend_class: "rising",
+    slope_per_year: 0.0123,
+    mk_p_value: 0.0031,
+    fitted_years: 9,
   },
   data
 );
@@ -658,7 +673,7 @@ out({ html, none });
     assert "ERF101339" in html
     assert "&lt;b&gt;x&lt;/b&gt;" in html
     assert "<b>x</b>" not in html
-    for text in ("is_revoked", "NDVI", "per year"):
+    for text in ("is_revoked", "NDVI", "per year", "Mann-Kendall p 0.003", "Theil-Sen"):
         assert text in html
     series = read_logical(fixture_export, "trend-by-project.json")["ERF101339"]
     assert str(series[0]["year"]) in html
@@ -711,7 +726,7 @@ out({
         html = result[key]
         trend_at = html.index("NDVI median trend:")
         assert trend_at < html.index(sentence) < html.index("<table>")
-    assert "not enough years" in result["single"]
+    assert "Not tested" in result["single"]
     assert cea in result["single"]
     assert result["single"].index(cea) < result["single"].index("<table>")
     assert area in result["singleArea"]
@@ -720,6 +735,66 @@ out({
         "area": area,
         "mixed": mix,
     }
+
+
+def test_popup_states_the_exported_trend_class(node: str, tmp_path: Path) -> None:
+    body = r"""
+const series = [2018, 2019, 2020, 2021].map((year) => ({
+  year, ndvi_median: 0.4 + (year - 2018) * 0.012, valid_fraction: 0.9, observation_count: 10,
+  extent: "project_area",
+}));
+const popup = (attributes) => D.popupHtml(
+  { project_id: "P1", name: "n", method_family: "environmental plantings", ...attributes },
+  { trend: { P1: series }, changes: [], issuance: [] }
+);
+out({
+  rising: popup({ trend_class: "rising", slope_per_year: 0.0123, mk_p_value: 0.0031,
+    fitted_years: 9 }),
+  falling: popup({ trend_class: "falling", slope_per_year: -0.0456, mk_p_value: 0.0004,
+    fitted_years: 5 }),
+  clear: popup({ trend_class: "no_clear_trend", slope_per_year: 0.001, mk_p_value: 0.4,
+    fitted_years: 6 }),
+  few: popup({ trend_class: "not_tested", slope_per_year: null, mk_p_value: null,
+    fitted_years: 3 }),
+  nullP: popup({ trend_class: "not_tested", slope_per_year: 0.01, mk_p_value: null,
+    fitted_years: 6 }),
+  old: popup({}),
+  junk: popup({ trend_class: "<b>x</b>", fitted_years: 2 }),
+  fewer: D.popupHtml(
+    { project_id: "P1", name: "n", method_family: "environmental plantings",
+      trend_class: "rising", slope_per_year: 0.01, mk_p_value: 0.02, fitted_years: 4 },
+    { trend: { P1: [2017, 2018, 2019, 2020, 2021, 2022].map((year) => ({
+        year, ndvi_median: 0.4, valid_fraction: 0.9, observation_count: 10, extent: "project_area",
+      })) }, changes: [], issuance: [] }
+  ),
+});
+"""
+    result = run_js(node, tmp_path, body)
+    rising = result["rising"]
+    assert (
+        "NDVI median trend: Rising (Mann-Kendall p 0.003 over 9 fitted years; "
+        "Theil-Sen slope +0.012 NDVI per year). NDVI series 2018 to 2021 (4 years)"
+    ) in rising
+    assert rising.index("NDVI median trend:") < rising.index("<table>")
+    falling = result["falling"]
+    assert "Falling (Mann-Kendall p below 0.001 over 5 fitted years;" in falling
+    assert "Theil-Sen slope -0.046 NDVI per year" in falling
+    assert "No clear trend (Mann-Kendall p 0.400 over 6 fitted years;" in result["clear"]
+    for key in ("few", "nullP"):
+        assert "NDVI median trend: Not tested (" in result[key]
+    assert "NDVI median trend: Not tested (3 fitted years; at least 4 needed)" in result["few"]
+    assert "Mann-Kendall p" not in result["few"]
+    assert "NDVI median trend: Not tested" in result["old"]
+    assert "Theil-Sen" not in result["old"]
+    assert "<b>x</b>" not in result["junk"]
+    assert "NDVI median trend: Not tested" in result["junk"]
+    assert "least-squares" not in rising
+    # Fewer fitted years than series years: the series range is not labelled as the fitted window.
+    assert "over 9 fitted years" in rising
+    assert "fitted years, 2018" not in rising
+    # 4 fitted years out of a 6-year series: the range is labelled as the series, not the fit.
+    assert "over 4 fitted years" in result["fewer"]
+    assert "NDVI series 2017 to 2022 (6 years)" in result["fewer"]
 
 
 def test_popup_gives_the_reason_there_is_no_trend(node: str, tmp_path: Path) -> None:
@@ -1623,7 +1698,7 @@ const afterLoad = log.calls.length;
 const expectedData = await D.loadData(
   exportFetch(EXPORT_DIR, { calls: [], early: [], manifestDone: false })
 );
-const expected = D.trendCounts(D.withChangeFlag(expectedData.areas, expectedData.trend));
+const expected = D.trendCounts(D.withChangeFlag(expectedData.areas));
 select.value = "change";
 fire(select, "change");
 const change = state();
@@ -1649,20 +1724,16 @@ out({
     assert initial["field"] == "trend_class"
     assert initial["items"] == 4
     legend_text = " ".join(initial["text"])
-    assert "+0.005" in legend_text
-    assert "-0.005" in legend_text
+    assert "Mann-Kendall" in legend_text
+    assert "+0.005" not in legend_text
     counts = [int(n) for n in re.findall(r"(\d+) projects?", legend_text)]
     assert len(counts) == 4
     assert sum(counts) == total
     expected = result["expected"]
-    assert counts == [
-        expected["rising"],
-        expected["flat"],
-        expected["falling"],
-        expected["none"],
-    ]
+    assert counts == [expected[cls] for cls in TREND_KEYS]
     assert counts[0] > 0
     assert counts[1] > 0
+    assert counts[2] > 0
     change = result["change"]
     assert change["field"] == "change_flag"
     assert change["items"] == 2
@@ -1680,34 +1751,101 @@ out({
         assert step["views"] == 1
 
 
-def css_rgb(selector: str) -> list[int]:
+def css_block(selector: str) -> str:
     css = site_text("style.css")
     block = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
     assert block is not None, selector
-    colour = re.search(r"background:\s*rgb\((\d+)\s+(\d+)\s+(\d+)\)", block.group(1))
-    assert colour is not None, selector
-    return [int(n) for n in colour.groups()]
+    return block.group(1)
+
+
+def css_declaration_rgb(selector: str, prop: str) -> list[int]:
+    """The rgb() triple in the first `prop` declaration of the selector's block."""
+    found = re.search(
+        r"(?:^|[\s;])" + re.escape(prop) + r":[^;]*?rgb\((\d+)\s+(\d+)\s+(\d+)\)",
+        css_block(selector),
+    )
+    assert found is not None, (selector, prop)
+    return [int(n) for n in found.groups()]
+
+
+def css_rgb(selector: str) -> list[int]:
+    return css_declaration_rgb(selector, "background")
 
 
 def test_swatch_css_matches_the_trend_colours(node: str, tmp_path: Path) -> None:
-    colours = run_js(node, tmp_path, "out({ trend: D.TREND_COLOURS, change: D.CHANGE_COLOURS });")
-    for cls, rgb in colours["trend"].items():
-        assert css_rgb(f".swatch-{cls}") == rgb, cls
+    colours = run_js(
+        node,
+        tmp_path,
+        "out({ trend: D.TREND_COLOURS, outlines: D.TREND_OUTLINES, change: D.CHANGE_COLOURS });",
+    )
+    trend = colours["trend"]
+    for cls in ("rising", "falling", "no_clear_trend"):
+        assert css_rgb(f".swatch-{cls}") == trend[cls], cls
+    assert (
+        css_declaration_rgb(".swatch-no_clear_trend", "border-color")
+        == (colours["outlines"]["no_clear_trend"])
+    )
+    assert "background: transparent" in css_block(".swatch-not_tested")
+    assert css_declaration_rgb(".swatch-not_tested", "border") == trend["not_tested"]
     for cls, rgb in colours["change"].items():
         assert css_rgb(f".swatch-{cls}") == rgb, cls
+    css = site_text("style.css")
+    assert ".swatch-flat" not in css
+    assert ".swatch-none" not in css
+    assert re.search(r"\.swatch-not_tested,\s*\.swatch-offset-not_tested\s*\{[^}]*box-shadow", css)
+
+
+def test_trend_colours_match_the_offsets_page() -> None:
+    def triples(text: str, name: str) -> dict[str, list[int]]:
+        block = re.search(name + r" = Object\.freeze\(\{(.*?)\}\);", text, re.DOTALL)
+        assert block is not None, name
+        found = re.findall(r"(\w+): Object\.freeze\(\[(\d+), (\d+), (\d+)\]\)", block.group(1))
+        return {m[0]: [int(n) for n in m[1:]] for m in found}
+
+    dashboard = site_text("dashboard.js")
+    offsets = site_text("offsets.js")
+    for name in ("TREND_COLOURS", "TREND_OUTLINES"):
+        assert triples(dashboard, name) == triples(offsets, name), name
+    for name in ("TREND_FILL_ALPHA", "TREND_ALPHA", "TREND_MIN_YEARS"):
+        mine = re.search(name + r" = ([0-9.]+);", dashboard)
+        theirs = re.search(name + r" = ([0-9.]+);", offsets)
+        assert mine is not None and theirs is not None, name
+        assert mine.group(1) == theirs.group(1), name
+
+
+def test_trend_alpha_and_min_years_match_the_dbt_vars() -> None:
+    text = site_text("dashboard.js")
+    alpha = re.search(r"TREND_ALPHA = ([0-9.]+);", text)
+    years = re.search(r"TREND_MIN_YEARS = (\d+);", text)
+    assert alpha is not None
+    assert years is not None
+    project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text(encoding="utf-8"))
+    assert float(alpha.group(1)) == project["vars"]["offset_trend_alpha"]
+    assert int(years.group(1)) == project["vars"]["offset_trend_min_years"]
+
+
+def test_dashboard_has_no_slope_based_classing() -> None:
+    text = site_text("dashboard.js")
+    for gone in ("TREND_THRESHOLD", "SLOPE_EPSILON", "ndviSlope", "Little change"):
+        assert gone not in text, gone
 
 
 def test_readme_describes_the_colour_switch() -> None:
     text = site_text("README.md")
     for needle in (
         "Colour by",
-        "+0.005",
-        "-0.005",
         "trend_class",
+        "mk_p_value",
+        "fitted_years",
+        "Mann-Kendall",
+        "No clear trend",
+        "Not tested",
         "Carbon Estimation Areas",
         "It was left out of the Sentinel-2 run.",
     ):
         assert needle in text, needle
+    for gone in ("+0.005", "-0.005", "Little change", "least-squares", "ndviSlope"):
+        assert gone not in text, gone
     assert "—" not in text
 
 

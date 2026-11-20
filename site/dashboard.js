@@ -28,16 +28,34 @@
     changed: Object.freeze([230, 97, 0]),
     unchanged: Object.freeze([94, 114, 128]),
   });
-  // Slope of ndvi_median on year, in NDVI units per year. Strict thresholds, compared with a
-  // small tolerance so a slope of exactly 0.005 that carries float error stays flat.
-  const TREND_THRESHOLD = 0.005;
-  const SLOPE_EPSILON = 1e-9;
+  // The class comes from the export (trend_class, set in dbt by marts.fct_vegetation_summary);
+  // the page never recomputes it. Same classes, labels and colours as site/offsets.js.
+  const TREND_CLASSES = Object.freeze(["rising", "falling", "no_clear_trend", "not_tested"]);
   const TREND_COLOURS = Object.freeze({
     rising: Object.freeze([0, 158, 115]),
     falling: Object.freeze([204, 121, 167]),
-    flat: Object.freeze([240, 228, 66]),
-    none: CHANGE_COLOURS.unchanged,
+    no_clear_trend: Object.freeze([220, 220, 220]),
+    // not_tested has no fill: this is its outline colour.
+    not_tested: Object.freeze([40, 40, 40]),
   });
+  const TREND_OUTLINES = Object.freeze({
+    rising: Object.freeze([0, 158, 115]),
+    falling: Object.freeze([204, 121, 167]),
+    no_clear_trend: Object.freeze([90, 90, 90]),
+    not_tested: Object.freeze([40, 40, 40]),
+  });
+  // Opacity of every filled trend symbol; not_tested is unfilled (alpha 0).
+  const TREND_FILL_ALPHA = 0.9;
+  const TREND_LABELS = Object.freeze({
+    rising: "Rising",
+    falling: "Falling",
+    no_clear_trend: "No clear trend",
+    not_tested: "Not tested",
+  });
+  // These mirror dbt vars offset_trend_alpha and offset_trend_min_years in
+  // dbt/dbt_project.yml and are used for the legend and popup text only; the class comes from dbt.
+  const TREND_ALPHA = 0.1;
+  const TREND_MIN_YEARS = 4;
   const DEFAULT_COLOUR_MODE = "trend";
   const LAYER_COPYRIGHT = "Clean Energy Regulator (CC BY 4.0)";
   const BASEMAP_NOTICES = Object.freeze({
@@ -111,8 +129,17 @@
     return data;
   }
 
-  // GeoJSONLayer has no boolean field type, so the changed flag becomes a string field.
-  function withChangeFlag(collection, trend) {
+  function trendClassOf(value) {
+    return TREND_CLASSES.includes(value) ? value : "not_tested";
+  }
+
+  function numberOrNull(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+
+  // GeoJSONLayer has no boolean field type, so the changed flag becomes a string field. The
+  // trend class and its numbers pass through from the export's feature properties.
+  function withChangeFlag(collection) {
     const features = collection.features.map((feature) => {
       const p = feature.properties || {};
       return {
@@ -123,7 +150,10 @@
           name: p.name,
           method_family: p.method_family,
           change_flag: p.changed === true ? "changed" : "unchanged",
-          trend_class: trendClass(trend && trend[p.project_id]),
+          trend_class: trendClassOf(p.trend_class),
+          slope_per_year: numberOrNull(p.slope_per_year),
+          mk_p_value: numberOrNull(p.mk_p_value),
+          fitted_years: numberOrNull(p.fitted_years),
         },
       };
     });
@@ -135,6 +165,15 @@
       type: "simple-fill",
       color: [...rgb, 0.55],
       outline: { type: "simple-line", color: [...rgb, 1], width: 1 },
+    };
+  }
+
+  function trendFill(cls) {
+    const filled = cls !== "not_tested";
+    return {
+      type: "simple-fill",
+      color: [...TREND_COLOURS[cls], filled ? TREND_FILL_ALPHA : 0],
+      outline: { type: "simple-line", color: [...TREND_OUTLINES[cls], 1], width: 1 },
     };
   }
 
@@ -155,51 +194,17 @@
     };
   }
 
-  function ndviSlope(series) {
-    const points = (series || []).filter(
-      (item) => item && Number.isFinite(item.year) && Number.isFinite(item.ndvi_median)
-    );
-    if (points.length < 2) {
-      return null;
-    }
-    const n = points.length;
-    const meanX = points.reduce((sum, p) => sum + p.year, 0) / n;
-    const meanY = points.reduce((sum, p) => sum + p.ndvi_median, 0) / n;
-    let sxx = 0;
-    let sxy = 0;
-    for (const p of points) {
-      sxx += (p.year - meanX) * (p.year - meanX);
-      sxy += (p.year - meanX) * (p.ndvi_median - meanY);
-    }
-    return sxx === 0 ? null : sxy / sxx;
-  }
-
-  function trendClass(series) {
-    const slope = ndviSlope(series);
-    if (slope === null) {
-      return "none";
-    }
-    if (slope > TREND_THRESHOLD + SLOPE_EPSILON) {
-      return "rising";
-    }
-    if (slope < -TREND_THRESHOLD - SLOPE_EPSILON) {
-      return "falling";
-    }
-    return "flat";
-  }
-
   function trendRenderer() {
     return {
       type: "unique-value",
       field: "trend_class",
       defaultLabel: "Other",
-      defaultSymbol: fill(TREND_COLOURS.none),
-      uniqueValueInfos: [
-        { value: "rising", label: "Rising", symbol: fill(TREND_COLOURS.rising) },
-        { value: "flat", label: "Little change", symbol: fill(TREND_COLOURS.flat) },
-        { value: "falling", label: "Falling", symbol: fill(TREND_COLOURS.falling) },
-        { value: "none", label: "No trend", symbol: fill(TREND_COLOURS.none) },
-      ],
+      defaultSymbol: trendFill("not_tested"),
+      uniqueValueInfos: TREND_CLASSES.map((cls) => ({
+        value: cls,
+        label: TREND_LABELS[cls],
+        symbol: trendFill(cls),
+      })),
     };
   }
 
@@ -208,18 +213,11 @@
   }
 
   function trendCounts(collection) {
-    const counts = { rising: 0, flat: 0, falling: 0, none: 0 };
+    const counts = { rising: 0, falling: 0, no_clear_trend: 0, not_tested: 0 };
     for (const feature of collection.features) {
-      const cls = (feature.properties || {}).trend_class;
-      if (Object.prototype.hasOwnProperty.call(counts, cls)) {
-        counts[cls] += 1;
-      }
+      counts[trendClassOf((feature.properties || {}).trend_class)] += 1;
     }
     return counts;
-  }
-
-  function signedThreshold(sign) {
-    return sign + TREND_THRESHOLD.toFixed(3);
   }
 
   function projectCount(count) {
@@ -235,25 +233,28 @@
       ];
     }
     const c = counts || {};
-    const up = signedThreshold("+");
-    const down = signedThreshold("-");
+    const alpha = TREND_ALPHA.toFixed(2);
+    const tested = "Mann-Kendall p below " + alpha + ", at least " + TREND_MIN_YEARS + " fitted years";
     return [
+      { cls: "rising", label: "Rising (" + tested + "): " + projectCount(c.rising) },
+      { cls: "falling", label: "Falling (" + tested + "): " + projectCount(c.falling) },
       {
-        cls: "rising",
-        label: "Rising (slope above " + up + " per year): " + projectCount(c.rising),
-      },
-      {
-        cls: "flat",
+        cls: "no_clear_trend",
         label:
-          "Little change (slope from " + down + " to " + up + " per year): " + projectCount(c.flat),
+          "No clear trend (at least " +
+          TREND_MIN_YEARS +
+          " fitted years, p " +
+          alpha +
+          " or above): " +
+          projectCount(c.no_clear_trend),
       },
       {
-        cls: "falling",
-        label: "Falling (slope below " + down + " per year): " + projectCount(c.falling),
-      },
-      {
-        cls: "none",
-        label: "No trend (no series or fewer than two years): " + projectCount(c.none),
+        cls: "not_tested",
+        label:
+          "Not tested (fewer than " +
+          TREND_MIN_YEARS +
+          " fitted years or not measured): " +
+          projectCount(c.not_tested),
       },
     ];
   }
@@ -327,6 +328,61 @@
     return Number(value).toFixed(digits);
   }
 
+  // A Mann-Kendall p-value for the popup: "below 0.001" under that, otherwise 3 decimals.
+  function formatPValue(value) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return "n/a";
+    }
+    const p = Number(value);
+    return p < 0.001 ? "below 0.001" : p.toFixed(3);
+  }
+
+  function signedSlope(value) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return "n/a";
+    }
+    const slope = Number(value);
+    return (slope >= 0 ? "+" : "") + slope.toFixed(3);
+  }
+
+  // The class, p-value, fitted years and slope are the export's; nothing is recomputed here.
+  // The fitted years are the export's post-registration years with enough observations; the series
+  // range printed after them is the whole measured series and is labelled as such.
+  function trendSentence(attributes, series) {
+    const cls = trendClassOf(attributes.trend_class);
+    const p = numberOrNull(attributes.mk_p_value);
+    const years = numberOrNull(attributes.fitted_years);
+    if (cls === "not_tested" || p === null || years === null || years < TREND_MIN_YEARS) {
+      if (years === null || attributes.trend_class === undefined) {
+        return "NDVI median trend: Not tested";
+      }
+      return (
+        "NDVI median trend: Not tested (" +
+        years +
+        " fitted years; at least " +
+        TREND_MIN_YEARS +
+        " needed)"
+      );
+    }
+    return (
+      "NDVI median trend: " +
+      TREND_LABELS[cls] +
+      " (Mann-Kendall p " +
+      formatPValue(p) +
+      " over " +
+      years +
+      " fitted years; Theil-Sen slope " +
+      signedSlope(attributes.slope_per_year) +
+      " NDVI per year). NDVI series " +
+      series[0].year +
+      " to " +
+      series[series.length - 1].year +
+      " (" +
+      series.length +
+      (series.length === 1 ? " year)" : " years)")
+    );
+  }
+
   function recorded(value) {
     return value === null || value === undefined || value === "" ? "not recorded" : value;
   }
@@ -378,30 +434,8 @@
       parts.push("<p>" + escapeHtml(noTrendReason(attributes.method_family)) + "</p>");
       return parts.join("\n");
     }
-    const slope = ndviSlope(series);
     const first = series[0];
-    const last = series[series.length - 1];
-    if (slope === null) {
-      parts.push("<p>NDVI median trend: not enough years</p>");
-    } else {
-      const sign = slope >= 0 ? "+" : "";
-      parts.push(
-        "<p>" +
-          escapeHtml(
-            "NDVI median trend: " +
-              sign +
-              slope.toFixed(3) +
-              " per year, " +
-              first.year +
-              " to " +
-              last.year +
-              " (" +
-              series.length +
-              " years)"
-          ) +
-          "</p>"
-      );
-    }
+    parts.push("<p>" + escapeHtml(trendSentence(attributes, series)) + "</p>");
     parts.push("<p>" + escapeHtml(extentSentence(series)) + "</p>");
     const rows = series.map(
       (item) =>
@@ -714,20 +748,24 @@
     WA_ZOOM,
     VIEW_WKID,
     CHANGE_COLOURS,
-    TREND_THRESHOLD,
-    SLOPE_EPSILON,
+    TREND_CLASSES,
     TREND_COLOURS,
+    TREND_OUTLINES,
+    TREND_FILL_ALPHA,
+    TREND_LABELS,
+    TREND_ALPHA,
+    TREND_MIN_YEARS,
     DEFAULT_COLOUR_MODE,
     LAYER_COPYRIGHT,
     BASEMAP_NOTICES,
     escapeHtml,
     formatNumber,
+    formatPValue,
     dataFileUrl,
     loadData,
     withChangeFlag,
     projectRenderer,
-    ndviSlope,
-    trendClass,
+    trendClassOf,
     trendRenderer,
     rendererFor,
     trendCounts,

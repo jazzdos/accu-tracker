@@ -6,15 +6,18 @@ enumerates every permutation of range(n) for n from N_MIN to N_MAX and counts ho
 S. Enumeration is used instead of a recursion or a formula so the table is easy to audit; the
 whole run takes about one second (10! is 3,628,800 permutations).
 
-The output has the header ``n,s,permutations`` with rows sorted by n then s. The seed is read by
-dbt/models/marts/fct_offset_vegetation_summary.sql through ref('offset_mann_kendall_null').
+The output has the header ``n,s,permutations`` with rows sorted by n then s. Two identical seeds
+are written: offset_mann_kendall_null.csv, read by
+dbt/models/marts/fct_offset_vegetation_summary.sql and tagged offsets, and mann_kendall_null.csv,
+read by dbt/models/marts/fct_vegetation_summary.sql. The ACCU copy exists because the ACCU build
+runs ``dbt build --exclude tag:offsets`` and so cannot read a seed tagged offsets.
 
 Run from the repository root:
 
     python dbt/seeds/make_offset_mann_kendall_null.py
 
-``--out <path>`` writes somewhere else. tests/test_offset_mann_kendall_seed.py checks that the
-committed CSV equals render().
+``--out <path>`` writes one file at that path instead of the two seeds.
+tests/test_offset_mann_kendall_seed.py checks that both committed CSVs equal render().
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
+SEED_DIR = Path(__file__).parent
+SEED_NAMES = ("offset_mann_kendall_null.csv", "mann_kendall_null.csv")
 N_MIN = 4
 N_MAX = 10
 
@@ -59,11 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path(__file__).with_name("offset_mann_kendall_null.csv"),
-        help="CSV file to write",
+        default=None,
+        help="write one CSV file here instead of the two seeds",
     )
     args = parser.parse_args(argv)
-    args.out.write_text(render(), newline="\n")
+    text = render()
+    targets = [args.out] if args.out else [SEED_DIR / name for name in SEED_NAMES]
+    for target in targets:
+        target.write_text(text, newline="\n")
     return 0
 
 

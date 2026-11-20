@@ -426,12 +426,119 @@ def test_project_areas_properties(paths: Paths, tmp_path: Path) -> None:
     }
     for feature in load_areas(paths)["features"]:
         props = feature["properties"]
-        assert set(props) == {"project_id", "name", "method_family", "changed"}
+        assert set(props) == {"project_id", "name", "method_family", "changed", *TREND_FIELDS}
         assert isinstance(props["name"], str) and props["name"]
         assert isinstance(props["method_family"], str) and props["method_family"]
         assert isinstance(props["changed"], bool)
         assert props["changed"] is (props["project_id"] == "ERF101339")
         assert props["changed"] is (props["project_id"] in changed_ids)
+        assert props["trend_class"] in TREND_CLASSES
+
+
+TREND_FIELDS = ("trend_class", "slope_per_year", "mk_p_value", "fitted_years")
+TREND_CLASSES = {"rising", "falling", "no_clear_trend", "not_tested"}
+
+
+def summary_by_project(duckdb_path: Path) -> dict[str, dict[str, Any]]:
+    con = duckdb.connect(str(duckdb_path), read_only=True)
+    try:
+        cursor = con.execute(
+            "select project_id, trend_class, ndvi_slope_per_year as slope_per_year, "
+            "mk_p_value, fitted_years from marts.fct_vegetation_summary"
+        )
+        names = [d[0] for d in cursor.description]
+        rows = [dict(zip(names, r, strict=True)) for r in cursor.fetchall()]
+    finally:
+        con.close()
+    return {r["project_id"]: r for r in rows}
+
+
+def area_properties(paths: Paths) -> dict[str, dict[str, Any]]:
+    return {f["properties"]["project_id"]: f["properties"] for f in load_areas(paths)["features"]}
+
+
+def assert_matches_summary(props: dict[str, Any], row: dict[str, Any] | None) -> None:
+    if row is None:
+        assert props["trend_class"] == "not_tested"
+        assert props["fitted_years"] == 0
+        assert props["slope_per_year"] is None
+        assert props["mk_p_value"] is None
+        return
+    assert props["trend_class"] == row["trend_class"]
+    assert props["fitted_years"] == row["fitted_years"]
+    for key in ("slope_per_year", "mk_p_value"):
+        if row[key] is None or row[key] != row[key]:
+            assert props[key] is None
+        else:
+            assert props[key] == pytest.approx(row[key])
+
+
+def test_project_areas_trend_fields_match_the_summary_mart(paths: Paths, tmp_path: Path) -> None:
+    assert cli(paths, write_sources(tmp_path / "SOURCES.md")) == 0
+    summary = summary_by_project(paths.duckdb)
+    features = load_areas(paths)["features"]
+    assert features
+    for feature in features:
+        props = feature["properties"]
+        assert_matches_summary(props, summary.get(props["project_id"]))
+        assert type(props["fitted_years"]) is int
+        p_value = props["mk_p_value"]
+        assert p_value is None or 0 <= p_value <= 1
+    assert any(f["properties"]["trend_class"] != "not_tested" for f in features)
+
+
+def test_project_areas_project_without_summary_row_is_not_tested(
+    paths: Paths, tmp_path: Path
+) -> None:
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        row = con.execute(
+            "select project_id from marts.fct_vegetation_summary order by project_id limit 1"
+        ).fetchone()
+        assert row is not None
+        dropped = row[0]
+        con.execute("delete from marts.fct_vegetation_summary where project_id = ?", [dropped])
+    finally:
+        con.close()
+    altered = Paths(root=paths.root, duckdb_override=copy)
+    assert cli(altered, write_sources(tmp_path / "SOURCES.md")) == 0
+    by_id = area_properties(altered)
+    assert dropped in by_id
+    assert_matches_summary(by_id[dropped], None)
+
+
+@pytest.mark.parametrize("cea", ["false", None])
+def test_project_areas_trend_fields_withheld_for_cea_masked_projects(
+    paths: Paths, tmp_path: Path, cea: str | None
+) -> None:
+    masked, _ = mark_cea_extent(paths, tmp_path)
+    summary = summary_by_project(masked.duckdb)
+    assert any(summary.get(p, {}).get("trend_class") != "not_tested" for p in CEA_MASKED_PROJECTS)
+    assert cli(masked, write_sources(tmp_path / "SOURCES.md", cea=cea)) == 0
+    by_id = area_properties(masked)
+    for project_id in CEA_MASKED_PROJECTS:
+        props = by_id[project_id]
+        assert props["trend_class"] == "not_tested"
+        assert props["slope_per_year"] is None
+        assert props["mk_p_value"] is None
+        assert props["fitted_years"] is None
+    others = set(by_id) - set(CEA_MASKED_PROJECTS)
+    assert others
+    for project_id in others:
+        assert_matches_summary(by_id[project_id], summary.get(project_id))
+
+
+def test_project_areas_trend_fields_kept_when_cea_redistributable(
+    paths: Paths, tmp_path: Path
+) -> None:
+    masked, _ = mark_cea_extent(paths, tmp_path)
+    seed_cea(masked)
+    summary = summary_by_project(masked.duckdb)
+    assert cli(masked, write_sources(tmp_path / "SOURCES.md", cea="true")) == 0
+    by_id = area_properties(masked)
+    for project_id, props in by_id.items():
+        assert_matches_summary(props, summary.get(project_id))
 
 
 def test_project_areas_is_plain_geojson(paths: Paths, tmp_path: Path) -> None:
@@ -486,7 +593,17 @@ def write_boundaries(path: Path, geometries: dict[str, Any]) -> None:
 
 def area_attrs(*project_ids: str) -> list[dict[str, Any]]:
     return [
-        {"project_id": i, "name": i, "method_family": "x", "changed": False} for i in project_ids
+        {
+            "project_id": i,
+            "name": i,
+            "method_family": "x",
+            "changed": False,
+            "trend_class": "not_tested",
+            "slope_per_year": None,
+            "mk_p_value": None,
+            "fitted_years": 0,
+        }
+        for i in project_ids
     ]
 
 
