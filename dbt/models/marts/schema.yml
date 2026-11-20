@@ -386,7 +386,8 @@ models:
   - name: fct_offset_vegetation_trend
     description: >-
       One row per offset and year: annual NDVI statistics over the valid pixels of all the offset's
-      load units, and the extent they were masked to. Offset-years that failed in
+      load units, and the extent they were masked to. Only `offset_site` rows are kept; rows at
+      another extent, such as the V4 ring `offset_ring`, are left out. Offset-years that failed in
       `accu-tracker s2 run --subject offsets` (status 'failed') are excluded; they stay in
       raw.offset_vegetation_trend. Uniqueness of (offset_id, year) is checked by the singular test
       assert_one_offset_vegetation_trend_row_per_offset_year.
@@ -402,7 +403,12 @@ models:
           Calendar year of the August to October window.
       - name: extent
         description: >-
-          Name of the geometry the pixels were masked to.
+          Name of the geometry the pixels were masked to; always `offset_site`, because ring rows
+          (`offset_ring`) are left out.
+        tests:
+          - accepted_values:
+              values: ['offset_site']
+              config: {tags: [offsets]}
       - name: load_units
         description: >-
           Number of load units pooled into the offset-year.
@@ -445,7 +451,8 @@ models:
 
   - name: fct_offset_vegetation_summary
     description: >-
-      One row per current offset in dim_offset, measured or not. slope_per_year is a Theil-Sen
+      One row per current offset in dim_offset, measured or not. Its activity counts (result rows,
+      ok rows, no-valid-pixels and pixel_count) read only `offset_site` rows. slope_per_year is a Theil-Sen
       slope (median of pairwise slopes of annual median NDVI), the same estimator as
       fct_vegetation_summary uses for ACCU projects. The series is the years at or after the decision year,
       or all years when there is no decision year (the placeholder date 2100-01-01 gives none);

@@ -166,12 +166,30 @@ the bioregion elsewhere. Size the download with `s2 estimate --subject offsets`,
 nothing and prints `extent: N offset_site` and `subject: offsets, results to <path>`, and put the
 estimate to the owner before any fetch.
 
+The V4 ring (`load_offset_subset(paths, extent="offset_ring")`) is the context area around each offset
+site: the site polygon buffered by 500 m in EPSG:3577 (`RING_WIDTH_M`, the width the owner approved on
+2026-11-20), with 16 segments per quarter circle so the outer edge is within 0.6 m of 500 m. The width
+is in EPSG:3577 metres, about 493 to 507 m on the ground over WA. The ring is minus every polygon in
+the latest curated offsets geometry file, the site's own and fund-only ones included, so a site whose
+ring is wholly covered by other offsets has none. `s2 estimate --subject offsets` also prints a `ring:`
+header line and the `offset_site:`, `offset_ring:` and `offset_site + offset_ring:` lines, giving
+projects, load units, blocks and GiB without the ring, of the ring alone and with it, followed by the
+`ring ` memory lines for the ring load units; the estimate fetches nothing. Ring load units cover the
+site box plus 500 m, so the ring estimate is at least the site estimate. `s2 run --subject offsets
+--ring --yes` measures the ring (extent `offset_ring`) instead of the site and writes
+`curated/offset_ring_vegetation_trend.parquet` and `reports/offset_ring_s2_bytes_<UTC>.csv`; it never
+reads or writes the site file, and `s2_trend.run` refuses ring projects for any other file.
+`accu-tracker load` does not read the ring file. Nothing about the ring is loaded, built, exported or
+shown until the owner decides on the run.
+
 `accu-tracker load` reads `curated/offset_vegetation_trend.parquet` into `raw.offset_vegetation_trend`,
 with the `project_id` column (which holds the offset ID) exposed as `offset_id`; the table is
 created empty when the file is absent. The load raises a `ValueError` naming the file and the
 columns when the results file lacks an expected column. Two dbt marts, both tagged `offsets`, sit on
 it. `marts.fct_offset_vegetation_trend` has one row per offset and year and keeps only years whose
-status is ok; failed years stay in the raw table. `marts.fct_offset_vegetation_summary` has one row
+status is ok; failed years stay in the raw table. Both offsets vegetation marts read only rows with
+extent `offset_site`, so rows at another extent (the V4 ring, `offset_ring`) in
+`raw.offset_vegetation_trend` are never read as site rows. `marts.fct_offset_vegetation_summary` has one row
 per current offset in `marts.dim_offset`, measured or not, with the columns `offset_id`,
 `decision_year`, `slope_per_year`, `n_years`, `fitted_years`, `mk_p_value`, `mean_before`,
 `mean_after`, `pixel_count`, `is_small_site`, `trend_class`, `no_trend_reason`, `offset_type`,
@@ -332,8 +350,9 @@ accu-tracker s2 run --yes --retry-failed    # reruns only project-years recorded
 accu-tracker s2 run --yes --cap-gb 500      # refuses to start (exit 2) if the estimate is over the cap, stops (exit 3) once measured GDAL raster bytes reach it; per invocation, may overshoot by one project-year; see system/README.md
 accu-tracker s2 run --yes --threads 4      # read threads per load, passed to geoframe load_ard as pool for units loaded unchunked; for units loaded in chunks it is the dask worker count (load_ard refuses pool with chunks); the cap, the bytes report and the results are unchanged; exits 2 before any search if load_ard has no pool parameter (needs geospatial-framework feature/load-ard-pool)
 accu-tracker s2 run --yes --memory-gb 4     # memory budget per load, default 4.0: a unit whose estimated peak exceeds it loads in dask chunks (never under the 512 px COG block, at most --threads workers), a unit under it loads unchunked, and a unit that cannot fit one 512 px chunk is refused (exit 2 before any search); `s2 estimate --memory-gb` prints the largest unit's expected peak, chunk edge, workers and extra-read factor; all of these are estimates, not measurements
-accu-tracker s2 estimate --subject offsets --full   # the same budget and memory plan for every current WA offset site that is not fund-only and has a curated polygon; fetches nothing
+accu-tracker s2 estimate --subject offsets --full   # the same budget and memory plan for every current WA offset site that is not fund-only and has a curated polygon; fetches nothing; also prints the ring, offset_site, offset_ring and offset_site + offset_ring lines for the 500 m ring and the `ring ` memory lines
 accu-tracker s2 run --subject offsets --full --yes  # measures those sites with the same engine (extent offset_site) and writes curated/offset_vegetation_trend.parquet and reports/offset_s2_bytes_<UTC>.csv; curated/vegetation_trend.parquet is not touched
+accu-tracker s2 run --subject offsets --ring --full --yes  # measures the 500 m ring around each site (extent offset_ring) and writes curated/offset_ring_vegetation_trend.parquet and reports/offset_ring_s2_bytes_<UTC>.csv; the site and ACCU results files are not touched; not run until the owner decides
 ```
 
 The data root is `~/data/accu-tracker` (override with `ACCU_TRACKER_DATA`). Nothing downloads

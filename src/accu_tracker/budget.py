@@ -139,6 +139,15 @@ class Estimate:
     def over_cap(self) -> bool:
         return self.total_bytes > self.cap_bytes
 
+    def brief(self, label: str) -> str:
+        """One line: projects, load units, blocks and download against the cap."""
+        verdict = "OVER CAP" if self.over_cap else "within cap"
+        return (
+            f"{label}: projects {self.project_count}, load units {self.unit_count}, "
+            f"blocks {self.blocks:,}, estimated download {format_gib(self.total_bytes)} "
+            f"(cap {self.cap_bytes / 1024**3:.1f} GiB, {verdict})"
+        )
+
     def summary(self) -> str:
         cap_gb = self.cap_bytes / 1024**3
         verdict = "OVER CAP" if self.over_cap else "within cap"

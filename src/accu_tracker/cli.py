@@ -10,6 +10,9 @@ chunk at one worker inside ``--memory-gb``, or ``--threads`` above 1 with a ``lo
 has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 ``--subject offsets`` runs the same engine on current WA offset sites and writes
 ``curated/offset_vegetation_trend.parquet`` instead of the ACCU results file.
+``s2 estimate --subject offsets`` also prints the site, ring and combined estimate lines for
+the 500 m context ring, reading local data only. ``s2 run --subject offsets --ring`` measures
+the ring instead of the site and writes ``curated/offset_ring_vegetation_trend.parquet``.
 ``monthly --offsets`` exits 4 when an offsets step fails.
 ``site preview-data`` copies an export's manifest and the files it names into ``site/data``.
 """
@@ -260,7 +263,8 @@ def build_parser() -> argparse.ArgumentParser:
             default="accu",
             help="accu is WA ACCU projects (the default); offsets is current WA offset sites "
             "from marts.dim_offset that are not fund-only and have a curated polygon, with "
-            "results in curated/offset_vegetation_trend.parquet",
+            "results in curated/offset_vegetation_trend.parquet; s2 estimate with offsets also "
+            "prints the ring, offset_site, offset_ring and combined lines for the 500 m ring",
         )
         selection = sub.add_mutually_exclusive_group()
         selection.add_argument("--sample", type=int, default=20, help="stratified sample size")
@@ -321,6 +325,15 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="rerun only the project-years recorded as failed, replacing their rows, "
                 "and skip everything else; still needs --yes",
+            )
+            sub.add_argument(
+                "--ring",
+                action="store_true",
+                help="with --subject offsets, measure the 500 m ring around each selected site "
+                "(buffered in EPSG:3577, minus every offset polygon, extent offset_ring) instead "
+                "of the site, and write curated/offset_ring_vegetation_trend.parquet and "
+                "reports/offset_ring_s2_bytes_<UTC>.csv; the site results are not read or "
+                "written; still needs --yes",
             )
     return parser
 
@@ -615,47 +628,99 @@ def _refusal_message(
 
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     offsets = args.subject == "offsets"
-    out = paths.offset_vegetation_trend if offsets else paths.vegetation_trend
-    projects = _select_projects(args, paths)
-    units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
+    if getattr(args, "ring", False) and not offsets:
+        print("error: --ring needs --subject offsets", file=sys.stderr)
+        return 2
+    ring_run = offsets and getattr(args, "ring", False)
+    sites = _select_projects(args, paths)
+    rings: list[s2_trend.Project] = []
+    if offsets and (args.command == "estimate" or ring_run):
+        wanted = {site.project_id for site in sites}
+        site_order = {site.project_id: i for i, site in enumerate(sites)}
+        rings = sorted(
+            (
+                ring
+                for ring in s2_trend.load_offset_subset(paths, extent=s2_trend.EXTENT_OFFSET_RING)
+                if ring.project_id in wanted
+            ),
+            key=lambda ring: site_order[ring.project_id],
+        )
+    projects = rings if ring_run else sites
+    if ring_run:
+        out = paths.offset_ring_vegetation_trend
+    elif offsets:
+        out = paths.offset_vegetation_trend
+    else:
+        out = paths.vegetation_trend
+    site_units = [unit for project in sites for unit in s2_trend.project_load_units(project)]
+    ring_units = [unit for project in rings for unit in s2_trend.project_load_units(project)]
+    units = ring_units if ring_run else site_units
     options = {
         "block_px": args.block_size,
         "years": args.years,
         "observations": args.observations,
         "cap_gb": args.cap_gb,
-        "project_count": len(projects),
     }
     # s2_trend.run loads one load unit at a time and builds them with the same function
     # (project_load_units, so the same extent geometry and default buffer): the per-unit
     # estimate is the footprint the cap guards.
-    estimate = budget.estimate(units, **options)
+    estimate = budget.estimate(units, **options, project_count=len(projects))
     print(estimate.summary())
     if offsets:
         print(f"subject: offsets, results to {out}")
-        print(f"extent: {len(projects)} {s2_trend.EXTENT_OFFSET_SITE}")
+        extent = s2_trend.EXTENT_OFFSET_RING if ring_run else s2_trend.EXTENT_OFFSET_SITE
+        print(f"extent: {len(projects)} {extent}")
     else:
         n_cea = sum(p.extent == s2_trend.EXTENT_CEA for p in projects)
         print(f"extent: {n_cea} cea, {len(projects) - n_cea} project_area")
-    memory = budget.MemoryBudget.from_gb(args.memory_gb, block_px=args.block_size)
-    plans = [
-        (
-            unit,
-            budget.plan_unit(
-                s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
-                observations=args.observations,
-                threads=args.threads,
-                memory=memory,
-            ),
+    if offsets and (args.command == "estimate" or ring_run):
+        site_est = budget.estimate(site_units, **options, project_count=len(sites))
+        ring_est = budget.estimate(ring_units, **options, project_count=len(rings))
+        both_est = budget.estimate([*site_units, *ring_units], **options, project_count=len(sites))
+        print(
+            f"ring: {s2_trend.RING_WIDTH_M:g} m around each {s2_trend.EXTENT_OFFSET_SITE} "
+            "polygon, buffered in EPSG:3577, minus every offset polygon; "
+            f"{len(sites) - len(rings)} of {len(sites)} sites have no ring"
         )
-        for unit in units
-    ]
+        print(site_est.brief(s2_trend.EXTENT_OFFSET_SITE))
+        print(ring_est.brief(s2_trend.EXTENT_OFFSET_RING))
+        print(both_est.brief(f"{s2_trend.EXTENT_OFFSET_SITE} + {s2_trend.EXTENT_OFFSET_RING}"))
+    memory = budget.MemoryBudget.from_gb(args.memory_gb, block_px=args.block_size)
+
+    def plan_units(
+        unit_list: Sequence[LoadUnit],
+    ) -> list[tuple[LoadUnit, budget.UnitMemoryPlan]]:
+        return [
+            (
+                unit,
+                budget.plan_unit(
+                    s2_trend.grid_bounds(unit.geometry, unit.crs_epsg),
+                    observations=args.observations,
+                    threads=args.threads,
+                    memory=memory,
+                ),
+            )
+            for unit in unit_list
+        ]
+
+    observations_note = f"the configured --observations {args.observations}"
+    plans = plan_units(units)
     for line in budget.memory_summary_lines(
         [(_unit_name(unit), plan) for unit, plan in plans],
         memory,
-        observations_note=f"the configured --observations {args.observations}",
+        observations_note=observations_note,
     ):
         print(line)
     if args.command == "estimate":
+        if rings:
+            ring_plans = plan_units(ring_units)
+            ring_lines = budget.memory_summary_lines(
+                [(_unit_name(unit), plan) for unit, plan in ring_plans],
+                memory,
+                observations_note=observations_note,
+            )[1:]
+            for line in ring_lines:
+                print(f"ring {line}")
         return 0
     if not args.yes:
         print(DOWNLOAD_GATE_MESSAGE, file=sys.stderr)
@@ -677,7 +742,10 @@ def _s2(args: argparse.Namespace, paths: Paths) -> int:
         except s2_trend.PoolUnsupported as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    prefix = "offset_s2_bytes" if offsets else "s2_bytes"
+    if ring_run:
+        prefix = "offset_ring_s2_bytes"
+    else:
+        prefix = "offset_s2_bytes" if offsets else "s2_bytes"
     metering = s2_trend.Metering(
         counter=s2_trend.gdal_network_counter(),
         block_size=s2_trend.read_cog_block_size,

@@ -74,3 +74,13 @@ def test_offset_vegetation_trend_sits_beside_the_accu_file(tmp_path: Path) -> No
     paths = Paths(root=tmp_path)
     assert paths.offset_vegetation_trend == tmp_path / "curated" / "offset_vegetation_trend.parquet"
     assert paths.offset_vegetation_trend != paths.vegetation_trend
+
+
+def test_offset_ring_vegetation_trend_has_its_own_file(tmp_path: Path) -> None:
+    paths = Paths(root=tmp_path)
+    assert (
+        paths.offset_ring_vegetation_trend
+        == tmp_path / "curated" / "offset_ring_vegetation_trend.parquet"
+    )
+    assert paths.offset_ring_vegetation_trend != paths.offset_vegetation_trend
+    assert paths.offset_ring_vegetation_trend != paths.vegetation_trend

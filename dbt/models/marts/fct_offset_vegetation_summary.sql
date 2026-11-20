@@ -115,6 +115,8 @@ activity as (
             as has_no_valid_pixels,
         max(pixel_count) filter (where status = 'ok') as pixel_count
     from {{ source('raw', 'offset_vegetation_trend') }}
+    -- site rows only, so ring rows (`offset_ring`) never count as activity
+    where extent = 'offset_site'
     group by 1
 
 ),

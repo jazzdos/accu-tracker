@@ -113,6 +113,37 @@ def test_estimate_flags_the_cap() -> None:
     assert "OVER CAP" in over.summary()
 
 
+def test_brief_is_one_line_with_the_cap_verdict() -> None:
+    within = budget.Estimate(
+        project_count=3,
+        unit_count=4,
+        blocks=12,
+        block_px=512,
+        years=10,
+        observations_per_window=25,
+        total_bytes=4 * 1024**3,
+        cap_bytes=10 * 1024**3,
+    )
+    assert within.brief("offset_site") == (
+        f"offset_site: projects 3, load units 4, blocks 12, "
+        f"estimated download {budget.format_gib(4 * 1024**3)} (cap 10.0 GiB, within cap)"
+    )
+    over = budget.Estimate(
+        project_count=5,
+        unit_count=6,
+        blocks=1234,
+        block_px=512,
+        years=10,
+        observations_per_window=25,
+        total_bytes=12 * 1024**3,
+        cap_bytes=10 * 1024**3,
+    )
+    assert over.brief("offset_ring") == (
+        f"offset_ring: projects 5, load units 6, blocks 1,234, "
+        f"estimated download {budget.format_gib(12 * 1024**3)} (cap 10.0 GiB, OVER CAP)"
+    )
+
+
 def test_summary_states_block_size_cap_and_approximation() -> None:
     result = budget.estimate([_unit("A", (0, 0, 10, 10))], project_count=1)
     text = result.summary()

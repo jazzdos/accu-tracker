@@ -97,6 +97,25 @@ def test_load_reads_the_offsets_results_file(paths: Paths) -> None:
         con.close()
 
 
+def test_load_does_not_read_the_ring_results_file(paths: Paths) -> None:
+    write_vegetation_parquet(paths.offset_vegetation_trend, OFFSET_VEGETATION_CSV)
+    ring = pd.read_csv(
+        OFFSET_VEGETATION_CSV, dtype={"project_id": str, "item_ids": str, "failure": str}
+    )
+    ring["extent"] = "offset_ring"
+    for column in ("window_start", "window_end", "run_at"):
+        ring[column] = pd.to_datetime(ring[column])
+    ring.to_parquet(paths.offset_ring_vegetation_trend, index=False)
+    expected = len(pd.read_csv(OFFSET_VEGETATION_CSV))
+    load_tables(paths)
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        assert _count(con, "raw.offset_vegetation_trend") == expected
+        assert _count(con, "raw.offset_vegetation_trend where extent = 'offset_ring'") == 0
+    finally:
+        con.close()
+
+
 def test_load_without_the_results_file_creates_an_empty_table(paths: Paths) -> None:
     assert not paths.offset_vegetation_trend.exists()
     counts = load_tables(paths)
