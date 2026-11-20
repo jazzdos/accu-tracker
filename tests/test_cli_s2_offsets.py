@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from accu_tracker import s2_trend
+from accu_tracker import budget, s2_trend
 from accu_tracker.cli import DOWNLOAD_GATE_MESSAGE, build_parser, main
 from accu_tracker.config import Paths
 from tests.s2_offsets_fakes import grid_load, one_item_search
@@ -227,3 +227,180 @@ def test_offsets_subject_without_curated_geometry_fails_cleanly(
     root = str(warehouse.root)
     assert main(["--data-root", root, "s2", "estimate", "--subject", "offsets", "--full"]) == 1
     assert "curate offsets" in capsys.readouterr().err
+
+
+def _estimate_for(projects: list[s2_trend.Project], count: int) -> budget.Estimate:
+    units = [unit for project in projects for unit in s2_trend.project_load_units(project)]
+    return budget.estimate(
+        units,
+        block_px=budget.DEFAULT_BLOCK_PX,
+        years=list(budget.YEARS),
+        observations=budget.ASSUMED_OBS_PER_WINDOW,
+        cap_gb=budget.DEFAULT_CAP_GB,
+        project_count=count,
+    )
+
+
+def test_offsets_estimate_sample_prints_site_and_ring_lines_without_network(
+    offsets_warehouse: Paths,
+    no_network: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    root = offsets_warehouse.root
+    before = _listing(root)
+    sites = s2_trend.stratified_sample(s2_trend.load_offset_subset(offsets_warehouse), 3)
+    ids = {site.project_id for site in sites}
+    rings = [
+        ring
+        for ring in s2_trend.load_offset_subset(
+            offsets_warehouse, extent=s2_trend.EXTENT_OFFSET_RING
+        )
+        if ring.project_id in ids
+    ]
+    site_est = _estimate_for(sites, len(sites))
+    ring_est = _estimate_for(rings, len(rings))
+    both_est = _estimate_for([*sites, *rings], len(sites))
+    assert both_est.blocks == site_est.blocks + ring_est.blocks
+    assert ring_est.blocks > 0
+    assert (
+        main(["--data-root", str(root), "s2", "estimate", "--subject", "offsets", "--sample", "3"])
+        == 0
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert site_est.brief("offset_site") in lines
+    assert ring_est.brief("offset_ring") in lines
+    assert both_est.brief("offset_site + offset_ring") in lines
+    assert (
+        "ring: 500 m around each offset_site polygon, buffered in EPSG:3577, "
+        "minus every offset polygon; 0 of 3 sites have no ring"
+    ) in lines
+    assert "projects: 3" in lines
+    assert "extent: 3 offset_site" in lines
+    assert any(line.startswith("ring load units: ") for line in lines)
+    assert _listing(root) == before
+
+
+def test_accu_estimate_prints_no_ring_lines(
+    warehouse: Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--data-root", str(warehouse.root), "s2", "estimate", "--only", "EOP100754"]
+    assert main(args) == 0
+    for line in capsys.readouterr().out.splitlines():
+        assert not line.startswith(("ring", "offset_ring"))
+
+
+def _fake_s2_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = s2_trend.run
+    monkeypatch.setattr(
+        s2_trend, "run", functools.partial(real_run, search=one_item_search, load=grid_load)
+    )
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: lambda: 0)
+    monkeypatch.setattr(s2_trend, "read_cog_block_size", lambda item: (1024, 1024))
+
+
+def test_offsets_site_run_builds_no_rings(
+    offsets_warehouse: Paths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    shutil.copytree(offsets_warehouse.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+
+    def no_rings(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("rings must not be built")
+
+    monkeypatch.setattr(s2_trend, "offset_ring_geometries", no_rings)
+    _fake_s2_run(monkeypatch)
+    args = ["--data-root", str(paths.root), "s2", "run", "--subject", "offsets", "--full"]
+    assert main([*args, "--yes", "--years", "2021"]) == 0
+    for line in capsys.readouterr().out.splitlines():
+        assert not line.startswith(("ring", "offset_ring"))
+
+
+def test_ring_run_writes_the_ring_file_and_leaves_the_site_and_accu_files_alone(
+    offsets_warehouse: Paths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    shutil.copytree(offsets_warehouse.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+    before = {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in (paths.offset_vegetation_trend, paths.vegetation_trend)
+        if path.exists()
+    }
+    _fake_s2_run(monkeypatch)
+    args = ["--data-root", str(paths.root), "s2", "run", "--subject", "offsets", "--ring", "--full"]
+    assert main([*args, "--yes", "--years", "2021"]) == 0
+    frame = pd.read_parquet(paths.offset_ring_vegetation_trend)
+    assert set(frame["extent"]) == {"offset_ring"}
+    assert set(frame["project_id"].astype(str)) == OFFSET_IDS
+    assert set(frame["status"]) == {"ok"}
+    for path, (content, mtime) in before.items():
+        assert path.read_bytes() == content
+        assert path.stat().st_mtime_ns == mtime
+    reports = list(paths.reports.glob("offset_ring_s2_bytes_*.csv"))
+    assert len(reports) == 1
+    assert re.fullmatch(r"offset_ring_s2_bytes_\d{8}T\d{6}Z\.csv", reports[0].name)
+    assert list(paths.reports.glob("offset_s2_bytes_*.csv")) == []
+    out = capsys.readouterr().out
+    ring_path = paths.offset_ring_vegetation_trend
+    assert "extent: 9 offset_ring" in out
+    assert f"subject: offsets, results to {ring_path}" in out
+    assert f"wrote 9 project-year rows to {ring_path}" in out
+
+
+def test_ring_run_passes_the_ring_output_path(
+    offsets_warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_run(paths: Paths, projects: Any, years: Any, **kwargs: Any) -> int:
+        seen.update(kwargs)
+        seen["projects"] = projects
+        return 3
+
+    monkeypatch.setattr(s2_trend, "gdal_network_counter", lambda: lambda: 0)
+    monkeypatch.setattr(s2_trend, "run", fake_run)
+    args = ["--data-root", str(offsets_warehouse.root), "s2", "run", "--subject", "offsets"]
+    assert main([*args, "--only", "900001", "--ring", "--yes"]) == 0
+    assert seen["out"] == offsets_warehouse.offset_ring_vegetation_trend
+    assert {p.extent for p in seen["projects"]} == {"offset_ring"}
+    assert [p.project_id for p in seen["projects"]] == ["900001"]
+
+
+def test_ring_needs_the_offsets_subject(
+    warehouse: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    assert main(["--data-root", str(warehouse.root), "s2", "run", "--ring", "--yes"]) == 2
+    assert "--ring needs --subject offsets" in capsys.readouterr().err
+
+
+def test_ring_run_without_yes_exits_2_and_writes_nothing(
+    offsets_warehouse: Paths,
+    no_network: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(s2_trend, "run", _no_run)
+    before = _listing(offsets_warehouse.root)
+    root = str(offsets_warehouse.root)
+    args = ["--data-root", root, "s2", "run", "--subject", "offsets", "--ring", "--full"]
+    assert main(args) == 2
+    assert DOWNLOAD_GATE_MESSAGE in capsys.readouterr().err
+    assert _listing(offsets_warehouse.root) == before
+
+
+def test_ring_is_not_an_estimate_option() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "estimate", "--ring"])
+    assert exc.value.code == 2

@@ -30,6 +30,10 @@ Extent: a project's vegetation geometry is the union of its CEA polygons (``cura
 where one exists, and its project-area polygon otherwise; ``Project.extent`` and the ``extent``
 column of every row record which (``cea`` or ``project_area``). The offsets subject
 (``load_offset_subset``) masks to the curated offset polygon and records extent ``offset_site``.
+The V4 context ring (``load_offset_subset(extent=EXTENT_OFFSET_RING)``) is the offset polygon
+buffered by ``RING_WIDTH_M`` in EPSG:3577 minus every offset polygon; its rows record extent
+``offset_ring`` and live in their own file, ``curated/offset_ring_vegetation_trend.parquet``,
+never in the site file.
 
 ``gdal_network_counter`` and ``read_cog_block_size`` are what ``s2 run`` uses to print measured
 bytes beside the estimate and the first item's block size; the GDAL statistics are read through
@@ -43,6 +47,7 @@ import ctypes
 import ctypes.util
 import inspect
 import json
+import math
 import os
 import random
 import sys
@@ -92,6 +97,12 @@ FAMILIES = ("environmental plantings", "plantation forestry", "other vegetation"
 EXTENT_PROJECT_AREA = "project_area"
 EXTENT_CEA = "cea"
 EXTENT_OFFSET_SITE = "offset_site"
+EXTENT_OFFSET_RING = "offset_ring"
+# Ring width in EPSG:3577 metres, approved by the owner on 2026-11-20 (story st-b15f).
+RING_WIDTH_M = 500.0
+# Segments per quarter circle. At 500 m a chord sags at most 500 * (1 - cos(pi/64)) = 0.60 m
+# inside the true arc, under the 1 m tolerance, where the default 8 sags 2.4 m.
+RING_QUAD_SEGS = 16
 OFFSET_FUNDS = "Offset funds"
 STATUS_OK = "ok"
 STATUS_FAILED = "failed"
@@ -231,7 +242,8 @@ class Project:
     ``geometry`` is the extent geometry (the CEA union or the project-area polygon, named by
     ``extent``) in ``geometry_crs``. ``area_ha`` stays the project-area hectares whichever
     extent is used. For an offset site the geometry is the curated offset polygon and
-    ``area_ha`` is the computed area in EPSG:3577.
+    ``area_ha`` is the computed area in EPSG:3577. For an offset ring the geometry is the ring
+    in EPSG:3577 (``geometry_crs`` 3577) and ``area_ha`` is its area in hectares.
     """
 
     project_id: str
@@ -261,7 +273,8 @@ class TrendRow:
     row, ``pixel_count`` the pixels inside the extent and ``valid_pixels`` those with an
     annual median, pooled over every load unit. ``observation_count`` counts distinct
     acquisition times over the loads. Offset rows go to ``curated/offset_vegetation_trend.parquet``
-    with extent ``offset_site``.
+    with extent ``offset_site``; ring rows go to ``curated/offset_ring_vegetation_trend.parquet``
+    with extent ``offset_ring``, their geometry in EPSG:3577.
 
     ``status`` is ``ok`` or ``failed``. A failed row has null statistics, zero counts and
     ``failure`` set to ``unit_id=error_class`` entries joined by ``;`` (the unit id is its
@@ -447,19 +460,84 @@ def _latest_offsets_geometry(paths: Paths) -> Path:
     return files[-1]
 
 
-def load_offset_subset(paths: Paths) -> list[Project]:
+def offset_ring_geometries(
+    offsets: gpd.GeoSeries,
+    offset_ids: Sequence[str],
+    *,
+    width_m: float = RING_WIDTH_M,
+) -> gpd.GeoSeries:
+    """The context ring of each id in ``offset_ids``, in EPSG:3577 (metres).
+
+    ``offsets`` holds every offset polygon in the source CRS, EPSG:7844 (asserted), and is
+    projected to the operation CRS EPSG:3577 (asserted), where ``width_m`` is in metres.
+    EPSG:3577 is equal-area, not equidistant, so the width is nominal (``RING_QUAD_SEGS``
+    keeps buffer arcs within 1 m of the true circle). The ring of an offset is its polygon
+    buffered by ``width_m`` minus every offset polygon that touches that buffer: its own
+    site and every other offset in ``offsets``, fund-only ones included, so a ring never
+    covers any offset. A ring with no area left is an empty polygon. The result is indexed
+    by ``offset_id`` in the order of ``offset_ids``.
+    """
+    if not math.isfinite(width_m) or width_m <= 0:
+        raise ValueError(f"width_m must be finite and above 0, got {width_m}")
+    expect_epsg(offsets.crs, STORAGE_EPSG)
+    projected = offsets.to_crs(epsg=AREA_EPSG)
+    expect_epsg(projected.crs, AREA_EPSG)
+    polygons = projected.values
+    tree = shapely.STRtree(polygons)
+    rings: list[BaseGeometry] = []
+    for offset_id in offset_ids:
+        site = projected.loc[offset_id]
+        outer = shapely.buffer(site, width_m, quad_segs=RING_QUAD_SEGS)
+        hits = tree.query(outer, predicate="intersects")
+        cover = shapely.union_all(polygons[hits])
+        parts = [
+            part
+            for part in shapely.get_parts(shapely.difference(outer, cover))
+            if part.geom_type == "Polygon" and not part.is_empty
+        ]
+        if not parts:
+            rings.append(shapely.Polygon())
+        elif len(parts) == 1:
+            rings.append(parts[0])
+        else:
+            rings.append(shapely.MultiPolygon(parts))
+    result = gpd.GeoSeries(
+        rings, index=pd.Index(list(offset_ids), name="offset_id"), crs=f"EPSG:{AREA_EPSG}"
+    )
+    expect_epsg(result.crs, AREA_EPSG)
+    return result
+
+
+def load_offset_subset(
+    paths: Paths,
+    *,
+    extent: str = EXTENT_OFFSET_SITE,
+    ring_width_m: float = RING_WIDTH_M,
+) -> list[Project]:
     """Current offsets in ``marts.dim_offset`` that are not fund-only and have a polygon.
 
-    The latest curated offsets geometry file is found first, before any DuckDB access, so a
-    warehouse without curated offsets raises ``FileNotFoundError``. The file is read in
-    EPSG:7844 (asserted) and must hold one row per ``offset_id``, otherwise ``ValueError``
-    names it. The current rows of ``marts.dim_offset`` (``is_current``) are read in
-    ``offset_id`` order and a fund-only type (``is_fund_only_type``) or an offset with no
-    geometry row is left out. Each record has ``project_id`` the offset id, ``method_family``
-    the cleaned offset type, ``registration_year`` the year of ``decision_date`` (None for the
-    2100-01-01 placeholder), ``area_ha`` the computed area in EPSG:3577, the offset polygon
-    as ``geometry`` in EPSG:7844 and extent ``offset_site``.
+    ``extent`` is ``offset_site`` (default) or ``offset_ring``; any other value raises
+    ``ValueError`` before a file is read. The latest curated offsets geometry file is found
+    first, before any DuckDB access, so a warehouse without curated offsets raises
+    ``FileNotFoundError``. The file is read in EPSG:7844 (asserted) and must hold one row per
+    ``offset_id``, otherwise ``ValueError`` names it. The current rows of ``marts.dim_offset``
+    (``is_current``) are read in ``offset_id`` order and a fund-only type
+    (``is_fund_only_type``) or an offset with no geometry row is left out. Each record has
+    ``project_id`` the offset id, ``method_family`` the cleaned offset type and
+    ``registration_year`` the year of ``decision_date`` (None for the 2100-01-01
+    placeholder).
+
+    For ``offset_site`` the record has ``area_ha`` the computed area in EPSG:3577, the offset
+    polygon as ``geometry`` in EPSG:7844 and extent ``offset_site``. For ``offset_ring`` the
+    selection and order are the same, but ``geometry`` is the ring from
+    ``offset_ring_geometries`` (``ring_width_m`` metres, built against every polygon in the
+    geometry file) in EPSG:3577, ``area_ha`` is the ring area in hectares and the extent is
+    ``offset_ring``; an offset whose ring is empty is left out.
     """
+    if extent not in (EXTENT_OFFSET_SITE, EXTENT_OFFSET_RING):
+        raise ValueError(
+            f"extent must be {EXTENT_OFFSET_SITE!r} or {EXTENT_OFFSET_RING!r}, got {extent!r}"
+        )
     path = _latest_offsets_geometry(paths)
     frame = gpd.read_parquet(path, columns=["offset_id", "computed_area_ha", "geometry"])
     expect_epsg(frame.crs, STORAGE_EPSG)
@@ -474,18 +552,39 @@ def load_offset_subset(paths: Paths) -> list[Project]:
         ).fetchall()
     finally:
         con.close()
+    selected = [
+        (offset_id, offset_type, year)
+        for offset_id, offset_type, year in rows
+        if not is_fund_only_type(offset_type) and offset_id in frame.index
+    ]
+    if extent == EXTENT_OFFSET_SITE:
+        return [
+            Project(
+                project_id=offset_id,
+                method_family=offset_type,
+                registration_year=None if year is None else int(year),
+                area_ha=float(frame.at[offset_id, "computed_area_ha"]),
+                geometry=frame.at[offset_id, "geometry"],
+                geometry_crs=STORAGE_EPSG,
+                extent=EXTENT_OFFSET_SITE,
+            )
+            for offset_id, offset_type, year in selected
+        ]
+    rings = offset_ring_geometries(
+        frame.geometry, [offset_id for offset_id, _, _ in selected], width_m=ring_width_m
+    )
     return [
         Project(
             project_id=offset_id,
             method_family=offset_type,
             registration_year=None if year is None else int(year),
-            area_ha=float(frame.at[offset_id, "computed_area_ha"]),
-            geometry=frame.at[offset_id, "geometry"],
-            geometry_crs=STORAGE_EPSG,
-            extent=EXTENT_OFFSET_SITE,
+            area_ha=float(rings.at[offset_id].area / 10_000),
+            geometry=rings.at[offset_id],
+            geometry_crs=AREA_EPSG,
+            extent=EXTENT_OFFSET_RING,
         )
-        for offset_id, offset_type, year in rows
-        if not is_fund_only_type(offset_type) and offset_id in frame.index
+        for offset_id, offset_type, year in selected
+        if not rings.at[offset_id].is_empty
     ]
 
 
@@ -1069,6 +1168,19 @@ def _pending_years(
     return [y for y in years if y not in done]
 
 
+def _check_ring_file(paths: Paths, projects: Sequence[Project], out: Path) -> None:
+    """Refuse a run that would mix ring and other rows, before anything is read or searched.
+
+    Ring projects go only to ``paths.offset_ring_vegetation_trend`` and that file takes only
+    ring projects, because ``run`` drops a project's rows at any other extent.
+    """
+    ring_file = paths.offset_ring_vegetation_trend
+    if any(p.extent == EXTENT_OFFSET_RING for p in projects) and out != ring_file:
+        raise ValueError(f"offset_ring projects must be written to {ring_file}, not {out}")
+    if out == ring_file and any(p.extent != EXTENT_OFFSET_RING for p in projects):
+        raise ValueError(f"{ring_file} takes only offset_ring projects")
+
+
 def run(
     paths: Paths,
     projects: Sequence[Project],
@@ -1102,7 +1214,9 @@ def run(
     are left untouched: a retry never drops or recomputes rows, so run without
     ``retry_failed`` first to move the project to the new extent. ``out`` is the results
     file; the offsets subject passes ``paths.offset_vegetation_trend``, so an offsets run
-    never reads or writes the ACCU file. The file is
+    never reads or writes the ACCU file. Projects with extent ``offset_ring`` must go to
+    ``paths.offset_ring_vegetation_trend`` and that file takes only them, otherwise
+    ``ValueError`` is raised before any read or search. The file is
     rewritten after each project so progress survives a dropped connection. The rewrite goes
     through a temp sibling file and an atomic rename, so a kill mid-write leaves the
     previous file whole.
@@ -1149,6 +1263,7 @@ def run(
         require_pool(load_fn)
     if out is None:
         out = paths.vegetation_trend
+    _check_ring_file(paths, projects, out)
     table = with_trend_defaults(pd.read_parquet(out)) if out.exists() else None
     year_list = list(years)
     written: list[TrendRow] = []

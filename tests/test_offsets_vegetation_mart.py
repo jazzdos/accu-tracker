@@ -14,6 +14,7 @@ import pytest
 import yaml
 from scipy.stats import kendalltau, theilslopes
 
+from accu_tracker import export
 from accu_tracker.config import Paths
 from accu_tracker.snapshots import PROJECT_DIR, DbtError, run_dbt
 from tests.fixture_root import OFFSET_VEGETATION_CSV
@@ -657,3 +658,75 @@ def test_sensitivity_singular_test_passes_then_fails_on_a_duplicate_row(
         )
     with pytest.raises(DbtError):
         run_dbt(["test", "--select", SENSITIVITY_SINGULAR], paths=paths)
+
+
+def _rows(paths: Paths, sql: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        return con.execute(sql, params or []).fetchall()
+    finally:
+        con.close()
+
+
+def test_ring_rows_in_the_raw_table_change_no_site_mart_or_export(
+    offsets_warehouse: Paths, tmp_path: Path
+) -> None:
+    paths = _copy(offsets_warehouse, tmp_path)
+    with _writable(paths) as con:
+        con.execute(
+            """
+            insert into raw.offset_vegetation_trend by name
+            select * replace ('offset_ring' as extent, 1 - ndvi_median as ndvi_median)
+            from raw.offset_vegetation_trend
+            """
+        )
+        con.execute(
+            """
+            insert into raw.offset_vegetation_trend by name
+            select t.* replace (
+                o.offset_id as offset_id,
+                cast(2017 + r.k as bigint) as year,
+                'offset_ring' as extent,
+                'ok' as status,
+                null as failure,
+                0.2 + 0.05 * r.k as ndvi_median,
+                6 as observation_count,
+                5000 as pixel_count
+            )
+            from raw.offset_vegetation_trend t
+            cross join (values ('900009'), ('900008')) o(offset_id)
+            cross join range(6) r(k)
+            where t.offset_id = '900001' and t.status = 'ok' and t.extent <> 'offset_ring'
+              and t.year = (
+                  select min(year) from raw.offset_vegetation_trend
+                  where offset_id = '900001' and status = 'ok' and extent <> 'offset_ring'
+              )
+            """
+        )
+        ring_rows = con.execute(
+            "select count(*) from raw.offset_vegetation_trend where extent = 'offset_ring'"
+        ).fetchone()
+        ring_only = con.execute(
+            "select count(*) from raw.offset_vegetation_trend"
+            " where extent = 'offset_ring' and offset_id in ('900009', '900008')"
+        ).fetchone()
+    assert ring_rows is not None and ring_rows[0] > 0
+    assert ring_only is not None and ring_only[0] >= 12
+    run_dbt(["run", "--select", TREND, SUMMARY, SENSITIVITY], paths=paths)
+    run_dbt(["test", "--select", TREND, TREND_SINGULAR], paths=paths)
+
+    assert _read_summary(paths) == _read_summary(offsets_warehouse)
+    summary = _read_summary(paths)
+    assert summary["900009"]["no_trend_reason"] == "not_measured"
+    assert summary["900008"]["no_trend_reason"] == "no_valid_pixels"
+    assert _rows(paths, f"select distinct extent from marts.{TREND}") == [("offset_site",)]
+    queries: list[tuple[str, list[Any]]] = [
+        (f"select * exclude (run_at) from marts.{TREND} order by offset_id, year", []),
+        (export.OFFSET_TREND_QUERY, []),
+        (export.OFFSET_SENSITIVITY_QUERY, []),
+        (export.OFFSETS_FEATURES_QUERY + " order by s.offset_id", ["2026-11-15"]),
+    ]
+    for sql, params in queries:
+        built = _rows(paths, sql, params)
+        assert built, sql
+        assert built == _rows(offsets_warehouse, sql, params), sql

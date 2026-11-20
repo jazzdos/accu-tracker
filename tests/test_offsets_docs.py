@@ -218,6 +218,18 @@ def test_findings_has_one_st_26c2_row() -> None:
     assert EM_DASH not in rows[0]
 
 
+def test_findings_has_one_st_b15f_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-b15f |")
+    ]
+    assert len(rows) == 1
+    for name in ("crs-guard", "P-091", "EPSG:3577", "quad_segs"):
+        assert name in rows[0]
+    assert EM_DASH not in rows[0]
+
+
 MONTHLY_OFFSETS_STEPS = (
     "ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets"
 )
@@ -296,3 +308,17 @@ def test_readme_licences_name_the_offsets_licence() -> None:
     licences = text[text.index("## Licences") :]
     assert "DWER-078" in licences
     assert "CC BY-NC 4.0" in licences
+
+
+def test_readme_documents_the_offset_ring() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "offset_ring",
+        "offset_ring_vegetation_trend.parquet",
+        "--ring",
+        "offset_ring_s2_bytes_",
+        "500 m",
+        "EPSG:3577",
+        "s2 run --subject offsets --ring",
+    ):
+        assert name in text
