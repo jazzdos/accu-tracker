@@ -120,9 +120,35 @@ models:
           - accepted_values:
               values: ["new", "changed", "removed"]
   - name: fct_vegetation_summary
+    description: >-
+      One row per project with at least one year of enough clear observations (var
+      min_observations, 3). ndvi_slope_per_year is a Theil-Sen slope (median of pairwise slopes of
+      annual median NDVI) over the years at or after registration. The trend is tested with
+      Mann-Kendall over the same fitted years, with the macro the offsets summary uses, so the
+      ACCU and offsets pages mean the same by rising and falling. trend_class is rising or falling
+      when the two-sided p is below var offset_trend_alpha (0.10) and the Theil-Sen slope is
+      positive or negative, no_clear_trend when there are at least var offset_trend_min_years (4)
+      fitted years and neither holds, and not_tested below that. The p is exact, from the seed
+      mann_kendall_null, for 4 to 10 fitted years without ties; otherwise it is the tie-corrected
+      normal approximation without continuity correction. A project with no row here has no
+      measured years and is not_tested in the export.
     columns:
       - name: project_id
         tests: [unique, not_null]
+      - name: fitted_years
+        description: >-
+          Number of years the Theil-Sen slope and the Mann-Kendall test use; equals post_years.
+      - name: mk_p_value
+        description: >-
+          Two-sided Mann-Kendall p over the fitted years; null with fewer than
+          var offset_trend_min_years fitted years and 1.0 when the statistic S is 0.
+      - name: trend_class
+        description: >-
+          rising, falling, no_clear_trend or not_tested, by the same rule as the offsets summary.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["rising", "falling", "no_clear_trend", "not_tested"]
   - name: dim_offset
     description: >-
       Type-2 history per WA offset; one row per offset per tracked change, including a change in
@@ -420,8 +446,8 @@ models:
   - name: fct_offset_vegetation_summary
     description: >-
       One row per current offset in dim_offset, measured or not. slope_per_year is a Theil-Sen
-      slope (median of pairwise slopes of annual median NDVI), unlike the least-squares slope the
-      site map computes for ACCU projects. The series is the years at or after the decision year,
+      slope (median of pairwise slopes of annual median NDVI), the same estimator as
+      fct_vegetation_summary uses for ACCU projects. The series is the years at or after the decision year,
       or all years when there is no decision year (the placeholder date 2100-01-01 gives none);
       years with fewer than var min_observations (3) clear observations are dropped. The trend is
       tested with Mann-Kendall over the same fitted years. trend_class is rising or falling when

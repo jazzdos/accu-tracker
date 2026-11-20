@@ -16,12 +16,13 @@ vars:
   as_of: null
   # Clear observations an annual NDVI median needs to count towards a trend.
   min_observations: 3
-  # Mann-Kendall two-sided p below which a fitted offset trend is rising or falling. Read by
-  # models/marts/fct_offset_vegetation_summary.sql.
+  # Mann-Kendall two-sided p below which a fitted trend is rising or falling. Read by
+  # models/marts/fct_vegetation_summary.sql and models/marts/fct_offset_vegetation_summary.sql, so
+  # the ACCU and offsets pages use one cut-off.
   offset_trend_alpha: 0.10
-  # Fitted years an offset needs for a trend test; at least 4, because the exact table in
-  # seeds/offset_mann_kendall_null.csv starts at 4. Read by models/marts/fct_offset_vegetation_summary.sql
-  # and models/marts/fct_offset_trend_sensitivity.sql.
+  # Fitted years a project or offset needs for a trend test; at least 4, because the exact table
+  # in seeds/mann_kendall_null.csv starts at 4. Read by models/marts/fct_vegetation_summary.sql,
+  # models/marts/fct_offset_vegetation_summary.sql and models/marts/fct_offset_trend_sensitivity.sql.
   offset_trend_min_years: 4
   # Alphas the page method section re-classes the offsets at. Read by
   # models/marts/fct_offset_trend_sensitivity.sql.
@@ -94,4 +95,3 @@ snapshots:
 seeds:
   accu_tracker:
     +schema: seeds
-    +tags: ['offsets']

@@ -21,7 +21,7 @@ flowchart LR
   STG --> FCT["fct_issuance<br/>fct_project_area<br/>fct_register_changes<br/>missing_boundaries<br/>cea_outside_project"]
   DEA["DEA Sentinel-2 ARD<br/>(STAC + S3)"] -->|"geoframe.dea via<br/>accu-tracker s2 run"| VEG["vegetation_trend.parquet"]
   VEG --> DUCK
-  DUCK --> SUM["fct_vegetation_summary<br/>(Theil-Sen slope)"]
+  DUCK --> SUM["fct_vegetation_summary<br/>(Theil-Sen slope, Mann-Kendall class)"]
   DIM --> NB["notebooks/"]
   FCT --> NB
   SUM --> NB
@@ -177,8 +177,8 @@ per current offset in `marts.dim_offset`, measured or not, with the columns `off
 `mean_after`, `pixel_count`, `is_small_site`, `trend_class`, `no_trend_reason`, `offset_type`,
 `statutory_part` and `offset_bioregions`. `slope_per_year` is a Theil-Sen slope, the median of the pairwise slopes of the
 annual median NDVI, over the years at or after the decision year, or over all years when the offset
-has no decision year (the 2100-01-01 placeholder date). The site map computes a least-squares slope
-for ACCU projects, so the two slopes are not the same estimator. Years with fewer clear observations
+has no decision year (the 2100-01-01 placeholder date). `marts.fct_vegetation_summary` uses the
+same Theil-Sen slope and Mann-Kendall class for ACCU projects. Years with fewer clear observations
 than the dbt var `min_observations` (3) are dropped first. `mean_before` and `mean_after` are the
 means of the remaining years before and at or after the decision year, and each is null when that
 side has no years; an offset decided before 2018 has none before. `fitted_years` is the number of
@@ -212,6 +212,18 @@ was tested (at least `offset_trend_min_years` fitted years) and otherwise one of
 
 The dbt test `assert_one_offset_vegetation_summary_row_per_current_offset` checks that the summary
 has exactly one row per current offset in `marts.dim_offset`.
+
+`marts.fct_vegetation_summary` (ACCU projects, not tagged `offsets`) has the same three trend
+columns at the end: `fitted_years` (the post-registration years with enough observations, equal
+to `post_years`), `mk_p_value` and `trend_class` (`rising`, `falling`, `no_clear_trend` or
+`not_tested`). They follow the offsets rule exactly: the Mann-Kendall p below the dbt var
+`offset_trend_alpha` (0.10) on at least `offset_trend_min_years` (4) fitted years, with the
+Theil-Sen slope sign giving the direction. Both summaries call the one macro
+`mann_kendall_p_values` in `dbt/macros/mann_kendall.sql`, so the two pages mean the same by rising
+and falling. The ACCU build runs with `--exclude tag:offsets`, so the ACCU model reads a second,
+untagged seed `mann_kendall_null` (`dbt/seeds/mann_kendall_null.csv`, identical to the offsets
+seed and written by the same generator, with the test `assert_mann_kendall_null_is_complete`).
+A project with no row in the summary has no measured years and is `not_tested` in the export.
 
 `marts.fct_offset_trend_sensitivity` (tag `offsets`) has one row per method, parameter and
 `trend_class` with `offset_count`. The method `mann_kendall` uses the alphas in the dbt var
@@ -311,7 +323,7 @@ accu-tracker ingest cea --yes               # needs the marts for the subset; do
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
 accu-tracker offsets gpkg                    # one local GeoPackage (layers offsets, offset_accu_overlap, about) under reports/offsets/; never read by export or upload; needs curate offsets, load and dbt build first; --out PATH, --sources PATH
-accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), plus four WA offsets files (offsets GeoJSON, offset trend, offset overlap and offset trend sensitivity JSON; written only when the offsets row is redistribute_public true and the offsets marts and curated geometry exist, otherwise skipped with a printed reason and a `skipped.offsets` entry in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json; properties `project_id`, `name`, `method_family`, `changed` and the trend fields `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years` from `marts.fct_vegetation_summary`, with `not_tested` and null values for a project that has CEA-masked trend rows while the CEA row is not true) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), plus four WA offsets files (offsets GeoJSON, offset trend, offset overlap and offset trend sensitivity JSON; written only when the offsets row is redistribute_public true and the offsets marts and curated geometry exist, otherwise skipped with a printed reason and a `skipped.offsets` entry in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing
@@ -397,6 +409,27 @@ The suite builds the whole pipeline twice on a 20-project fixture (`tests/fixtur
 from the real register and boundaries, see `data/SOURCES.md`). CI runs the same gate plus the CLI
 on the fixture root (`.github/workflows/ci.yml`). The notebooks are generated by
 `python notebooks/make_notebooks.py`, committed without outputs, and never executed by the suite.
+
+## Trend class counts before and after
+
+`python -m accu_tracker.trend_class_counts` prints how many mapped WA projects fall in each ACCU
+vegetation trend class under the old rule (least-squares slope against a fixed 0.005 per year
+cut-off: rising, flat, falling, none) and under the Mann-Kendall rule the page now uses (rising,
+falling, no_clear_trend, not_tested), with the total and a transition table of the old class by
+the new class. It has two modes:
+
+```
+python -m accu_tracker.trend_class_counts --duckdb PATH [--withhold-cea] [--json]
+python -m accu_tracker.trend_class_counts --export DIR [--json]
+```
+
+`--duckdb` reads the warehouse (the same WA project set the export maps) and cross-checks the
+dbt `trend_class` of `marts.fct_vegetation_summary` against the Python class, reporting the number
+of mismatches (0 expected). `--export` reads `manifest.json` in an export directory and the
+`project-areas.geojson`, `trend-by-project.json` and `projects.parquet` files it names. The script
+is read-only: it opens DuckDB with `read_only=True`, only reads export files and writes nothing
+except stdout. It exits 2 with a message when a file or table is missing. Runs on real data belong
+to the owner's host operator; agents run it on the test fixtures only.
 
 ## Layout
 

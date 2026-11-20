@@ -1,7 +1,17 @@
 -- Theil-Sen slope (median of pairwise slopes) of the annual NDVI median per project over
 -- the years at or after registration, plus pre/post registration means. Years with fewer
 -- than var('min_observations') clear observations are dropped first.
+--
+-- trend_class is the same rule as the offsets summary (fct_offset_vegetation_summary), through
+-- the shared macros mann_kendall_p_values and offset_trend_class: rising or falling when the
+-- Mann-Kendall p is below var('offset_trend_alpha') on at least var('offset_trend_min_years')
+-- fitted years and the Theil-Sen slope is positive or negative, no_clear_trend otherwise, and
+-- not_tested below the minimum. fitted_years is post_years, the post-registration years with
+-- enough observations. A project with no row here has no measured years and is treated as
+-- not_tested by the export.
 {% set min_obs = var('min_observations', 3) %}
+{% set alpha = var('offset_trend_alpha', 0.10) %}
+{% set min_years = var('offset_trend_min_years', 4) %}
 
 with obs as (
 
@@ -48,6 +58,12 @@ slopes as (
 
 ),
 
+p_values as (
+
+    {{ mann_kendall_p_values('post', 'project_id', ref('mann_kendall_null'), min_years) }}
+
+),
+
 summary as (
 
     select
@@ -75,6 +91,10 @@ select
     s.ndvi_post_mean,
     sl.ndvi_slope_per_year,
     sl.pair_count,
-    s.post_years >= 3 as has_trend_coverage
+    s.post_years >= 3 as has_trend_coverage,
+    s.post_years as fitted_years,
+    p.mk_p_value,
+    {{ offset_trend_class('p.mk_p_value', 'sl.ndvi_slope_per_year', 's.post_years', alpha, min_years) }} as trend_class
 from summary s
 left join slopes sl using (project_id)
+left join p_values p using (project_id)
