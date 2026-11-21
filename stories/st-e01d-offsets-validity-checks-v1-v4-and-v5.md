@@ -7,7 +7,8 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-19
-updated: 2026-11-19
+updated: 2026-11-21
+parked_complexity: routine
 ---
 ## Description
 
@@ -18,3 +19,7 @@ Shared context:
 - Every framework touchpoint goes in `docs/research/framework-findings.md` in the same story.
 - Unpublished register fields (proponent, project_name, project_number) never go into git or a shareable output; outputs that carry them stay under the gitignored `outputs/` and data root.
 - Agents never run a Sentinel-2 download; `accu-tracker s2 run` needs `--yes` and Jarrod's decision.
+
+## Questions
+
+- 2026-11-21T07:37:42.017Z: Epic st-e01d is a container whose done condition needs your actions: the V1 hand check of the 20 listed offsets against the register viewer (st-e64b notebook, run on luminosity 2026-11-20), your QGIS labels for the V5 blind sample (st-c28f) before its accuracy can be computed, and the V4 leave-out or re-run decision that st-405f will park with. Its child st-405f is still open and is worked separately. Options: (a) keep this epic parked until V1 and V5 pass and V4 is decided, then a worker closes it with --allow-empty on your confirmation (as for st-b8dc); (b) close it on a different condition you name. Which?
