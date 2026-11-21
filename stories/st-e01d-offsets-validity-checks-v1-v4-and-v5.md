@@ -23,3 +23,7 @@ Shared context:
 ## Questions
 
 - 2026-11-21T07:37:42.017Z: Epic st-e01d is a container whose done condition needs your actions: the V1 hand check of the 20 listed offsets against the register viewer (st-e64b notebook, run on luminosity 2026-11-20), your QGIS labels for the V5 blind sample (st-c28f) before its accuracy can be computed, and the V4 leave-out or re-run decision that st-405f will park with. Its child st-405f is still open and is worked separately. Options: (a) keep this epic parked until V1 and V5 pass and V4 is decided, then a worker closes it with --allow-empty on your confirmation (as for st-b8dc); (b) close it on a different condition you name. Which?
+
+## Implementation Notes
+
+- 2026-11-21T14:40:44.996Z: Jarrod, 2026-11-21: closure option (a), the worker's recommended answer. The epic stays parked until V1 (his hand check of the 20 listed offsets) and V5 (his QGIS labels for the st-c28f blind sample, then its accuracy) pass; a worker then closes it with --allow-empty on his confirmation, as for st-b8dc. V4 is decided on st-405f: option (a), the 31 rings under land fraction 0.9 are left out of V4, with no re-run.

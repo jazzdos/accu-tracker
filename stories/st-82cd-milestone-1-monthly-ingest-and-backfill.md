@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-01
-updated: 2026-11-20
+updated: 2026-11-21
 parked_complexity: routine
 ---
 ## Description
@@ -38,6 +38,7 @@ Human steps (Jarrod, not stories):
 - 2026-11-12T03:11:23.335Z: Jarrod, 2026-11-12: closure option (b). A worker closes this epic with --allow-empty once Jarrod confirms its done condition is met. It stays parked until then.
 - 2026-11-18T06:42:11.879Z: 2026-11-18 ~14:10 AWST: Jarrod chose to wait for the unattended timer run of 2026-12-02 15:30 AEDT rather than accept the manual start of 2026-11-03 in its place. That run is also the first unattended run with --offsets (st-ab3d, approved 2026-11-18). Epic stays parked.
 - 2026-11-20T07:27:54.485Z: Owner, 2026-11-20: took the recommended option, wait. The epic stays parked until the 2026-12-02 timer run has fired unattended, Uptime Kuma has reported it and snap_project starts in 2024-04 with dbt tests passing; close it after that.
+- 2026-11-21T14:40:45.070Z: Jarrod, 2026-11-21: closure option (b), the worker's recommended answer. A worker closes this epic with --allow-empty once Jarrod confirms the three facts: the timer has run unattended, uptime-kuma reports that run, and snap_project starts in 2024-04 with dbt tests passing. The timer was installed 2026-11-03 and fires on the 2nd of each month at 04:30 UTC, so the first unattended run is 2026-12-02. It stays parked until then.
 
 ## Questions
 
