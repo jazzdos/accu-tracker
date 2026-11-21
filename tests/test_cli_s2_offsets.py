@@ -1,6 +1,7 @@
 """The ``--subject offsets`` option of ``accu-tracker s2 estimate`` and ``s2 run``."""
 
 import functools
+import json
 import re
 import shutil
 import socket
@@ -404,3 +405,107 @@ def test_ring_is_not_an_estimate_option() -> None:
     with pytest.raises(SystemExit) as exc:
         main(["s2", "estimate", "--ring"])
     assert exc.value.code == 2
+
+
+ABS_FIXTURE = Path(__file__).parent / "fixtures" / "abs-states" / "wa-response.json"
+ABS_AS_OF = "2026-11-21"
+
+
+def _ring_root(source: Paths, tmp_path: Path, *, east_edge: float | None = None) -> Paths:
+    """A copied fixture root with an ABS WA snapshot; ``east_edge`` cuts it to a western box."""
+    shutil.copytree(source.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+    target = paths.abs_states_dir / ABS_AS_OF / "wa-boundary.json"
+    target.parent.mkdir(parents=True)
+    if east_edge is None:
+        shutil.copyfile(ABS_FIXTURE, target)
+        return paths
+    response = json.loads(ABS_FIXTURE.read_text())
+    ring = [[113.0, -36.0], [113.0, -12.0], [east_edge, -12.0], [east_edge, -36.0], [113.0, -36.0]]
+    response["features"][0]["geometry"]["rings"] = [ring]
+    target.write_text(json.dumps(response))
+    return paths
+
+
+def test_ring_land_fraction_writes_one_file_without_network(
+    offsets_warehouse: Paths,
+    tmp_path: Path,
+    no_network: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = _ring_root(offsets_warehouse, tmp_path)
+    before = _listing(paths.root)
+    assert main(["--data-root", str(paths.root), "s2", "ring-land-fraction"]) == 0
+    after = _listing(paths.root)
+    old = {name for name, _, _ in before}
+    assert {name for name, _, _ in after} - old == {"curated/offset_ring_land_fraction.parquet"}
+    assert old <= {name for name, _, _ in after}
+    assert [row for row in before if row in after] == before
+    out = capsys.readouterr().out
+    assert (
+        "source CRS EPSG:7844, operation CRS EPSG:3577, area unit ha, "
+        f"boundary as_of {ABS_AS_OF}, ring width 500 m"
+    ) in out
+    assert "rings: 9, under 0.9: 0" in out
+    assert re.search(r"^sites under 0\.99 land fraction: 0 \(lowest 1\.0000\)$", out, re.M)
+    assert f"wrote {paths.offset_ring_land_fraction}" in out
+    assert len(s2_trend.read_ring_land_fractions(paths)) == 9
+
+
+def test_ring_land_fraction_lists_only_rings_under_the_threshold(
+    offsets_warehouse: Paths,
+    tmp_path: Path,
+    no_network: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = _ring_root(offsets_warehouse, tmp_path, east_edge=122.104)
+    argv = ["--data-root", str(paths.root), "s2", "ring-land-fraction", "--threshold", "0.9"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    table = s2_trend.read_ring_land_fractions(paths)
+    low = table[table["land_fraction"] < 0.9].sort_values("land_fraction", kind="stable")
+    assert 0 < len(low) < len(table)
+    assert f"under 0.9: {len(low)}" in out
+    rows = [line for line in out.splitlines() if re.fullmatch(r"\d+\s+\d\.\d{4}", line.strip())]
+    assert [line.split()[0] for line in rows] == list(low["offset_id"])
+    assert [line.split()[1] for line in rows] == [f"{x:.4f}" for x in low["land_fraction"]]
+    table_lines = out.split("land_fraction\n", 1)[1].strip().splitlines()
+    assert len(table_lines) == len(low)
+    assert all(re.fullmatch(r"\d+\s+\d\.\d{4}", line.strip()) for line in table_lines)
+    for word in ("proponent", "project_name", "project_number"):
+        assert word not in out
+
+
+@pytest.mark.parametrize("threshold", ["0", "1.5", "-0.1", "abc"])
+def test_ring_land_fraction_threshold_outside_0_to_1_is_a_usage_error(threshold: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["s2", "ring-land-fraction", "--threshold", threshold])
+    assert exc.value.code == 2
+
+
+def test_ring_land_fraction_accepts_a_threshold_of_one(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _ring_root(offsets_warehouse, tmp_path)
+    assert (
+        main(["--data-root", str(paths.root), "s2", "ring-land-fraction", "--threshold", "1"]) == 0
+    )
+    assert "rings: 9, under 1:" in capsys.readouterr().out
+
+
+def test_ring_land_fraction_without_a_boundary_names_the_ingest_command(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copytree(offsets_warehouse.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+    assert main(["--data-root", str(paths.root), "s2", "ring-land-fraction"]) == 1
+    captured = capsys.readouterr()
+    assert "ingest abs-states" in captured.err
+    assert not paths.offset_ring_land_fraction.exists()
+
+
+def test_ring_land_fraction_has_no_subject_or_yes() -> None:
+    args = build_parser().parse_args(["s2", "ring-land-fraction"])
+    assert args.threshold == s2_trend.LAND_FRACTION_THRESHOLD
+    assert not hasattr(args, "subject")
+    assert not hasattr(args, "yes")

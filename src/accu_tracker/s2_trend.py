@@ -33,7 +33,9 @@ column of every row record which (``cea`` or ``project_area``). The offsets subj
 The V4 context ring (``load_offset_subset(extent=EXTENT_OFFSET_RING)``) is the offset polygon
 buffered by ``RING_WIDTH_M`` in EPSG:3577 minus every offset polygon; its rows record extent
 ``offset_ring`` and live in their own file, ``curated/offset_ring_vegetation_trend.parquet``,
-never in the site file.
+never in the site file. The share of each ring that is land, against the ABS ASGS 2021 WA
+boundary, is a separate small file, ``curated/offset_ring_land_fraction.parquet`` (V4 joins it
+on ``offset_id``; ring rows stay extent ``offset_ring``).
 
 ``gdal_network_counter`` and ``read_cog_block_size`` are what ``s2 run`` uses to print measured
 bytes beside the estimate and the first item's block size; the GDAL statistics are read through
@@ -76,6 +78,7 @@ from rasterio.features import geometry_mask
 from shapely.geometry.base import BaseGeometry
 
 from accu_tracker import budget
+from accu_tracker.abs_states import latest_snapshot, read_wa_boundary
 from accu_tracker.boundaries import AREA_EPSG, STORAGE_EPSG
 from accu_tracker.budget import (
     ASSUMED_OBS_PER_WINDOW,
@@ -506,6 +509,118 @@ def offset_ring_geometries(
     )
     expect_epsg(result.crs, AREA_EPSG)
     return result
+
+
+LAND_FRACTION_THRESHOLD = 0.9
+RING_LAND_FRACTION_COLUMNS = (
+    "offset_id",
+    "ring_area_ha",
+    "land_area_ha",
+    "land_fraction",
+    "site_land_fraction",
+    "boundary_as_of",
+    "source_crs",
+    "operation_crs",
+    "area_unit",
+)
+
+
+def land_fractions(areas: gpd.GeoSeries, boundary: gpd.GeoDataFrame) -> pd.Series:
+    """Share of each polygon in ``areas`` that lies inside ``boundary``, as 0..1.
+
+    ``areas`` must be in the operation CRS EPSG:3577 and ``boundary`` in the source CRS
+    EPSG:7844 (both asserted); the boundary is projected to EPSG:3577 (asserted) and areas are
+    planar square metres there. The boundary's polygon parts go into an STRtree and each area
+    is intersected only with the parts the tree returns; the fraction is the area of the union
+    of those intersections over the area's own area, clipped to 0..1. An empty polygon gives
+    NaN. The result is a float Series named ``land_fraction`` indexed like ``areas``.
+    """
+    expect_epsg(areas.crs, AREA_EPSG)
+    expect_epsg(boundary.crs, STORAGE_EPSG)
+    projected = boundary.to_crs(epsg=AREA_EPSG)
+    expect_epsg(projected.crs, AREA_EPSG)
+    parts = shapely.get_parts(shapely.get_parts(projected.geometry.values))
+    tree = shapely.STRtree(parts)
+    fractions: list[float] = []
+    for geometry in areas.values:
+        if geometry is None or geometry.is_empty or geometry.area == 0:
+            fractions.append(math.nan)
+            continue
+        hits = tree.query(geometry, predicate="intersects")
+        if len(hits) == 0:
+            fractions.append(0.0)
+            continue
+        land = shapely.union_all(shapely.intersection(parts[hits], geometry))
+        fractions.append(min(1.0, max(0.0, float(land.area / geometry.area))))
+    return pd.Series(fractions, index=areas.index, name="land_fraction", dtype="float64")
+
+
+def ring_land_fraction_table(paths: Paths, *, ring_width_m: float = RING_WIDTH_M) -> pd.DataFrame:
+    """Land fraction of each V4 context ring, one row per ring offset sorted by ``offset_id``.
+
+    Source CRS EPSG:7844 (offset polygons and the boundary), operation CRS EPSG:3577, areas in
+    ha, fractions 0..1. The boundary is the newest ``raw/abs-states`` snapshot (ABS ASGS 2021
+    generalised states layer), cut to the WA state polygon only, so a ring that crosses into NT
+    or SA counts the other state as not land. ``land_fraction`` is the ring's share inside the
+    boundary; ``site_land_fraction`` is the same for the offset polygon itself, which is land,
+    so a value well under 1 means the generalised boundary sits inland of the true coast.
+    Columns are ``RING_LAND_FRACTION_COLUMNS``. Raises ``FileNotFoundError`` when no boundary
+    snapshot exists.
+    """
+    latest = latest_snapshot(paths)
+    if latest is None:
+        raise FileNotFoundError(
+            f"no ABS states boundary snapshot under {paths.abs_states_dir}; "
+            "run `accu-tracker ingest abs-states --yes` first"
+        )
+    as_of, snapshot_file = latest
+    boundary = read_wa_boundary(snapshot_file)
+    ring_projects = sorted(
+        load_offset_subset(paths, extent=EXTENT_OFFSET_RING, ring_width_m=ring_width_m),
+        key=lambda p: p.project_id,
+    )
+    ids = [p.project_id for p in ring_projects]
+    index = pd.Index(ids, name="offset_id")
+    rings = gpd.GeoSeries([p.geometry for p in ring_projects], index=index, crs=f"EPSG:{AREA_EPSG}")
+    wanted = set(ids)
+    site_projects = [p for p in load_offset_subset(paths) if p.project_id in wanted]
+    site_by_id = {p.project_id: p.geometry for p in site_projects}
+    sites = gpd.GeoSeries(
+        [site_by_id[offset_id] for offset_id in ids], index=index, crs=f"EPSG:{STORAGE_EPSG}"
+    ).to_crs(epsg=AREA_EPSG)
+    expect_epsg(sites.crs, AREA_EPSG)
+    ring_area_ha = rings.area / 10_000
+    ring_fraction = land_fractions(rings, boundary)
+    table = pd.DataFrame(
+        {
+            "offset_id": [str(i) for i in ids],
+            "ring_area_ha": ring_area_ha.to_numpy(),
+            "land_area_ha": (ring_fraction * ring_area_ha).to_numpy(),
+            "land_fraction": ring_fraction.to_numpy(),
+            "site_land_fraction": land_fractions(sites, boundary).to_numpy(),
+            "boundary_as_of": as_of,
+            "source_crs": f"EPSG:{STORAGE_EPSG}",
+            "operation_crs": f"EPSG:{AREA_EPSG}",
+            "area_unit": "ha",
+        },
+        columns=list(RING_LAND_FRACTION_COLUMNS),
+    )
+    return table.sort_values("offset_id").reset_index(drop=True)
+
+
+def write_ring_land_fractions(paths: Paths, table: pd.DataFrame) -> None:
+    """Write ``table`` to ``curated/offset_ring_land_fraction.parquet`` (atomic replace)."""
+    _write_results(table, paths.offset_ring_land_fraction)
+
+
+def read_ring_land_fractions(paths: Paths) -> pd.DataFrame:
+    """Read ``curated/offset_ring_land_fraction.parquet``; ``FileNotFoundError`` if absent."""
+    path = paths.offset_ring_land_fraction
+    if not path.exists():
+        raise FileNotFoundError(
+            f"no ring land fractions at {path}; run `accu-tracker s2 ring-land-fraction`"
+        )
+    return pd.read_parquet(path)
 
 
 def load_offset_subset(

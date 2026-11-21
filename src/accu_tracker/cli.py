@@ -13,6 +13,9 @@ has no ``pool`` parameter) and 3 when measured downloads reach ``--cap-gb``.
 ``s2 estimate --subject offsets`` also prints the site, ring and combined estimate lines for
 the 500 m context ring, reading local data only. ``s2 run --subject offsets --ring`` measures
 the ring instead of the site and writes ``curated/offset_ring_vegetation_trend.parquet``.
+``s2 ring-land-fraction [--threshold T]`` reads local data only, writes
+``curated/offset_ring_land_fraction.parquet`` and lists the rings whose share inside the ABS WA
+boundary is under T (default 0.9; no download, no ``--yes``).
 ``monthly --offsets`` exits 4 when an offsets step fails.
 ``site preview-data`` copies an export's manifest and the files it names into ``site/data``.
 """
@@ -71,6 +74,16 @@ def _positive_float(text: str) -> float:
         raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
     if not value > 0 or value == float("inf"):
         raise argparse.ArgumentTypeError(f"must be a positive number, got {text}")
+    return value
+
+
+def _unit_fraction(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0 < value <= 1:
+        raise argparse.ArgumentTypeError(f"must be above 0 and at most 1, got {text}")
     return value
 
 
@@ -255,6 +268,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     s2 = groups.add_parser("s2").add_subparsers(dest="command", required=True)
+    ring_land = s2.add_parser(
+        "ring-land-fraction",
+        help="share of each 500 m offset context ring inside the ABS WA boundary (local data)",
+    )
+    ring_land.add_argument(
+        "--threshold",
+        type=_unit_fraction,
+        default=s2_trend.LAND_FRACTION_THRESHOLD,
+        metavar="T",
+        help="list rings with a land fraction under T, above 0 and at most 1 (default %(default)s)",
+    )
     for command in ("estimate", "run"):
         sub = s2.add_parser(command)
         sub.add_argument(
@@ -626,7 +650,30 @@ def _refusal_message(
     return "\n".join(lines)
 
 
+def _ring_land_fraction(args: argparse.Namespace, paths: Paths) -> int:
+    table = s2_trend.ring_land_fraction_table(paths)
+    s2_trend.write_ring_land_fractions(paths, table)
+    threshold: float = args.threshold
+    low = table[table["land_fraction"] < threshold].sort_values("land_fraction", kind="stable")
+    sites = table["site_land_fraction"]
+    as_of = table["boundary_as_of"].iloc[0] if len(table) else "none"
+    print(
+        "source CRS EPSG:7844, operation CRS EPSG:3577, area unit ha, "
+        f"boundary as_of {as_of}, ring width {s2_trend.RING_WIDTH_M:g} m"
+    )
+    print(f"rings: {len(table)}, under {threshold:g}: {len(low)}")
+    print(f"sites under 0.99 land fraction: {int((sites < 0.99).sum())} (lowest {sites.min():.4f})")
+    print(f"wrote {paths.offset_ring_land_fraction}")
+    if len(low):
+        print("offset_id  land_fraction")
+        for offset_id, fraction in zip(low["offset_id"], low["land_fraction"], strict=True):
+            print(f"{offset_id}  {fraction:.4f}")
+    return 0
+
+
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
+    if args.command == "ring-land-fraction":
+        return _ring_land_fraction(args, paths)
     offsets = args.subject == "offsets"
     if getattr(args, "ring", False) and not offsets:
         print("error: --ring needs --subject offsets", file=sys.stderr)
