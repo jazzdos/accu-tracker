@@ -114,6 +114,10 @@ class Paths:
         return self.curated / "offset_ring_vegetation_trend.parquet"
 
     @property
+    def offset_ring_land_fraction(self) -> Path:
+        return self.curated / "offset_ring_land_fraction.parquet"
+
+    @property
     def cea_parquet(self) -> Path:
         return self.curated / "cea.parquet"
 
