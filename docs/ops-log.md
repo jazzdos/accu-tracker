@@ -225,3 +225,11 @@ what: Outcome of the two 2026-11-20 ring run entries above, on instance i-0cbc4e
 why: Records the outcome of the ring run, so the V4 ring results exist on luminosity and the temporary AWS resources are gone.
 backup path: none needed; nothing on luminosity was overwritten. The first root's pre-merge results file is kept in the tarball as offset_ring_vegetation_trend.w1-only.parquet.
 ```
+
+```text
+date: 2026-11-22
+host: luminosity, with the Mac
+what: Push main from the Mac to origin (bc0c5ac..6c9fed4), carrying st-4c92 (accu-tracker s2 ring-water, merged as 3204b34) and its board updates. The range has no site/ files, so site.yml does not run; ci.yml run 44989571311 is for 6c9fed4. On luminosity, checked before the pull: no accu-tracker or dbt process was running, accu-tracker.service was inactive, the timer's next run was Wed 2026-12-02 15:30 AEDT, and ~/projects/accu-tracker was clean at 143a265 with no stash. git pull --ff-only moved it from 143a265 to 6c9fed4; HEAD equals origin/main and git status is clean. accu-tracker s2 --help there lists ring-land-fraction and ring-water. Nothing else was run: no s2 ring-land-fraction yet, no load, dbt, export or upload, no unit file, timer, crontab, compose file or .env change, nothing installed or fetched.
+why: The owner approved the push and the luminosity pull on 2026-11-22, so that s2 ring-land-fraction (st-405f) and s2 ring-water (st-4c92) can run on luminosity; the owner chose V4 option (a) on st-4c92 the same day.
+backup path: none needed; a fast-forward pull of tracked code, and nothing under /mnt/data/accu-tracker changed.
+```
