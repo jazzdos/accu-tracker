@@ -16,6 +16,8 @@ the ring instead of the site and writes ``curated/offset_ring_vegetation_trend.p
 ``s2 ring-land-fraction [--threshold T]`` reads local data only, writes
 ``curated/offset_ring_land_fraction.parquet`` and lists the rings whose share inside the ABS WA
 boundary is under T (default 0.9; no download, no ``--yes``).
+``s2 ring-water [--threshold T]`` reads the ring results and the land-fraction file, lists the
+rings at or above T whose own NDVI reads as water, local data only, writes nothing.
 ``monthly --offsets`` exits 4 when an offsets step fails.
 ``site preview-data`` copies an export's manifest and the files it names into ``site/data``.
 """
@@ -278,6 +280,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=s2_trend.LAND_FRACTION_THRESHOLD,
         metavar="T",
         help="list rings with a land fraction under T, above 0 and at most 1 (default %(default)s)",
+    )
+    ring_water = s2.add_parser(
+        "ring-water",
+        help="offset context rings over inland water by their own NDVI, from local files only",
+    )
+    ring_water.add_argument(
+        "--threshold",
+        type=_unit_fraction,
+        default=s2_trend.LAND_FRACTION_THRESHOLD,
+        metavar="T",
+        help="rings with a land fraction under T are not listed, above 0 and at most 1 "
+        "(default %(default)s)",
     )
     for command in ("estimate", "run"):
         sub = s2.add_parser(command)
@@ -671,9 +685,33 @@ def _ring_land_fraction(args: argparse.Namespace, paths: Paths) -> int:
     return 0
 
 
+def _ring_water(args: argparse.Namespace, paths: Paths) -> int:
+    threshold: float = args.threshold
+    flagged = s2_trend.water_dominated_rings(paths, threshold=threshold)
+    print(
+        "source CRS EPSG:7844, operation CRS EPSG:3577, units NDVI unitless, land fraction 0 to 1"
+    )
+    print(
+        f"rule: land fraction at or above {threshold:g}, yearly ring NDVI median below "
+        f"{s2_trend.WATER_NDVI_CUTOFF:g} in at least {s2_trend.WATER_YEAR_SHARE:g} "
+        "of fitted years"
+    )
+    print(f"flagged rings: {len(flagged)}")
+    if len(flagged):
+        print("offset_id  land_fraction  fitted_years  low_years  median_ndvi")
+        for row in flagged.itertuples(index=False):
+            print(
+                f"{row.offset_id}  {row.land_fraction:.4f}  {row.fitted_years}  "
+                f"{row.low_years}  {row.median_ndvi:.4f}"
+            )
+    return 0
+
+
 def _s2(args: argparse.Namespace, paths: Paths) -> int:
     if args.command == "ring-land-fraction":
         return _ring_land_fraction(args, paths)
+    if args.command == "ring-water":
+        return _ring_water(args, paths)
     offsets = args.subject == "offsets"
     if getattr(args, "ring", False) and not offsets:
         print("error: --ring needs --subject offsets", file=sys.stderr)

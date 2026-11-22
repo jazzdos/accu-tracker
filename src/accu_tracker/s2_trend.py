@@ -623,6 +623,83 @@ def read_ring_land_fractions(paths: Paths) -> pd.DataFrame:
     return pd.read_parquet(path)
 
 
+WATER_NDVI_CUTOFF = 0.0
+WATER_YEAR_SHARE = 0.5
+WATER_FLAG_COLUMNS = (
+    "offset_id",
+    "land_fraction",
+    "fitted_years",
+    "low_years",
+    "low_share",
+    "median_ndvi",
+)
+
+
+def water_dominated_rings(
+    paths: Paths,
+    *,
+    threshold: float = LAND_FRACTION_THRESHOLD,
+    cutoff: float = WATER_NDVI_CUTOFF,
+    share: float = WATER_YEAR_SHARE,
+) -> pd.DataFrame:
+    """Offset context rings at or above the land-fraction threshold that read as water by NDVI.
+
+    Reads two local files only: ``curated/offset_ring_vegetation_trend.parquet`` and
+    ``curated/offset_ring_land_fraction.parquet``. It writes no file and does not open DuckDB.
+    A missing ring results file raises ``FileNotFoundError`` naming the file and
+    ``accu-tracker s2 run --subject offsets --ring``; a missing land-fraction file raises it
+    through ``read_ring_land_fractions``.
+
+    A ring's fitted years are its ring-extent rows with status ``ok`` (all rows when the file
+    has no ``status`` column) and a non-null ``ndvi_median``. Per ring, ``fitted_years`` counts
+    them, ``low_years`` counts those with ``ndvi_median`` strictly below ``cutoff``,
+    ``low_share`` is ``low_years / fitted_years`` and ``median_ndvi`` is the median of the
+    yearly ``ndvi_median`` values. The result joins to the land-fraction table on ``offset_id``
+    (inner, so a ring missing from either file is never listed) and keeps rings with
+    ``land_fraction >= threshold`` (rings under it are already in the land-fraction list) and
+    ``low_share >= share``.
+
+    Columns are ``WATER_FLAG_COLUMNS``, sorted by ``offset_id`` as a string with a fresh index;
+    ``offset_id`` is ``str``, the two year counts are ``int64`` and the rest ``float64``. NDVI is
+    unitless and ``land_fraction`` is 0..1. The source CRS (EPSG:7844) and operation CRS
+    (EPSG:3577) are fixed by the project and stated by the CLI, not stored per row.
+    """
+    ring_path = paths.offset_ring_vegetation_trend
+    if not ring_path.exists():
+        raise FileNotFoundError(
+            f"no ring results at {ring_path}; run `accu-tracker s2 run --subject offsets --ring`"
+        )
+    land = read_ring_land_fractions(paths)
+    results = pd.read_parquet(ring_path)
+    keep = (results["extent"] == EXTENT_OFFSET_RING) & results["ndvi_median"].notna()
+    if "status" in results.columns:
+        keep &= results["status"] == STATUS_OK
+    fitted = results.loc[keep, ["project_id", "ndvi_median"]].copy()
+    fitted["offset_id"] = fitted["project_id"].astype(str)
+    fitted["low"] = fitted["ndvi_median"] < cutoff
+    per_ring = fitted.groupby("offset_id").agg(
+        fitted_years=("ndvi_median", "size"),
+        low_years=("low", "sum"),
+        median_ndvi=("ndvi_median", "median"),
+    )
+    per_ring["low_share"] = per_ring["low_years"] / per_ring["fitted_years"]
+    land_table = land[["offset_id", "land_fraction"]].copy()
+    land_table["offset_id"] = land_table["offset_id"].astype(str)
+    joined = per_ring.reset_index().merge(land_table, on="offset_id", how="inner")
+    flagged = joined[(joined["land_fraction"] >= threshold) & (joined["low_share"] >= share)]
+    out = flagged.loc[:, list(WATER_FLAG_COLUMNS)].sort_values("offset_id").reset_index(drop=True)
+    return out.astype(
+        {
+            "offset_id": str,
+            "land_fraction": "float64",
+            "fitted_years": "int64",
+            "low_years": "int64",
+            "low_share": "float64",
+            "median_ndvi": "float64",
+        }
+    )
+
+
 def load_offset_subset(
     paths: Paths,
     *,
