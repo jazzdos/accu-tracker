@@ -6,7 +6,7 @@ epic: st-e01d
 priority: P3
 depends_on: []
 discovered_from: st-405f
-touches: [src/accu_tracker/s2_trend.py, src/accu_tracker/cli.py, docs/research/framework-findings.md]
+touches: [docs/research/framework-findings.md, src/accu_tracker/cli.py, src/accu_tracker/s2_trend.py, stories/st-4c92-flag-offset-rings-over-inland-water-befo.md, tests/conftest.py, tests/test_cli_s2_offsets.py, tests/test_s2_ring_water.py]
 exclusive: false
 created: 2026-11-21
 updated: 2026-11-22
@@ -54,6 +54,7 @@ A ring is flagged when: its land_fraction is at or above `LAND_FRACTION_THRESHOL
 
 - 2026-11-22T00:46:17.468Z: build-flow done (wf_f8c54f92-286): ruff check, ruff format and mypy src clean; pytest 1741 passed, 1 skipped. Committed 6be8740 on story/st-4c92. Next: the real list from luminosity inputs, read-only, then park.
 - 2026-11-22T00:49:05.266Z: Real list, 2026-11-22, from luminosity inputs copied read-only to a local data root (no accu-tracker process on luminosity; nothing written there; all four sha256 values match): curated/offset_ring_vegetation_trend.parquet (2,495,745 B, sha256 77d460ed5e8c..., written 2026-11-21), the 2026-11-20 ring-run bundle (dim_offset DuckDB and offsets geometry 2026-11-15, matching bundle.sha256) and raw/abs-states/2026-11-20/wa-boundary.json. s2 ring-land-fraction on that root gave 552 rings, 31 under 0.9, as in st-405f. s2 ring-water flagged 1 ring: offset 7192, land fraction 1.0000, 10 fitted years, 10 below 0, median NDVI -0.5700. Sensitivity: all 552 rings have 10 fitted years; of the 521 at or above 0.9, only 7192 has any yearly median below 0, so the cut-off and share are not close to deciding any other ring. Environment: the accu-tracker conda env's editable install points at the main checkout, so running the CLI from a worktree needs PYTHONPATH=<worktree>/src.
+- 2026-11-22T04:00:05.296Z: Jarrod, 2026-11-22: option (a). Offset 7192 leaves V4 as well, so V4 uses 520 of 552 rings: the 31 rings under land fraction 0.9 and 7192 (land fraction 1.0000, ring NDVI median below 0 in 10 of 10 fitted years) are left out, with no ring re-run or new download. The code on story/st-4c92 (6be8740) needs no change for this answer.
 
 ## Questions
 

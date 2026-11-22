@@ -7,7 +7,7 @@ depends_on: []
 touches: []
 exclusive: false
 created: 2026-11-19
-updated: 2026-11-21
+updated: 2026-11-22
 parked_complexity: routine
 ---
 ## Description
@@ -27,3 +27,4 @@ Shared context:
 ## Implementation Notes
 
 - 2026-11-21T14:40:44.996Z: Jarrod, 2026-11-21: closure option (a), the worker's recommended answer. The epic stays parked until V1 (his hand check of the 20 listed offsets) and V5 (his QGIS labels for the st-c28f blind sample, then its accuracy) pass; a worker then closes it with --allow-empty on his confirmation, as for st-b8dc. V4 is decided on st-405f: option (a), the 31 rings under land fraction 0.9 are left out of V4, with no re-run.
+- 2026-11-22T04:00:05.366Z: Jarrod, 2026-11-22, on st-4c92: option (a). Offset 7192 (water-dominated ring by its own NDVI) also leaves V4, so V4 uses 520 of 552 rings: the 31 under land fraction 0.9 and 7192 are left out.
