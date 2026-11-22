@@ -233,3 +233,11 @@ what: Push main from the Mac to origin (bc0c5ac..6c9fed4), carrying st-4c92 (acc
 why: The owner approved the push and the luminosity pull on 2026-11-22, so that s2 ring-land-fraction (st-405f) and s2 ring-water (st-4c92) can run on luminosity; the owner chose V4 option (a) on st-4c92 the same day.
 backup path: none needed; a fast-forward pull of tracked code, and nothing under /mnt/data/accu-tracker changed.
 ```
+
+```text
+date: 2026-11-22
+host: luminosity
+what: Run accu-tracker s2 ring-land-fraction and then the read-only accu-tracker s2 ring-water at ~/projects/accu-tracker f8e0351, with ACCU_TRACKER_DATA=/mnt/data/accu-tracker, the environment's bin first on PATH and PROJ_DATA set to its share/proj. Before the run no accu-tracker or dbt process was running and accu-tracker.service was inactive. Both exited 0 (01-ring-land-fraction.log, 02-ring-water.log). ring-land-fraction, against the ABS boundary snapshot raw/abs-states/2026-11-20, gave 552 rings, 31 under land fraction 0.9, and 4 sites under 0.99 (lowest 0.9552), as in st-405f, and wrote curated/offset_ring_land_fraction.parquet, which did not exist before (19,581 B, sha256 ae0e3e39e748a2e499e32c70e80ee9fe7af52913ca19e5b78849b67206b07768). ring-water flagged 1 ring, offset 7192 (land fraction 1.0000, 10 fitted years, 10 below 0, median NDVI -0.5700), as in st-4c92; the owner chose that day that it leaves V4 with the 31, so V4 uses 520 of 552 rings. curated/accu.duckdb (sha256 6fd68e08d6d7...) and curated/offset_ring_vegetation_trend.parquet (sha256 77d460ed5e8c...) are byte-identical before and after (00-curated-before.txt, 03-curated-after.txt); the land-fraction file is the only new file under curated/. No download, load, dbt, export or upload, no unit file, timer, crontab, compose file or .env change, nothing installed. Logs are in /mnt/data/accu-tracker/logs/2026-11-22-ring-land-fraction.
+why: The owner approved the run on 2026-11-22 after the push and pull entry above, so the V4 land fractions exist on luminosity beside the ring results.
+backup path: none needed; nothing was overwritten.
+```
