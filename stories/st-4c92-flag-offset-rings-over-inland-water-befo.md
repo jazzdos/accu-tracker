@@ -9,7 +9,7 @@ discovered_from: st-405f
 touches: [src/accu_tracker/s2_trend.py, src/accu_tracker/cli.py, docs/research/framework-findings.md]
 exclusive: false
 created: 2026-11-21
-updated: 2026-11-21
+updated: 2026-11-22
 ---
 
 ## Description
@@ -32,6 +32,25 @@ The st-405f land fraction (ring area inside the ABS WA boundary) catches sea but
 
 ## Implementation Plan
 
+## Verified against the worktree (/Users/jarrodbaker/Documents/accu-tracker/.worktrees/st-4c92, HEAD bc0c5ac, st-405f merged)
+
+Present and as the story says: `LAND_FRACTION_THRESHOLD = 0.9`, `RING_LAND_FRACTION_COLUMNS`, `land_fractions`, `ring_land_fraction_table`, `write_ring_land_fractions`, `read_ring_land_fractions` (s2_trend.py ~514-623); `Paths.offset_ring_land_fraction` and `Paths.offset_ring_vegetation_trend` (src/accu_tracker/config.py); `s2 ring-land-fraction` subcommand and `_ring_land_fraction` handler in src/accu_tracker/cli.py (parser ~line 270, dispatch in `_s2` ~line 675, `_unit_fraction` ~line 80); `main` turns `FileNotFoundError` into exit 1 plus stderr. Ring results rows carry `project_id` (= offset id), `year`, `extent` (`offset_ring`), `status` (`ok`/`failed`), `ndvi_median` (null on failed rows). The st-405f findings row is at docs/research/framework-findings.md line 148 (7 columns: Step, Framework says, What happened, Severity, Classification, Proposed change, Where). The `no_network` fixture exists only inside tests/test_cli_s2_offsets.py, not conftest, so step 1 moves it to tests/conftest.py so both new test files can use it. No prerequisite is missing.
+
+## Rule
+
+A ring is flagged when: its land_fraction is at or above `LAND_FRACTION_THRESHOLD` (rings under it are already in the st-405f list and are never listed here); and among its fitted years (ring rows with extent `offset_ring`, status `ok`, non-null `ndvi_median`), the share of years with `ndvi_median` strictly below `WATER_NDVI_CUTOFF` (0.0) is at least `WATER_YEAR_SHARE` (0.5). Rings with no fitted years, no ring-results rows, or no land-fraction row are not flagged. Local files only: curated/offset_ring_vegetation_trend.parquet and curated/offset_ring_land_fraction.parquet.
+
+## Steps
+
+1. tests/conftest.py: move the `no_network` fixture (monkeypatches socket.socket.connect, connect_ex, socket.create_connection to raise AssertionError("network")) out of tests/test_cli_s2_offsets.py into conftest; remove it and the now-unused `socket` import from the CLI test file. Proves nothing new; keeps existing tests green.
+2. src/accu_tracker/s2_trend.py, after `read_ring_land_fractions`: add constants `WATER_NDVI_CUTOFF = 0.0`, `WATER_YEAR_SHARE = 0.5`, `WATER_FLAG_COLUMNS`, and `water_dominated_rings(paths, *, threshold=LAND_FRACTION_THRESHOLD, cutoff=WATER_NDVI_CUTOFF, share=WATER_YEAR_SHARE) -> pd.DataFrame` (reads the two local parquet files only; raises FileNotFoundError naming `s2 run --subject offsets --ring` if the ring results are absent, and `read_ring_land_fractions` raises for the land-fraction file).
+3. tests/test_s2_ring_water.py (new): fixture test with hand-built frames written to a tmp Paths root: negative-median ring flagged; positive-median ring not flagged; ring with land fraction below the threshold and negative medians not listed; share boundary (exactly 0.5 flagged, below not); failed rows and null medians ignored; ring with no fitted years not flagged; non-ring extents ignored; all tests take `no_network`; a test proves the function does not touch the DuckDB or write any file (byte/mtime stamp of both parquet files and a directory listing before and after).
+4. src/accu_tracker/cli.py: add read-only `s2 ring-water [--threshold T]` that calls `water_dominated_rings` and prints a header with source CRS EPSG:7844, operation CRS EPSG:3577, units (NDVI unitless, land fraction 0..1), the rule, counts and a table of flagged offset ids; update the module docstring. Tests in tests/test_cli_s2_offsets.py: lists exactly the flagged ids, header strings present, no unpublished field names in output, exit 1 with a message naming the missing file, and `_listing` (path, size, mtime) of the whole data root, including accu.duckdb and curated parquet files, identical before and after, under `no_network`.
+5. docs/research/framework-findings.md: one new row after the st-405f row, same seven-column form, recording that the ABS land mask does not remove inland water (7192 reads land fraction 1.0000 with negative ring NDVI, about 1.9 km inside the boundary, likely Yalgorup lakes, unchecked) and the flag rule above. No real-data counts (the orchestrator adds the list when it parks the story).
+6. Verify in order: ruff check, ruff format --check, mypy src, pytest -q (conda env accu-tracker). The final AC (park with the real list from luminosity inputs) is the orchestrator's step after merge-ready code, not a build task.
+
 ## Implementation Notes
+
+- 2026-11-22T00:46:17.468Z: build-flow done (wf_f8c54f92-286): ruff check, ruff format and mypy src clean; pytest 1741 passed, 1 skipped. Committed 6be8740 on story/st-4c92. Next: the real list from luminosity inputs, read-only, then park.
 
 ## Questions
