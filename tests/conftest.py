@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import shutil
+import socket
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -113,3 +115,13 @@ def pipeline(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     for command in (["curate", "boundaries"], ["load"], ["dbt", "snapshot-all"], ["dbt", "build"]):
         assert main([*base, *command]) == 0, command
     return paths
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)

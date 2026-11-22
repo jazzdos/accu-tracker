@@ -4,7 +4,6 @@ import functools
 import json
 import re
 import shutil
-import socket
 from pathlib import Path
 from typing import Any
 
@@ -35,16 +34,6 @@ def _listing(root: Path) -> list[tuple[str, int, int]]:
         for p in root.rglob("*")
         if p.is_file()
     )
-
-
-@pytest.fixture
-def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("network")
-
-    monkeypatch.setattr(socket.socket, "connect", refuse)
-    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
-    monkeypatch.setattr(socket, "create_connection", refuse)
 
 
 def _no_run(*args: Any, **kwargs: Any) -> int:
@@ -506,6 +495,151 @@ def test_ring_land_fraction_without_a_boundary_names_the_ingest_command(
 
 def test_ring_land_fraction_has_no_subject_or_yes() -> None:
     args = build_parser().parse_args(["s2", "ring-land-fraction"])
+    assert args.threshold == s2_trend.LAND_FRACTION_THRESHOLD
+    assert not hasattr(args, "subject")
+    assert not hasattr(args, "yes")
+
+
+def _water_root(
+    source: Paths, tmp_path: Path, *, write_ring: bool = True, write_land: bool = True
+) -> Paths:
+    """A copied fixture root with hand-written ring results and land fractions."""
+    shutil.copytree(source.root, tmp_path / "root")
+    paths = Paths(root=tmp_path / "root")
+    if write_land:
+        fractions = {"900001": 1.0, "900002": 1.0, "900004": 0.5}
+        land = pd.DataFrame(
+            {
+                "offset_id": list(fractions),
+                "ring_area_ha": 100.0,
+                "land_area_ha": [f * 100 for f in fractions.values()],
+                "land_fraction": list(fractions.values()),
+                "site_land_fraction": 1.0,
+                "boundary_as_of": ABS_AS_OF,
+                "source_crs": "EPSG:7844",
+                "operation_crs": "EPSG:3577",
+                "area_unit": "ha",
+            },
+            columns=list(s2_trend.RING_LAND_FRACTION_COLUMNS),
+        )
+        s2_trend.write_ring_land_fractions(paths, land)
+    if write_ring:
+        medians = {
+            "900001": [-0.2, -0.3, -0.1, 0.2, -0.2],
+            "900002": [0.5, 0.6, 0.4, 0.5, 0.6],
+            "900004": [-0.2, -0.3, -0.1, 0.2, -0.2],
+        }
+        rows = [
+            {
+                "project_id": project_id,
+                "year": 2019 + i,
+                "extent": "offset_ring",
+                "status": "ok",
+                "ndvi_median": value,
+            }
+            for project_id, values in medians.items()
+            for i, value in enumerate(values)
+        ]
+        paths.offset_ring_vegetation_trend.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_parquet(paths.offset_ring_vegetation_trend, index=False)
+    return paths
+
+
+def _ring_water(paths: Paths, *extra: str) -> list[str]:
+    return ["--data-root", str(paths.root), "s2", "ring-water", *extra]
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_lists_the_flagged_ring_only(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path)
+    assert main(_ring_water(paths)) == 0
+    out = capsys.readouterr().out
+    assert (
+        "source CRS EPSG:7844, operation CRS EPSG:3577, units NDVI unitless, "
+        "land fraction 0 to 1" in out
+    )
+    assert (
+        "rule: land fraction at or above 0.9, yearly ring NDVI median below 0 "
+        "in at least 0.5 of fitted years" in out
+    )
+    assert "flagged rings: 1" in out
+    assert "offset_id  land_fraction  fitted_years  low_years  median_ndvi" in out
+    assert "900001  1.0000  5  4  -0.2000" in out
+    assert "900002" not in out
+    assert "900004" not in out
+    for word in ("proponent", "project_name", "project_number"):
+        assert word not in out
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_writes_nothing(offsets_warehouse: Paths, tmp_path: Path) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path)
+    duckdb_bytes = paths.duckdb.read_bytes()
+    before = _listing(paths.root)
+    assert main(_ring_water(paths)) == 0
+    assert _listing(paths.root) == before
+    assert paths.duckdb.read_bytes() == duckdb_bytes
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_with_no_flagged_rings_prints_no_table(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path)
+    ring = pd.read_parquet(paths.offset_ring_vegetation_trend)
+    ring["ndvi_median"] = ring["ndvi_median"].abs()
+    ring.to_parquet(paths.offset_ring_vegetation_trend, index=False)
+    assert main(_ring_water(paths)) == 0
+    out = capsys.readouterr().out
+    assert "flagged rings: 0" in out
+    assert "offset_id  land_fraction" not in out
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_without_ring_results_names_the_ring_run(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path, write_ring=False)
+    assert main(_ring_water(paths)) == 1
+    assert "s2 run --subject offsets --ring" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_without_land_fractions_names_ring_land_fraction(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path, write_land=False)
+    assert main(_ring_water(paths)) == 1
+    assert "ring-land-fraction" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_threshold_lowers_the_land_fraction_floor(
+    offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path)
+    assert main(_ring_water(paths, "--threshold", "0.3")) == 0
+    out = capsys.readouterr().out
+    assert "flagged rings: 2" in out
+    assert "900001" in out
+    assert "900004" in out
+    assert "land fraction at or above 0.3," in out
+
+
+@pytest.mark.usefixtures("no_network")
+def test_ring_water_threshold_of_zero_is_a_usage_error(
+    offsets_warehouse: Paths, tmp_path: Path
+) -> None:
+    paths = _water_root(offsets_warehouse, tmp_path)
+    with pytest.raises(SystemExit) as raised:
+        main(_ring_water(paths, "--threshold", "0"))
+    assert raised.value.code == 2
+
+
+def test_ring_water_has_no_subject_or_yes() -> None:
+    args = build_parser().parse_args(["s2", "ring-water"])
     assert args.threshold == s2_trend.LAND_FRACTION_THRESHOLD
     assert not hasattr(args, "subject")
     assert not hasattr(args, "yes")
