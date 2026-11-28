@@ -438,8 +438,10 @@ else:
 V5_LABEL_MD = """### Labelling protocol
 
 - Unit: the whole offset polygon in `v5-sample.gpkg`, layer `sample`.
-- Window: compare August to October imagery from the decision year (2017 when `decision_year`
-  is blank) to 2026, the NDVI trend window.
+- Window: compare August to October imagery from the later of the decision year and 2017
+  (2017 when `decision_year` is blank) to 2026, the years the NDVI trend is fitted over.
+  Sentinel-2 data start in 2017, so change before the window start is outside the map and does
+  not count.
 - Reference: imagery finer than Sentinel-2's 10 m with dates in that window, where available.
   Write the imagery used in `note`.
 - `label`: `rising` when vegetation cover visibly increased, `falling` when it visibly

@@ -11,6 +11,7 @@ import pyogrio
 import pytest
 import shapely
 
+from accu_tracker import budget
 from accu_tracker.config import DATA_ENV, DUCKDB_ENV, Paths
 from accu_tracker.export import OFFSET_WITHHELD_FIELDS
 
@@ -354,6 +355,20 @@ def test_markdown_has_the_estimate_section_in_order() -> None:
     assert -1 not in heads
     assert heads == sorted(heads)
     assert "Table 8" in markdown[heads[1]]
+
+
+def test_protocol_window_matches_the_sentinel_2_years() -> None:
+    nb = nbformat.read(NOTEBOOK, as_version=4)
+    protocol = next(
+        c.source
+        for c in nb.cells
+        if c.cell_type == "markdown" and c.source.startswith("### Labelling protocol")
+    )
+    items = [" ".join(item.split()) for item in protocol.split("\n- ")]
+    window = next(item for item in items if item.startswith("Window:"))
+    first, last = budget.YEARS[0], budget.YEARS[-1]
+    assert f"from the later of the decision year and {first}" in window, window
+    assert f"to {last}" in window, window
 
 
 def test_findings_record_the_v5_skill_and_notebook_touchpoints() -> None:
