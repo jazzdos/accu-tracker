@@ -249,3 +249,11 @@ what: Push main from the Mac to origin (8b2a253 onward, ending with this entry's
 why: The timer run of 2026-12-02 stopped at ingest register in all three attempts ("register header drifted": two new columns, Vegetation fuel type mapping file URL and Declaration statements), so December has no register, offsets or site update. The owner approved the push, the pull and the rerun on 2026-12-04. A manual start does not meet Milestone 1's done condition (st-82cd), which needs an unattended timer run; the next one is 2027-01-02 04:30 UTC.
 backup path: /mnt/data/accu-tracker/curated/accu.duckdb.bak-20261204 on luminosity. Raw snapshots are append-only and are not rewritten.
 ```
+
+```text
+date: 2026-12-04
+host: luminosity, with the Mac
+what: Second push and rerun of the day. The manual run of the entry above stored the 2026-11-23 register, then stopped at ckan metadata in all three attempts: data.gov.au had replaced the project-areas resource (new id e9c694c6-ec2b-44f9-9c3a-2dcad6cf35a9, name and format changed; the zip is byte-identical to the 2026-09-17 snapshot). Push main from the Mac to origin (7a35298 onward, ending with this entry's commit), carrying st-0991 (select the resource by its download file name, accu_projectareas.zip). On luminosity, check that no accu-tracker or dbt process runs, fast-forward ~/projects/accu-tracker from 7a35298 to that pushed head with git pull --ff-only, then start the monthly run once by hand with systemctl --user start --no-block accu-tracker.service. The unit is not edited (accu-tracker monthly --yes --publish --offsets).
+why: The owner chose on 2026-12-04 to select the resource by name rather than pin the new id, and approved the fix, push, pull and rerun.
+backup path: /mnt/data/accu-tracker/curated/accu.duckdb.bak-20261204 on luminosity, from the entry above; the first run stopped before load, so it still matches the live file (checked with cmp before this run). Raw snapshots are append-only.
+```
