@@ -241,3 +241,11 @@ what: Run accu-tracker s2 ring-land-fraction and then the read-only accu-tracker
 why: The owner approved the run on 2026-11-22 after the push and pull entry above, so the V4 land fractions exist on luminosity beside the ring results.
 backup path: none needed; nothing was overwritten.
 ```
+
+```text
+date: 2026-12-04
+host: luminosity, with the Mac
+what: Push main from the Mac to origin (8b2a253 onward, ending with this entry's commit), carrying st-4a5a (accept the 75-column register layout). On luminosity, check first that no accu-tracker or dbt process runs, copy /mnt/data/accu-tracker/curated/accu.duckdb to accu.duckdb.bak-20261204, fast-forward ~/projects/accu-tracker from f8e0351 to that pushed head with git pull --ff-only, then start the monthly run once by hand with systemctl --user start --no-block accu-tracker.service. The unit is not edited: ExecStart stays accu-tracker monthly --yes --publish --offsets, so a successful run exports and uploads the site data, then runs the offsets steps, and its ExecStartPost pushes OK to Uptime Kuma.
+why: The timer run of 2026-12-02 stopped at ingest register in all three attempts ("register header drifted": two new columns, Vegetation fuel type mapping file URL and Declaration statements), so December has no register, offsets or site update. The owner approved the push, the pull and the rerun on 2026-12-04. A manual start does not meet Milestone 1's done condition (st-82cd), which needs an unattended timer run; the next one is 2027-01-02 04:30 UTC.
+backup path: /mnt/data/accu-tracker/curated/accu.duckdb.bak-20261204 on luminosity. Raw snapshots are append-only and are not rewritten.
+```
