@@ -25,6 +25,7 @@ import re
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -49,7 +50,6 @@ REGISTER_ATTRIBUTION = (
 )
 CKAN_PACKAGE_ID = "4eac1209-869f-466f-b583-70ffded90a56"
 CKAN_PACKAGE_URL = f"https://data.gov.au/data/api/3/action/package_show?id={CKAN_PACKAGE_ID}"
-BOUNDARIES_RESOURCE_ID = "f696a1cb-be0c-42cc-8a2b-98d77f923f83"
 BOUNDARIES_LICENCE = "CC BY 4.0 (CKAN license_id cc-by-4.0)"
 BOUNDARIES_CRS = "EPSG:7844"
 BOUNDARIES_MEMBER = "ACCU_ProjectAreas.shp"
@@ -155,19 +155,39 @@ def validate_boundaries_bytes(data: bytes) -> None:
         raise ValueError(f"project areas zip has no {BOUNDARIES_MEMBER} member")
 
 
+def _download_file_name(url: object) -> str:
+    """Last path segment of ``url``, lower-cased; empty when ``url`` is not a string."""
+    if not isinstance(url, str):
+        return ""
+    return urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1].lower()
+
+
 def boundaries_resource(package: dict[str, object]) -> dict[str, str | None]:
-    """The project-areas zip resource from a CKAN ``package_show`` response."""
+    """The project-areas zip resource from a CKAN ``package_show`` response.
+
+    The resource is the one whose download url ends in ``accu_projectareas.zip``. data.gov.au
+    replaced it in November 2026 with a new id, name and format; only that file name stayed.
+    Raises ValueError unless exactly one resource matches.
+    """
     result = package.get("result")
     resources = result.get("resources", []) if isinstance(result, dict) else []
-    for resource in resources:
-        if isinstance(resource, dict) and resource.get("id") == BOUNDARIES_RESOURCE_ID:
-            return {
-                str(key): None if value is None else str(value) for key, value in resource.items()
-            }
-    raise ValueError(
-        f"CKAN package {CKAN_PACKAGE_ID} has no resource {BOUNDARIES_RESOURCE_ID}; "
-        "the dataset layout changed"
-    )
+    matches = [
+        resource
+        for resource in resources
+        if isinstance(resource, dict)
+        and _download_file_name(resource.get("url")) == BOUNDARIES_FILENAME.lower()
+    ]
+    if not matches:
+        raise ValueError(
+            f"CKAN package {CKAN_PACKAGE_ID} has no resource whose download file is "
+            f"{BOUNDARIES_FILENAME}; the dataset layout changed"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"CKAN package {CKAN_PACKAGE_ID} has {len(matches)} resources whose download file "
+            f"is {BOUNDARIES_FILENAME}; expected one"
+        )
+    return {str(key): None if value is None else str(value) for key, value in matches[0].items()}
 
 
 def existing_checksums(paths: Paths, dataset: Dataset) -> dict[str, str]:
