@@ -1,11 +1,11 @@
 """Register CSV layouts shared by ingest (validate before storing) and load (snake-case names).
 
-``REGISTER_COLUMNS`` is the canonical 73-column layout and fixes the column names. The register
-has changed layout over time, so ``REGISTER_LAYOUTS`` lists the five real header layouts seen in
-Internet Archive captures and the live register (56, 58, 65, 71 and 73 columns). A column that a
-historical layout lacks loads as null. ``HEADER_ALIASES`` covers the two columns that were later
-renamed. Captures may be cp1252 rather than UTF-8, and some are cut off mid-row, which
-``check_complete`` rejects.
+``REGISTER_COLUMNS`` is the canonical 75-column layout and fixes the column names. The register
+has changed layout over time, so ``REGISTER_LAYOUTS`` lists the six real header layouts seen in
+Internet Archive captures and the live register (56, 58, 65, 71, 73 and 75 columns). A column
+that a historical layout lacks loads as null. ``HEADER_ALIASES`` covers the two columns that
+were later renamed. Captures may be cp1252 rather than UTF-8, and some are cut off mid-row,
+which ``check_complete`` rejects.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ _BEFORE_ISSUANCE = {
     "Project Area(s), where the project is an area based offsets project": "project_areas",
     "Project Mapping File URL": "mapping_file_url",
     "Carbon Estimation Area mapping file URL": "cea_mapping_file_url",
+    "Vegetation fuel type mapping file URL": "vegetation_fuel_mapping_file_url",
     "Supplementary project information": "supplementary_information",
     "Model start date(s)": "model_start_dates",
     (
@@ -63,6 +64,7 @@ _BEFORE_ISSUANCE = {
     (
         "Conditional upon the written consent of relevant interest holders"
     ): "conditional_interest_holder_consent",
+    "Declaration statements": "declaration_statements",
     "Nominated Permanence Period, if applicable": "permanence_period",
     "Start date of permanence period, if applicable": "permanence_start",
     "Finish date of permanence period, if applicable": "permanence_finish",
@@ -99,7 +101,7 @@ REGISTER_COLUMNS: dict[str, str] = {
     **_NKACCU_YEARS,
     **_AFTER_ISSUANCE,
 }
-"""Canonical register CSV header (2026-10-20 layout, 73 columns, in file order) to column name.
+"""Canonical register CSV header (2026-11 layout, 75 columns, in file order) to column name.
 
 Historical layouts are derived from this order in ``REGISTER_LAYOUTS``."""
 
@@ -127,7 +129,8 @@ def _layout(absent: set[str], *aliases: str) -> tuple[str, ...]:
     return tuple(restored.get(c, c) for c in REGISTER_COLUMNS if c not in absent)
 
 
-_ABSENT_2025_11 = _fy_columns(2026)
+_ABSENT_2026_09 = {"Vegetation fuel type mapping file URL", "Declaration statements"}
+_ABSENT_2025_11 = _ABSENT_2026_09 | _fy_columns(2026)
 _ABSENT_2025_07 = (
     _ABSENT_2025_11
     | _fy_columns(2025)
@@ -179,9 +182,13 @@ REGISTER_LAYOUTS: dict[str, tuple[str, ...]] = {
     # 71 columns. Captures 20251111165018, 20251205212351, 20260313172254 and 20260710170421.
     # Absent, loading as null: KACCUs and NKACCUs Units Issued in Financial Year 2026/27.
     "2025-11": _layout(_ABSENT_2025_11),
-    # 73 columns, the canonical layout. Captures 20260927133953 and snapshot 2026-10-20.
-    # Nothing absent.
-    "2026-09": tuple(REGISTER_COLUMNS),
+    # 73 columns. Captures 20260927133953 and snapshot 2026-10-20. Absent, loading as null: the
+    # two columns layout 2026-11 added.
+    "2026-09": _layout(_ABSENT_2026_09),
+    # 75 columns, the canonical layout. Live register last modified 2026-11-23. Nothing absent.
+    # It adds Vegetation fuel type mapping file URL and Declaration statements, which every
+    # earlier layout also lacks.
+    "2026-11": tuple(REGISTER_COLUMNS),
 }
 """Real header layouts, oldest first. ``check_header`` accepts exactly these."""
 

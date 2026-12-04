@@ -36,7 +36,7 @@ def test_every_real_layout_is_accepted_and_mapped(row: list[str]) -> None:
 def test_layout_map_matches_the_real_headers() -> None:
     rows = _fixture_rows()
     assert [tuple(row) for row in rows] == list(REGISTER_LAYOUTS.values())
-    assert [len(row) for row in rows] == [56, 58, 65, 71, 73]
+    assert [len(row) for row in rows] == [56, 58, 65, 71, 73, 75]
 
 
 def test_renamed_columns_map_to_the_canonical_header() -> None:
@@ -55,6 +55,21 @@ def test_renamed_columns_map_to_the_canonical_header() -> None:
 def test_unknown_column_is_named() -> None:
     with pytest.raises(ValueError, match="Mystery column"):
         check_header([*REGISTER_LAYOUTS["2024-04"], "Mystery column"])
+
+
+def test_unknown_column_on_the_newest_layout_is_named() -> None:
+    columns = [*REGISTER_LAYOUTS["2026-11"], "Mystery column"]
+    with pytest.raises(ValueError, match=r"missing \[\], extra \['Mystery column'\]"):
+        check_header(columns)
+
+
+def test_newest_layout_is_the_previous_one_plus_two_columns() -> None:
+    added = {"Vegetation fuel type mapping file URL", "Declaration statements"}
+    newest = REGISTER_LAYOUTS["2026-11"]
+    assert newest == tuple(REGISTER_COLUMNS)
+    assert tuple(c for c in newest if c not in added) == REGISTER_LAYOUTS["2026-09"]
+    assert (newest.index("Vegetation fuel type mapping file URL") + 1) == 21
+    assert (newest.index("Declaration statements") + 1) == 29
 
 
 def test_renamed_key_column_names_both_sides() -> None:
