@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from accu_tracker.config import Paths
+from accu_tracker.config import BOUNDARIES_FILENAME, Paths
 from accu_tracker.ingest import (
-    BOUNDARIES_RESOURCE_ID,
     CKAN_PACKAGE_ID,
     CKAN_PACKAGE_URL,
     REGISTER_URL,
     as_of_from_headers,
+    boundaries_resource,
     http_fetch,
     ingest_boundaries,
     ingest_register,
@@ -53,7 +53,7 @@ PACKAGE = {
                 "last_modified": "2020-01-01T00:00:00",
             },
             {
-                "id": BOUNDARIES_RESOURCE_ID,
+                "id": "f696a1cb-be0c-42cc-8a2b-98d77f923f83",
                 "name": "ACCU Scheme Project Areas",
                 "url": "https://example.test/accu_projectareas.zip",
                 "last_modified": "2026-09-17T05:33:21.302579",
@@ -185,7 +185,7 @@ def test_boundaries_modes_leave_sources_md_byte_identical(paths: Paths, tmp_path
 
 
 def _resource_fetch(resource: dict[str, object]) -> object:
-    package = {"result": {"resources": [{"id": BOUNDARIES_RESOURCE_ID, **resource}]}}
+    package = {"result": {"resources": [{"id": "e9c694c6", **resource}]}}
 
     def fetch(url: str) -> tuple[bytes, dict[str, str]]:
         if url == CKAN_PACKAGE_URL:
@@ -201,7 +201,7 @@ def test_boundaries_null_last_modified_falls_back_to_metadata_then_fetch_date(
     sources = tmp_path / "SOURCES.md"
     fetch = _resource_fetch(
         {
-            "url": "https://example.test/a.zip",
+            "url": "https://example.test/accu_projectareas.zip",
             "last_modified": None,
             "metadata_modified": "2026-08-01T00:00:00",
         }
@@ -211,10 +211,93 @@ def test_boundaries_null_last_modified_falls_back_to_metadata_then_fetch_date(
 
     other = Paths(root=tmp_path / "other")
     other.ensure_layout()
-    fetch = _resource_fetch({"url": "https://example.test/a.zip", "last_modified": None})
+    fetch = _resource_fetch(
+        {"url": "https://example.test/accu_projectareas.zip", "last_modified": None}
+    )
     snapshot = ingest_boundaries(other, sources_md=sources, fetch=fetch, today="2026-10-29")  # type: ignore[arg-type]
     assert snapshot.as_of == "2026-10-29"
     assert [as_of for as_of, _ in other.boundary_snapshots()] == ["2026-10-29"]
+
+
+PACKAGE_PAGE = f"https://data.gov.au/data/dataset/{CKAN_PACKAGE_ID}"
+
+
+def _download_url(resource_id: str) -> str:
+    return f"{PACKAGE_PAGE}/resource/{resource_id}/download/{BOUNDARIES_FILENAME}"
+
+
+# The project-areas resource as package_show listed it on 2026-09-17 (beside a WMS link) and on
+# 2026-12-04, after data.gov.au replaced it; only the file name in the url stayed the same.
+RESOURCE_2026_09_17 = {
+    "id": "f696a1cb-be0c-42cc-8a2b-98d77f923f83",
+    "name": "ACCU Scheme Project Areas",
+    "format": "esri shapefile - zipped",
+    "url": _download_url("f696a1cb-be0c-42cc-8a2b-98d77f923f83"),
+}
+WMS_2026_09_17 = {
+    "id": "94cb091d-ac46-4079-b864-3a11063683b2",
+    "name": "Area-based Australian Carbon Credit Unit (ACCU) Scheme projects - Preview (WMS)",
+    "format": "WMS",
+    "url": "https://data.gov.au/geoserver/accu_project_mapping/wms?request=GetCapabilities",
+}
+RESOURCE_2026_12_04 = {
+    "id": "e9c694c6-ec2b-44f9-9c3a-2dcad6cf35a9",
+    "name": "accu_projectareas",
+    "format": "ZIP",
+    "url": _download_url("e9c694c6-ec2b-44f9-9c3a-2dcad6cf35a9"),
+}
+
+
+def _package(*resources: dict[str, str]) -> dict[str, object]:
+    return {"result": {"resources": list(resources)}}
+
+
+@pytest.mark.parametrize(
+    ("resources", "expected_id"),
+    [
+        ((WMS_2026_09_17, RESOURCE_2026_09_17), RESOURCE_2026_09_17["id"]),
+        ((RESOURCE_2026_12_04,), RESOURCE_2026_12_04["id"]),
+    ],
+    ids=["2026-09-17", "2026-12-04"],
+)
+def test_boundaries_resource_is_found_by_its_download_file_name(
+    resources: tuple[dict[str, str], ...], expected_id: str
+) -> None:
+    assert boundaries_resource(_package(*resources))["id"] == expected_id
+
+
+def test_boundaries_resource_file_name_ignores_case() -> None:
+    resource = {**RESOURCE_2026_12_04, "url": "https://example.test/download/ACCU_ProjectAreas.ZIP"}
+    assert boundaries_resource(_package(resource))["id"] == RESOURCE_2026_12_04["id"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.test/download?file=accu_projectareas.zip",
+        "https://example.test/accu_projectareas.zip/preview.csv",
+        "https://example.test/download/old_accu_projectareas.zip",
+    ],
+    ids=["query-string", "middle-segment", "longer-name"],
+)
+def test_boundaries_resource_needs_the_file_name_as_the_last_path_segment(url: str) -> None:
+    with pytest.raises(
+        ValueError, match="no resource whose download file is accu_projectareas.zip"
+    ):
+        boundaries_resource(_package({**RESOURCE_2026_12_04, "url": url}))
+
+
+def test_missing_boundaries_resource_names_the_file_and_package() -> None:
+    with pytest.raises(ValueError, match=CKAN_PACKAGE_ID) as caught:
+        boundaries_resource(_package(WMS_2026_09_17))
+    assert "accu_projectareas.zip" in str(caught.value)
+
+
+def test_two_boundaries_resources_are_refused() -> None:
+    with pytest.raises(
+        ValueError, match="2 resources whose download file is accu_projectareas.zip"
+    ):
+        boundaries_resource(_package(RESOURCE_2026_09_17, RESOURCE_2026_12_04))
 
 
 @pytest.mark.parametrize("bad", ["../../../escaped", "None", "2026-1-5", "20261020", ""])

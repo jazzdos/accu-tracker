@@ -13,7 +13,7 @@ import pytest
 
 from accu_tracker import cli, monthly
 from accu_tracker.config import Paths
-from accu_tracker.ingest import BOUNDARIES_RESOURCE_ID, CKAN_PACKAGE_URL, Fetch, Snapshot
+from accu_tracker.ingest import CKAN_PACKAGE_URL, Fetch, Snapshot
 from accu_tracker.monthly import (
     BUCKET_ENV,
     BUILD_MARKER,
@@ -63,7 +63,7 @@ def make_fetch(
             "result": {
                 "resources": [
                     {
-                        "id": BOUNDARIES_RESOURCE_ID,
+                        "id": "e9c694c6-ec2b-44f9-9c3a-2dcad6cf35a9",
                         "url": ZIP_URL,
                         "last_modified": last_modified,
                         "metadata_modified": metadata_modified,
