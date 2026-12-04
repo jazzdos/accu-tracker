@@ -31,8 +31,8 @@ def paths(tmp_path: Path) -> Paths:
     return paths
 
 
-def test_register_columns_cover_the_73_headers() -> None:
-    assert len(REGISTER_COLUMNS) == 73
+def test_register_columns_cover_the_75_headers() -> None:
+    assert len(REGISTER_COLUMNS) == 75
     assert list(REGISTER_COLUMNS)[:5] == [
         "Project Proponent",
         "Agent",
@@ -288,6 +288,7 @@ def test_every_known_layout_loads(paths: Paths) -> None:
         "2025-07": "2025-07-01",
         "2025-11": "2025-11-01",
         "2026-09": "2026-09-01",
+        "2026-11": "2026-11-01",
     }
     assert list(as_ofs) == list(REGISTER_LAYOUTS)
     for layout, as_of in as_ofs.items():
@@ -303,6 +304,26 @@ def test_every_known_layout_loads(paths: Paths) -> None:
         expected = None if layout in ("2024-04", "2024-10") else "n/a"
         rows = _snapshot_rows(paths, as_of, "project_id, agent")
         assert rows == [("EOP100754", expected)], layout
+
+
+def test_columns_added_in_2026_11_load_and_are_null_before(paths: Paths) -> None:
+    link = "https://example.invalid/declaration.pdf"
+    cells = {
+        "Project ID": "EOP100754",
+        "Date Project Registered": "14/01/2014",
+        "Declaration statements": link,
+    }
+    for layout, as_of in (("2026-09", "2026-09-01"), ("2026-11", "2026-11-01")):
+        header = REGISTER_LAYOUTS[layout]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerow([cells.get(column, "n/a") for column in header])
+        _write_register(paths, as_of, buffer.getvalue().encode("utf-8"))
+    load_all(paths)
+    columns = "project_id, vegetation_fuel_mapping_file_url, declaration_statements"
+    assert _snapshot_rows(paths, "2026-09-01", columns) == [("EOP100754", None, None)]
+    assert _snapshot_rows(paths, "2026-11-01", columns) == [("EOP100754", "n/a", link)]
 
 
 def test_vegetation_trend_ddl_matches_trend_row() -> None:
@@ -374,4 +395,4 @@ def test_absent_columns_name_what_each_layout_lacks(paths: Paths) -> None:
     assert {"agent", "crediting_period_end", "permanence_start", "project_suppressors"} <= set(
         absent["2024-04-12"]
     )
-    assert absent["2026-10-20"] == []
+    assert absent["2026-10-20"] == ["vegetation_fuel_mapping_file_url", "declaration_statements"]

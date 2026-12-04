@@ -35,7 +35,7 @@ CAPTURES = {
     BOUNDARY: ("2025-07", FIRST_FIXTURE),
     AFTER: ("2025-11", FIRST_FIXTURE),
     FIRST_FIXTURE: ("2026-09", FIRST_FIXTURE),
-    LATEST: ("2026-09", LATEST),
+    LATEST: ("2026-11", LATEST),
 }
 
 UNCHANGED = "EOP100636"
@@ -49,6 +49,11 @@ AGENT = "Agent"
 SUPPRESSORS = "Project suppressors, if applicable"
 PROPONENT = "Project Proponent"
 PERMANENCE_FINISH = "Finish date of permanence period, if applicable"
+VEGETATION_FUEL = "Vegetation fuel type mapping file URL"
+DECLARATION = "Declaration statements"
+DECLARATION_LINK = "https://example.invalid/declaration.pdf"
+# The register fixtures have 73 columns; layout 2026-11 adds these two.
+ADDED_IN_2026_11 = {VEGETATION_FUEL: "n/a", DECLARATION: "n/a"}
 
 # project id -> header -> cell, in every capture whose layout has the header
 EVERY_CAPTURE = {
@@ -64,6 +69,9 @@ EDITS = {
     BOUNDARY: {
         CHANGED_AFTER_BOUNDARY: {AGENT: "Earlier Agent"},
         FILLED_AFTER_BOUNDARY: {AGENT: "n/a"},
+    },
+    LATEST: {
+        UNCHANGED: {**EVERY_CAPTURE[UNCHANGED], DECLARATION: DECLARATION_LINK},
     },
 }
 # The two register fixtures give 24 rows; each of the five projects below adds one.
@@ -83,7 +91,7 @@ def _write_capture(dest: Path, as_of: str) -> None:
         writer = csv.writer(handle)
         writer.writerow(header)
         for row in rows:
-            cells = {**row, **edits.get(row["Project ID"], {})}
+            cells = {**ADDED_IN_2026_11, **row, **edits.get(row["Project ID"], {})}
             writer.writerow([cells[HEADER_ALIASES.get(column, column)] for column in header])
 
 
@@ -215,6 +223,15 @@ def test_only_the_tracked_model_holds_written_back_values(built: Built) -> None:
     assert _query(built, sql.format("staging.stg_register_tracked"), params) == [
         ("PF Olsen (Aus) Pty Ltd",)
     ]
+
+
+def test_staging_carries_the_2026_11_columns(built: Built) -> None:
+    sql = (
+        "select vegetation_fuel_mapping_file_url, declaration_statements "
+        "from staging.stg_register where project_id = ? and as_of = ?"
+    )
+    assert _query(built, sql, [UNCHANGED, date(2026, 10, 20)]) == [(None, None)]
+    assert _query(built, sql, [UNCHANGED, date(2026, 11, 20)]) == [(None, DECLARATION_LINK)]
 
 
 def test_raw_snapshot_files_are_unchanged(built: Built) -> None:
