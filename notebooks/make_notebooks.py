@@ -1199,9 +1199,13 @@ V4_SOURCES = """## Sources
   and ring NDVI series.
 - Australian Bureau of Statistics, ASGS Edition 3 (2021), States and Territories, licensed under
   Creative Commons Attribution 4.0 (CC BY 4.0), for the ring land fraction.
-- Meroni et al. (2017), Int. J. Appl. Earth Obs. Geoinf. 59, doi:10.1016/j.jag.2017.02.016, a
-  before-after control-impact comparison of NDVI against nearby control areas, which the ring
-  comparison follows in simpler form (cited only).
+- Meroni, M., Schucknecht, A., Fasbender, D., Rembold, F., Fava, F., Mauclaire, M., Goffner, D.,
+  Di Lucchio, L. M. and Leonardi, U. (2017), Remote sensing monitoring of land restoration
+  interventions in semi-arid environments with a before-after control-impact statistical design,
+  International Journal of Applied Earth Observation and Geoinformation 59, 42-52,
+  https://doi.org/10.1016/j.jag.2017.02.016 (cited only): a before-after control-impact
+  comparison of NDVI against nearby control areas, which the ring comparison follows in simpler
+  form.
 - Rows in this repo's `data/SOURCES.md` carry the URL, licence, fetch date, checksum and CRS of
   each file.
 """

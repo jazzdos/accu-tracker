@@ -140,7 +140,8 @@ def test_year_correlation_is_pearson_over_paired_years(
 
 def test_markdown_names_the_crs_the_ring_and_the_methods() -> None:
     nb = nbformat.read(NOTEBOOK, as_version=4)
-    text = "\n".join(c.source for c in nb.cells if c.cell_type == "markdown")
+    # Whitespace is collapsed so a needle may span a wrapped markdown line.
+    text = " ".join(" ".join(c.source for c in nb.cells if c.cell_type == "markdown").split())
     for needle in (
         "V4",
         "EPSG:7844",
@@ -153,6 +154,9 @@ def test_markdown_names_the_crs_the_ring_and_the_methods() -> None:
         "st-4c92",
         "CC BY-NC 4.0",
         "Creative Commons Attribution 4.0",
-        "10.1016/j.jag.2017.02.016",
+        "https://doi.org/10.1016/j.jag.2017.02.016",
+        "Remote sensing monitoring of land restoration interventions in semi-arid environments"
+        " with a before-after control-impact statistical design",
+        "International Journal of Applied Earth Observation and Geoinformation 59, 42-52",
     ):
         assert needle in text, needle
