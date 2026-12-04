@@ -23,6 +23,7 @@ from accu_tracker.s2_trend import (
     offset_ring_geometries,
     run,
 )
+from tests.fixture_root import clear_ring_results
 from tests.s2_offsets_fakes import grid_load, one_item_search
 
 SUBSET_IDS = [
@@ -43,7 +44,7 @@ TOL = 0.01
 
 def _copy_root(source: Paths, tmp_path: Path) -> Paths:
     shutil.copytree(source.root, tmp_path / "root")
-    return Paths(root=tmp_path / "root")
+    return clear_ring_results(Paths(root=tmp_path / "root"))
 
 
 def _read_latest(paths: Paths) -> gpd.GeoDataFrame:

@@ -67,6 +67,23 @@ create or replace table raw.vegetation_trend (
 OFFSET_VEGETATION_TREND_DDL = VEGETATION_TREND_DDL.replace(
     "raw.vegetation_trend", "raw.offset_vegetation_trend"
 ).replace("project_id varchar", "offset_id varchar")
+# Ring results (`extent = 'offset_ring'`) go to their own table with the same columns.
+OFFSET_RING_VEGETATION_TREND_DDL = OFFSET_VEGETATION_TREND_DDL.replace(
+    "raw.offset_vegetation_trend", "raw.offset_ring_vegetation_trend"
+)
+OFFSET_RING_LAND_FRACTION_DDL = """
+create or replace table raw.offset_ring_land_fraction (
+    offset_id varchar,
+    ring_area_ha double,
+    land_area_ha double,
+    land_fraction double,
+    site_land_fraction double,
+    boundary_as_of date,
+    source_crs varchar,
+    operation_crs varchar,
+    area_unit varchar
+)
+"""
 # Results written before pooling lack extent, load_units and valid_pixels; their rows came
 # from one whole-project load. Results written before failures were recorded lack status;
 # an old row with a null median (a pooled year with no items or no valid pixels) was a
@@ -278,29 +295,68 @@ def load_offset_accu_overlap(con: duckdb.DuckDBPyConnection, paths: Paths) -> in
     return _count(con, "raw.offset_accu_overlap")
 
 
+def _load_offset_trend_file(con: duckdb.DuckDBPyConnection, table: str, file: Path) -> None:
+    """Insert the trend results at ``file`` into ``table``, renaming project_id to offset_id."""
+    schema, name = table.split(".")
+    columns = [
+        row[0]
+        for row in con.sql(
+            "select column_name from information_schema.columns "
+            f"where table_schema = '{schema}' and table_name = '{name}' "
+            "order by ordinal_position"
+        ).fetchall()
+    ]
+    expected = ["project_id" if column == "offset_id" else column for column in columns]
+    present = con.sql(f"select * from read_parquet({_literal(file)}) limit 0").columns
+    missing = [column for column in expected if column not in present]
+    if missing:
+        raise ValueError(f"{file}: missing columns {missing!r}")
+    con.execute(
+        f"insert into {table} by name "
+        "select * exclude (project_id), project_id as offset_id "
+        f"from read_parquet({_literal(file)})"
+    )
+
+
 def load_offset_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
     con.execute(OFFSET_VEGETATION_TREND_DDL)
-    file = paths.offset_vegetation_trend
+    if paths.offset_vegetation_trend.is_file():
+        _load_offset_trend_file(con, "raw.offset_vegetation_trend", paths.offset_vegetation_trend)
+    return _count(con, "raw.offset_vegetation_trend")
+
+
+def load_offset_ring_vegetation_trend(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(OFFSET_RING_VEGETATION_TREND_DDL)
+    if paths.offset_ring_vegetation_trend.is_file():
+        _load_offset_trend_file(
+            con, "raw.offset_ring_vegetation_trend", paths.offset_ring_vegetation_trend
+        )
+    return _count(con, "raw.offset_ring_vegetation_trend")
+
+
+def load_offset_ring_land_fraction(con: duckdb.DuckDBPyConnection, paths: Paths) -> int:
+    con.execute(OFFSET_RING_LAND_FRACTION_DDL)
+    file = paths.offset_ring_land_fraction
     if file.is_file():
-        columns = [
+        present = con.sql(f"select * from read_parquet({_literal(file)}) limit 0").columns
+        expected = [
             row[0]
             for row in con.sql(
                 "select column_name from information_schema.columns "
-                "where table_schema = 'raw' and table_name = 'offset_vegetation_trend' "
-                "order by ordinal_position"
+                "where table_schema = 'raw' and table_name = 'offset_ring_land_fraction'"
             ).fetchall()
         ]
-        expected = ["project_id" if name == "offset_id" else name for name in columns]
-        present = con.sql(f"select * from read_parquet({_literal(file)}) limit 0").columns
         missing = [name for name in expected if name not in present]
         if missing:
             raise ValueError(f"{file}: missing columns {missing!r}")
         con.execute(
-            "insert into raw.offset_vegetation_trend by name "
-            "select * exclude (project_id), project_id as offset_id "
+            "insert into raw.offset_ring_land_fraction by name "
+            "select * exclude (offset_id, boundary_as_of), "
+            "cast(offset_id as varchar) as offset_id, "
+            "cast(boundary_as_of as date) as boundary_as_of "
             f"from read_parquet({_literal(file)})"
         )
-    return _count(con, "raw.offset_vegetation_trend")
+    return _count(con, "raw.offset_ring_land_fraction")
 
 
 def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
@@ -319,6 +375,8 @@ OFFSETS_LOADERS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection, Paths], i
     ("offset_geometry", load_offset_geometry),
     ("offset_accu_overlap", load_offset_accu_overlap),
     ("offset_vegetation_trend", load_offset_vegetation_trend),
+    ("offset_ring_vegetation_trend", load_offset_ring_vegetation_trend),
+    ("offset_ring_land_fraction", load_offset_ring_land_fraction),
 )
 
 

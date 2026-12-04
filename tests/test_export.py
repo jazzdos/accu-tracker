@@ -48,6 +48,13 @@ from accu_tracker.export import (
     run_export,
 )
 from accu_tracker.offsets import OFFSETS_SOURCE
+from tests.test_offset_surroundings_mart import (
+    GREENER,
+    NO_RING,
+    TOO_FEW_YEARS,
+    WATER_BY_LAND_FRACTION,
+    WATER_BY_NDVI,
+)
 
 LOGICAL_NAMES = {
     "trend.parquet",
@@ -943,9 +950,11 @@ ABS_AS_OF = "2026-11-19"
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
-    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site "
+    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site, "
+    "v.comparison_class, v.not_compared_reason, v.gap_slope_per_year, v.gap_mk_p_value "
     "from marts.fct_offset_vegetation_summary s "
-    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
+    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ? "
+    "left join marts.fct_offset_surroundings v on v.offset_id = s.offset_id"
 )
 
 
@@ -1030,6 +1039,10 @@ def test_offsets_constants() -> None:
         "mk_p_value",
         "fitted_years",
         "is_small_site",
+        "surroundings_class",
+        "surroundings_reason",
+        "surroundings_slope",
+        "surroundings_p",
     )
     assert OFFSET_SENSITIVITY_FIELDS == ("method", "parameter", "trend_class", "offset_count")
     assert OFFSET_TREND_FIELDS == (
@@ -1038,6 +1051,7 @@ def test_offsets_constants() -> None:
         "ndvi_median",
         "valid_fraction",
         "observation_count",
+        "ring_ndvi_median",
     )
     assert OFFSET_OVERLAP_FIELDS == (
         "offset_id",
@@ -1166,6 +1180,13 @@ def test_offsets_features_carry_only_the_allowlist_and_match_the_marts(
             assert feature["properties"]["mk_p_value"] == pytest.approx(want["mk_p_value"])
         for key in ("computed_area_ha", "stated_area_ha"):
             assert feature["properties"][key] == pytest.approx(want[key])
+        assert feature["properties"]["surroundings_class"] == want["surroundings_class"]
+        assert feature["properties"]["surroundings_reason"] == want["surroundings_reason"]
+        for key in ("surroundings_slope", "surroundings_p"):
+            if want[key] is None:
+                assert feature["properties"][key] is None
+            else:
+                assert feature["properties"][key] == pytest.approx(want[key])
         classes.add(feature["properties"]["trend_class"])
     assert len(classes) > 1
     p_values = [f["properties"]["mk_p_value"] for f in features]
@@ -1173,6 +1194,47 @@ def test_offsets_features_carry_only_the_allowlist_and_match_the_marts(
     assert any(p is None for p in p_values)
     small = {f["properties"]["is_small_site"] for f in features}
     assert {True, False} <= small
+
+
+def test_offsets_features_carry_the_surroundings_cases(
+    offsets_paths: Paths, tmp_path: Path
+) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    props = {f["properties"]["offset_id"]: f["properties"] for f in features}
+    greener = props[GREENER]
+    assert greener["surroundings_class"] == "greener"
+    assert greener["surroundings_reason"] is None
+    assert isinstance(greener["surroundings_slope"], float)
+    assert isinstance(greener["surroundings_p"], float)
+    water = props[WATER_BY_LAND_FRACTION]
+    assert water["surroundings_class"] == "not_compared"
+    assert water["surroundings_reason"] == "ring_mostly_water"
+    assert water["surroundings_slope"] is None
+    assert water["surroundings_p"] is None
+    assert not set(OFFSET_WITHHELD_FIELDS) & set(greener)
+
+
+def test_offset_trend_rows_carry_the_ring_series(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    trend = exported_json(offsets_paths, manifest, "offset-trend")
+    assert not set(OFFSET_WITHHELD_FIELDS) & set(trend[0])
+    ring = {
+        (offset_id, year): median
+        for offset_id, year, median in mart_rows(
+            offsets_paths,
+            "select offset_id, year, ndvi_median from marts.fct_offset_ring_trend",
+        )
+    }
+    greener = [r for r in trend if r["offset_id"] == GREENER]
+    assert greener
+    assert any(r["ring_ndvi_median"] is not None for r in greener)
+    for row in greener:
+        assert row["ring_ndvi_median"] == ring.get((GREENER, row["year"]))
+    for offset_id in (WATER_BY_LAND_FRACTION, WATER_BY_NDVI, TOO_FEW_YEARS, NO_RING):
+        rows = [r for r in trend if r["offset_id"] == offset_id]
+        assert all(r["ring_ndvi_median"] is None for r in rows)
+    assert any(r["ring_ndvi_median"] is not None for r in trend)
 
 
 def test_offset_trend_sensitivity_file_matches_the_mart_and_the_geojson(
@@ -1234,8 +1296,12 @@ def test_offset_trend_and_overlap_records(offsets_paths: Paths, tmp_path: Path) 
     )
     want_trend = mart_rows(
         offsets_paths,
-        "select offset_id, year, ndvi_median, valid_fraction, observation_count "
-        "from marts.fct_offset_vegetation_trend order by offset_id, year",
+        "select t.offset_id, t.year, t.ndvi_median, t.valid_fraction, t.observation_count, "
+        "case when v.comparison_class <> 'not_compared' then r.ndvi_median end "
+        "from marts.fct_offset_vegetation_trend t "
+        "left join marts.fct_offset_surroundings v on v.offset_id = t.offset_id "
+        "left join marts.fct_offset_ring_trend r on r.offset_id = t.offset_id and r.year = t.year "
+        "order by t.offset_id, t.year",
     )
     assert [tuple(r[k] for k in OFFSET_TREND_FIELDS) for r in trend] == want_trend
     want_overlap = mart_rows(

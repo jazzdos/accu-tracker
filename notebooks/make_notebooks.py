@@ -1036,6 +1036,177 @@ V1_SOURCES = """## Sources
 """
 
 
+V4_INTRO = """# WA offsets: comparison with surroundings (V4)
+
+## Introduction
+
+V4 of design `docs/plans/2026-12-04-v4-surroundings-design.md` checks whether the NDVI trend of
+a WA offset site is a feature of the site or of its landscape. A site that greens while the land
+around it greens as much has shown nothing the offset did. Each current offset is compared with
+its ring: the offset polygon buffered by 500 m, minus every offset polygon, so the ring is
+surrounding land that is not itself an offset (st-b15f).
+
+The comparison is the yearly gap, site median NDVI minus ring median NDVI, over the years where
+both have at least 3 clear observations, from the decision year on. The gap is tested with the
+same Mann-Kendall two-sided p (alpha 0.10, at least 4 years) and Theil-Sen slope as the site
+trend. The class is `greener` or `browner` when the gap trends significantly up or down, and
+`no_clear_difference` otherwise.
+
+Two rules leave a ring out as `not_compared`. A ring whose land fraction (the share of its area
+inside the ABS Western Australia boundary) is under 0.9 is left out (st-405f). A ring whose yearly
+median NDVI is below 0 in at least half its years is left out as water (st-4c92, which found it
+at offset 7192). An offset with no ring result is `no_ring`, and one with fewer than 4 paired
+years is `too_few_years`.
+"""
+
+V4_OVERVIEW = """## Overview of the task
+
+1. Read the comparison per current offset from `marts.fct_offset_surroundings`, with the site
+   trend class from `marts.fct_offset_vegetation_summary`. Write `v4-surroundings.csv`.
+2. Cross the site trend class with the comparison class, print the table and write
+   `v4-crosstab.csv`. It shows how often a rising site is also greener than its ring.
+3. For each compared offset (not `not_compared`, so a water ring or an offset without a ring is
+   left out) with at least 4 years where the site and the ring both have 3 or more clear
+   observations, compute the Pearson correlation of the two yearly NDVI series and write
+   `v4-year-correlation.csv`. A high correlation means site and ring move together from year to
+   year, as rainfall and season would make them. This is context for the gap, not a test.
+"""
+
+V4_SETUP_MD = """## Setup and data download
+
+Nothing in this notebook downloads. The ring NDVI series came from a one-off run on EC2 on
+2026-11-20 (`accu-tracker s2 run --subject offsets --ring`); that run is not repeated here. The
+notebook reads the warehouse built by `accu-tracker load` and `dbt build`, with the raw snapshots
+on disk:
+
+```
+accu-tracker curate offsets
+accu-tracker load
+accu-tracker dbt snapshot-offsets
+accu-tracker dbt build
+```
+
+CRS record: polygons are stored in EPSG:7844 (GDA2020 geographic, degrees) and are not used in
+any computation here. The 500 m ring was buffered and the Sentinel-2 pixels were read in
+EPSG:3577 (GDA94 Australian Albers, metres, DEA's grid). NDVI is unitless; slopes are NDVI per
+year; the land fraction is a share between 0 and 1.
+
+Outputs go to `outputs/` at the repo root, or to the folder in the environment variable
+`ACCU_TRACKER_OUTPUTS`. They stay local: the offsets register is CC BY-NC 4.0, and `outputs/`
+is gitignored. Never publish them.
+"""
+
+V4_SETUP = """import os
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from accu_tracker.config import Paths
+from accu_tracker.offsets_gpkg import MIN_OBSERVATIONS
+
+paths = Paths.from_env()
+here = Path.cwd().resolve()
+repo = next((p for p in (here, *here.parents) if (p / "pyproject.toml").is_file()), here)
+outputs = Path(os.environ.get("ACCU_TRACKER_OUTPUTS", repo / "outputs"))
+outputs.mkdir(parents=True, exist_ok=True)
+MIN_PAIRED_YEARS = 4
+con = duckdb.connect(str(paths.duckdb), read_only=True)
+print(paths.duckdb)
+print(outputs)"""
+
+V4_PROCEDURE_MD = """## Procedure
+
+### Comparison per offset
+
+One row per current offset. `gap_slope_per_year` is the Theil-Sen slope of the site minus ring
+NDVI gap and `gap_mk_p_value` its Mann-Kendall two-sided p; both are empty when the offset was
+not compared. `site_class` is the site's own trend class (`rising`, `falling`, `no_clear_trend`
+or `not_tested`).
+"""
+
+V4_SURROUNDINGS = """surroundings = con.execute(
+    \"\"\"
+    select
+        s.offset_id,
+        v.trend_class as site_class,
+        s.comparison_class,
+        s.not_compared_reason,
+        s.gap_slope_per_year,
+        s.gap_mk_p_value,
+        s.compared_years,
+        s.ring_land_fraction
+    from marts.fct_offset_surroundings s
+    left join marts.fct_offset_vegetation_summary v using (offset_id)
+    order by try_cast(s.offset_id as bigint), s.offset_id
+    \"\"\"
+).df()
+surroundings.to_csv(outputs / "v4-surroundings.csv", index=False)
+print(len(surroundings), "current offsets")
+print(surroundings["not_compared_reason"].value_counts(dropna=True).to_string())"""
+
+V4_CROSSTAB_MD = """### Site trend against comparison with surroundings
+
+Rows are the site trend class, columns the comparison class. A `rising` site that is
+`no_clear_difference` or `not_compared` has no evidence that the offset, rather than its
+landscape, caused the rise.
+"""
+
+V4_CROSSTAB = """by = surroundings
+crosstab = pd.crosstab(by["site_class"], by["comparison_class"])
+crosstab.to_csv(outputs / "v4-crosstab.csv")
+print(crosstab.to_string())"""
+
+V4_CORRELATION_MD = """### Year-to-year correlation of site and ring
+
+Only compared offsets are included: an offset whose comparison class is `not_compared` (no ring,
+a ring mostly water, or too few years) is left out. The pairs are the years where the site and the
+ring both have at least 3 clear observations. Unlike the gap test, the pairs are not cut at the
+decision year. Offsets with fewer than 4 paired years are left out.
+"""
+
+V4_CORRELATION = """paired = con.execute(
+    f\"\"\"
+    select t.offset_id, t.year, t.ndvi_median as site_ndvi, r.ndvi_median as ring_ndvi
+    from marts.fct_offset_vegetation_trend t
+    join marts.fct_offset_ring_trend r using (offset_id, year)
+    join marts.fct_offset_surroundings s using (offset_id)
+    where s.comparison_class <> 'not_compared'
+      and t.observation_count >= {MIN_OBSERVATIONS} and t.ndvi_median is not null
+      and r.observation_count >= {MIN_OBSERVATIONS} and r.ndvi_median is not null
+    \"\"\"
+).df()
+rows = []
+for offset_id, group in paired.groupby("offset_id"):
+    if len(group) >= MIN_PAIRED_YEARS:
+        r = group["site_ndvi"].corr(group["ring_ndvi"])
+        rows.append({"offset_id": offset_id, "paired_years": len(group), "pearson_r": r})
+correlation = pd.DataFrame(rows, columns=["offset_id", "paired_years", "pearson_r"])
+correlation = correlation.sort_values(
+    "offset_id",
+    key=lambda s: s.astype(str).map(lambda v: (0, int(v), "") if v.isdigit() else (1, 0, v)),
+).reset_index(drop=True)
+correlation.to_csv(outputs / "v4-year-correlation.csv", index=False)
+print(len(correlation), "offsets with at least", MIN_PAIRED_YEARS, "paired years")
+print(correlation["pearson_r"].describe().to_string())"""
+
+V4_SOURCES = """## Sources
+
+- WA Offsets Register (DWER-078), Department of Water and Environmental Regulation, CC BY-NC 4.0
+  (Creative Commons Attribution-NonCommercial 4.0).
+- Digital Earth Australia, Sentinel-2 ARD collections `ga_s2am_ard_3`, `ga_s2bm_ard_3` and
+  `ga_s2cm_ard_3`, licensed under Creative Commons Attribution 4.0 (CC BY 4.0), behind the site
+  and ring NDVI series.
+- Australian Bureau of Statistics, ASGS Edition 3 (2021), States and Territories, licensed under
+  Creative Commons Attribution 4.0 (CC BY 4.0), for the ring land fraction.
+- Meroni et al. (2017), Int. J. Appl. Earth Obs. Geoinf. 59, doi:10.1016/j.jag.2017.02.016, a
+  before-after control-impact comparison of NDVI against nearby control areas, which the ring
+  comparison follows in simpler form (cited only).
+- Rows in this repo's `data/SOURCES.md` carry the URL, licence, fetch date, checksum and CRS of
+  each file.
+"""
+
+
 def _notebook(cells: list[nbformat.NotebookNode]) -> nbformat.NotebookNode:
     for index, cell in enumerate(cells):
         cell["id"] = f"cell-{index:02d}"
@@ -1136,6 +1307,24 @@ def v1_register_check() -> nbformat.NotebookNode:
     )
 
 
+def v4_surroundings() -> nbformat.NotebookNode:
+    return _notebook(
+        [
+            new_markdown_cell(V4_INTRO),
+            new_markdown_cell(V4_OVERVIEW),
+            new_markdown_cell(V4_SETUP_MD),
+            new_code_cell(V4_SETUP),
+            new_markdown_cell(V4_PROCEDURE_MD),
+            new_code_cell(V4_SURROUNDINGS),
+            new_markdown_cell(V4_CROSSTAB_MD),
+            new_code_cell(V4_CROSSTAB),
+            new_markdown_cell(V4_CORRELATION_MD),
+            new_code_cell(V4_CORRELATION),
+            new_markdown_cell(V4_SOURCES),
+        ]
+    )
+
+
 def write_all(directory: Path = HERE) -> list[Path]:
     directory.mkdir(parents=True, exist_ok=True)
     written = []
@@ -1144,6 +1333,7 @@ def write_all(directory: Path = HERE) -> list[Path]:
         ("02-report.ipynb", report),
         ("04-v5-trend-accuracy.ipynb", v5_accuracy),
         ("05-v1-register-check.ipynb", v1_register_check),
+        ("06-v4-surroundings.ipynb", v4_surroundings),
     ):
         path = directory / name
         nbformat.write(builder(), str(path))

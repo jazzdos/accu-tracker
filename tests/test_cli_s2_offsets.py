@@ -13,6 +13,7 @@ import pytest
 from accu_tracker import budget, s2_trend
 from accu_tracker.cli import DOWNLOAD_GATE_MESSAGE, build_parser, main
 from accu_tracker.config import Paths
+from tests.fixture_root import clear_ring_results
 from tests.s2_offsets_fakes import grid_load, one_item_search
 
 OFFSET_IDS = {
@@ -318,6 +319,7 @@ def test_ring_run_writes_the_ring_file_and_leaves_the_site_and_accu_files_alone(
 ) -> None:
     shutil.copytree(offsets_warehouse.root, tmp_path / "root")
     paths = Paths(root=tmp_path / "root")
+    clear_ring_results(paths)  # start from no ring results, not the V4 fixture
     before = {
         path: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in (paths.offset_vegetation_trend, paths.vegetation_trend)
@@ -403,7 +405,7 @@ ABS_AS_OF = "2026-11-21"
 def _ring_root(source: Paths, tmp_path: Path, *, east_edge: float | None = None) -> Paths:
     """A copied fixture root with an ABS WA snapshot; ``east_edge`` cuts it to a western box."""
     shutil.copytree(source.root, tmp_path / "root")
-    paths = Paths(root=tmp_path / "root")
+    paths = clear_ring_results(Paths(root=tmp_path / "root"))
     target = paths.abs_states_dir / ABS_AS_OF / "wa-boundary.json"
     target.parent.mkdir(parents=True)
     if east_edge is None:
@@ -486,7 +488,7 @@ def test_ring_land_fraction_without_a_boundary_names_the_ingest_command(
     offsets_warehouse: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     shutil.copytree(offsets_warehouse.root, tmp_path / "root")
-    paths = Paths(root=tmp_path / "root")
+    paths = clear_ring_results(Paths(root=tmp_path / "root"))
     assert main(["--data-root", str(paths.root), "s2", "ring-land-fraction"]) == 1
     captured = capsys.readouterr()
     assert "ingest abs-states" in captured.err
@@ -505,7 +507,7 @@ def _water_root(
 ) -> Paths:
     """A copied fixture root with hand-written ring results and land fractions."""
     shutil.copytree(source.root, tmp_path / "root")
-    paths = Paths(root=tmp_path / "root")
+    paths = clear_ring_results(Paths(root=tmp_path / "root"))
     if write_land:
         fractions = {"900001": 1.0, "900002": 1.0, "900004": 0.5}
         land = pd.DataFrame(

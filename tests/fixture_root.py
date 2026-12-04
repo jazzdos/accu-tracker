@@ -20,6 +20,9 @@ import geopandas as gpd
 import pandas as pd
 from shapely import wkt
 
+from accu_tracker import s2_trend
+from accu_tracker.config import Paths
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REGISTER_SNAPSHOTS = {
     "2026-10-20": FIXTURES / "register_2026-10-20.csv",
@@ -29,6 +32,8 @@ BOUNDARIES_AS_OF = "2026-09-17"
 BOUNDARIES_CSV = FIXTURES / "boundaries_2026-09-17.csv"
 VEGETATION_CSV = FIXTURES / "vegetation_trend.csv"
 OFFSET_VEGETATION_CSV = FIXTURES / "offsets" / "offset_vegetation_trend.csv"
+OFFSET_RING_VEGETATION_CSV = FIXTURES / "offset_ring_vegetation_trend.csv"
+OFFSET_RING_LAND_FRACTION_CSV = FIXTURES / "offset_ring_land_fraction.csv"
 LAYER = "ACCU_ProjectAreas"
 REGISTER_FILENAME = "accu-scheme-project-register.csv"
 BOUNDARIES_FILENAME = "accu_projectareas.zip"
@@ -70,6 +75,23 @@ def write_vegetation_parquet(dest: Path, csv_path: Path = VEGETATION_CSV) -> Pat
     return dest
 
 
+def write_ring_land_fraction_parquet(
+    paths: Paths, csv_path: Path = OFFSET_RING_LAND_FRACTION_CSV
+) -> Path:
+    """Write the fixture ring land fractions through ``s2_trend.write_ring_land_fractions``."""
+    table = pd.read_csv(csv_path, dtype={"offset_id": str})
+    table["boundary_as_of"] = pd.to_datetime(table["boundary_as_of"]).dt.date
+    s2_trend.write_ring_land_fractions(paths, table)
+    return paths.offset_ring_land_fraction
+
+
+def clear_ring_results(paths: Paths) -> Paths:
+    """Remove the V4 ring files the offsets fixture holds, for tests that start without them."""
+    paths.offset_ring_vegetation_trend.unlink(missing_ok=True)
+    paths.offset_ring_land_fraction.unlink(missing_ok=True)
+    return paths
+
+
 def build_fixture_root(dest: Path) -> Path:
     """Lay out ``dest`` as an accu-tracker data root holding the fixture snapshots."""
     for name in SUBDIRS:
@@ -89,7 +111,6 @@ def lay_offsets_snapshots(dest: Path, as_ofs: Sequence[str] = OFFSETS_AS_OFS) ->
     The layout comes from ``accu_tracker.offsets.store_offsets_snapshot``, so it matches what
     the real ingest writes. No manifest line is added.
     """
-    from accu_tracker.config import Paths
     from accu_tracker.offsets import store_offsets_snapshot
 
     paths = Paths(root=dest)

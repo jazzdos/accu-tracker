@@ -24,6 +24,7 @@ HEADINGS = [
         "02-report.ipynb",
         "04-v5-trend-accuracy.ipynb",
         "05-v1-register-check.ipynb",
+        "06-v4-surroundings.ipynb",
     ],
 )
 def test_notebook_follows_the_module_skeleton(name: str) -> None:
@@ -45,6 +46,7 @@ def test_generator_reproduces_the_committed_notebooks(tmp_path: Path) -> None:
         "02-report.ipynb",
         "04-v5-trend-accuracy.ipynb",
         "05-v1-register-check.ipynb",
+        "06-v4-surroundings.ipynb",
     ):
         assert (tmp_path / name).read_text() == (NOTEBOOKS / name).read_text(), name
 

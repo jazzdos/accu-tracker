@@ -44,3 +44,13 @@ sources:
           `accu-tracker s2 run --subject offsets`, loaded by `accu-tracker load`. The identifier
           column is `offset_id`. A year that failed has status 'failed', null statistics and a
           failure string. Empty until that run has written the results file.
+      - name: offset_ring_vegetation_trend
+        description: >-
+          Annual NDVI zonal statistics for the 500 m ring of surrounding land of each offset
+          site, same columns as offset_vegetation_trend with extent 'offset_ring', loaded by
+          `accu-tracker load`. Empty until the ring run has written its results file.
+      - name: offset_ring_land_fraction
+        description: >-
+          One row per offset ring with the ring area, land area and land fraction inside the ABS
+          Western Australia boundary, loaded by `accu-tracker load`. Empty until the ring land
+          fractions have been written.

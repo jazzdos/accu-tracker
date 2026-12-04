@@ -15,7 +15,7 @@ import pytest
 from accu_tracker import s2_trend
 from accu_tracker.boundaries import curate
 from accu_tracker.config import Paths
-from accu_tracker.load import load_tables
+from accu_tracker.load import load_offsets_tables, load_tables
 from accu_tracker.offsets import curate_offsets
 from accu_tracker.snapshots import build, snapshot_all, snapshot_offsets
 from tests.fixture_root import (
@@ -114,6 +114,80 @@ def test_load_does_not_read_the_ring_results_file(paths: Paths) -> None:
         assert _count(con, "raw.offset_vegetation_trend where extent = 'offset_ring'") == 0
     finally:
         con.close()
+
+
+def _write_ring_results(paths: Paths, *, drop: str | None = None) -> None:
+    table = pd.read_csv(
+        OFFSET_VEGETATION_CSV, dtype={"project_id": str, "item_ids": str, "failure": str}
+    ).head(2)
+    table["project_id"] = "900001"
+    table["year"] = [2020, 2021]
+    table["extent"] = "offset_ring"
+    table["status"] = "ok"
+    for column in ("window_start", "window_end", "run_at"):
+        table[column] = pd.to_datetime(table[column])
+    if drop is not None:
+        table = table.drop(columns=[drop])
+    paths.curated.mkdir(parents=True, exist_ok=True)
+    table.to_parquet(paths.offset_ring_vegetation_trend, index=False)
+
+
+def test_ring_results_load_into_their_own_table(paths: Paths) -> None:
+    _write_ring_results(paths)
+    land = pd.DataFrame(
+        {
+            "offset_id": ["900001"],
+            "ring_area_ha": [120.5],
+            "land_area_ha": [110.0],
+            "land_fraction": [110.0 / 120.5],
+            "site_land_fraction": [1.0],
+            "boundary_as_of": ["2026-11-20"],
+            "source_crs": ["EPSG:7844"],
+            "operation_crs": ["EPSG:3577"],
+            "area_unit": ["ha"],
+        },
+        columns=list(s2_trend.RING_LAND_FRACTION_COLUMNS),
+    )
+    s2_trend.write_ring_land_fractions(paths, land)
+    counts = load_offsets_tables(paths)
+    assert counts["offset_ring_vegetation_trend"] == 2
+    assert counts["offset_ring_land_fraction"] == 1
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        assert _columns(con, "offset_ring_vegetation_trend") == EXPECTED_COLUMNS
+        ids = con.execute(
+            "select distinct offset_id from raw.offset_ring_vegetation_trend"
+        ).fetchall()
+        assert ids == [("900001",)]
+        fraction = con.execute(
+            "select land_fraction, boundary_as_of from raw.offset_ring_land_fraction"
+        ).fetchall()
+        assert fraction == [(110.0 / 120.5, pd.Timestamp("2026-11-20").date())]
+        assert _count(con, "raw.offset_vegetation_trend") == 0
+        assert _count(con, "raw.offset_vegetation_trend where extent = 'offset_ring'") == 0
+    finally:
+        con.close()
+
+
+def test_missing_ring_files_give_empty_tables(paths: Paths) -> None:
+    assert not paths.offset_ring_vegetation_trend.exists()
+    assert not paths.offset_ring_land_fraction.exists()
+    counts = load_offsets_tables(paths)
+    assert counts["offset_ring_vegetation_trend"] == 0
+    assert counts["offset_ring_land_fraction"] == 0
+    con = duckdb.connect(str(paths.duckdb), read_only=True)
+    try:
+        assert _count(con, "raw.offset_ring_vegetation_trend") == 0
+        assert _count(con, "raw.offset_ring_land_fraction") == 0
+    finally:
+        con.close()
+
+
+def test_ring_results_missing_a_column_are_refused(paths: Paths) -> None:
+    _write_ring_results(paths, drop="ndvi_median")
+    with pytest.raises(ValueError, match="ndvi_median") as raised:
+        load_offsets_tables(paths)
+    assert str(paths.offset_ring_vegetation_trend) in str(raised.value)
 
 
 def test_load_without_the_results_file_creates_an_empty_table(paths: Paths) -> None:
