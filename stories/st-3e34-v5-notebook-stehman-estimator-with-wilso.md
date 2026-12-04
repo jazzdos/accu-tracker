@@ -4,7 +4,7 @@ title: "V5 notebook: Stehman estimator with Wilson intervals for user's accuracy
 type: task
 priority: P2
 depends_on: []
-touches: [notebooks/**, tests/test_notebook_v5_accuracy.py, docs/research/framework-findings.md]
+touches: [docs/research/framework-findings.md, notebooks/04-v5-trend-accuracy.ipynb, notebooks/make_notebooks.py, site/offsets.html, stories/st-3e34-v5-notebook-stehman-estimator-with-wilso.md, stories/st-ca68-offsets-page-say-rising-and-falling-are.md, tests/test_notebook_v5_accuracy.py, tests/test_offsets_site.py]
 exclusive: false
 created: 2026-12-04
 updated: 2026-12-04
