@@ -257,3 +257,11 @@ what: Second push and rerun of the day. The manual run of the entry above stored
 why: The owner chose on 2026-12-04 to select the resource by name rather than pin the new id, and approved the fix, push, pull and rerun.
 backup path: /mnt/data/accu-tracker/curated/accu.duckdb.bak-20261204 on luminosity, from the entry above; the first run stopped before load, so it still matches the live file (checked with cmp before this run). Raw snapshots are append-only.
 ```
+
+```text
+date: 2026-12-04
+host: luminosity
+what: Outcome of the second rerun above. ~/projects/accu-tracker at d46fde7. systemctl --user start accu-tracker.service ran 16:50:12 to 17:00:50 AEDT and succeeded on attempt 1. Register: the 2026-11-23 snapshot (stored by the first rerun) loaded, 3,111 projects; fct_register_changes lists 33 changed and 23 new. Boundaries: the replaced resource was found by file name, downloaded and discarded as identical to the 2026-09-17 snapshot. Export, then upload: 7 files uploaded, 9 skipped, CloudFront invalidation I7H47BSXANA5N6DGBX46DJ1KZJ. Offsets: new snapshot 2026-12-04, 13 offset changes. The Uptime Kuma push ran (ExecStartPost).
+why: Records that the December update completed after st-4a5a and st-0991. The published offsets files still come from the 2026-11-15 snapshot, because the export runs before the offsets steps; the 2027-01-02 timer run publishes the 2026-12-04 offsets.
+backup path: /mnt/data/accu-tracker/curated/accu.duckdb.bak-20261204 holds the database from before both reruns.
+```
