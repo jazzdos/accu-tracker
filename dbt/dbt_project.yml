@@ -34,6 +34,12 @@ vars:
   # docs/research/2026-11-16-wa-offsets-first-snapshot.md. Read by
   # models/marts/fct_offset_vegetation_summary.sql.
   offset_min_pixels: 50
+  # V4 ring thresholds; they mirror s2_trend.LAND_FRACTION_THRESHOLD, WATER_NDVI_CUTOFF and
+  # WATER_YEAR_SHARE (st-405f, st-4c92), checked by tests/test_offset_surroundings_mart.py. Read by
+  # models/marts/fct_offset_surroundings.sql.
+  offset_ring_land_fraction_min: 0.9
+  offset_ring_water_ndvi_cutoff: 0.0
+  offset_ring_water_year_share: 0.5
   # tests/warn_mass_change_on_one_column.sql warns when a tracked column differs between the last
   # two captures for more than this share of projects and at least this many projects.
   mass_change_min_share: 0.05

@@ -48,6 +48,16 @@
     no_clear_trend: "No clear trend",
     not_tested: "Not tested",
   });
+  const SURROUNDINGS_LABELS = Object.freeze({
+    greener: "Greener than its surroundings",
+    browner: "Browner than its surroundings",
+    no_clear_difference: "No clear difference from its surroundings",
+  });
+  const SURROUNDINGS_REASONS = Object.freeze({
+    ring_mostly_water: "Not compared: the ring is mostly water or sea",
+    too_few_years: "Not compared: fewer than 4 years with both measured",
+    no_ring: "Not compared: no ring was measured",
+  });
   // These mirror dbt vars offset_trend_alpha and offset_trend_min_years in
   // dbt/dbt_project.yml and are used for the legend text only; the class comes from dbt.
   const TREND_ALPHA = 0.1;
@@ -213,6 +223,14 @@
       return "n/a";
     }
     return Number(value).toFixed(digits);
+  }
+
+  function surroundingsText(row) {
+    const label = SURROUNDINGS_LABELS[row.surroundings_class];
+    if (label) {
+      return label;
+    }
+    return SURROUNDINGS_REASONS[row.surroundings_reason] || SURROUNDINGS_REASONS.no_ring;
   }
 
   function yesNo(value) {
@@ -506,6 +524,15 @@
     return counts;
   }
 
+  function surroundingsCounts(collection) {
+    const counts = { greener: 0, no_clear_difference: 0, browner: 0, not_compared: 0 };
+    for (const feature of collection.features) {
+      const cls = (feature.properties || {}).surroundings_class;
+      counts[Object.prototype.hasOwnProperty.call(SURROUNDINGS_LABELS, cls) ? cls : "not_compared"] += 1;
+    }
+    return counts;
+  }
+
   function offsetCount(count) {
     const n = Number.isFinite(count) ? count : 0;
     return n + (n === 1 ? " offset" : " offsets");
@@ -555,6 +582,25 @@
       return li;
     });
     legend.replaceChildren(...items);
+    return true;
+  }
+
+  function renderSurroundingsCounts(doc, counts) {
+    const list = doc.getElementById("surroundings-counts");
+    if (!list) {
+      return false;
+    }
+    const items = [
+      ["greener", SURROUNDINGS_LABELS.greener],
+      ["no_clear_difference", SURROUNDINGS_LABELS.no_clear_difference],
+      ["browner", SURROUNDINGS_LABELS.browner],
+      ["not_compared", "Not compared"],
+    ].map(([cls, label]) => {
+      const li = doc.createElement("li");
+      li.textContent = label + ": " + offsetCount((counts || {})[cls]);
+      return li;
+    });
+    list.replaceChildren(...items);
     return true;
   }
 
@@ -868,6 +914,11 @@
   const NDVI_COLUMNS = Object.freeze([
     { key: "year", label: "Year" },
     { key: "ndvi_median", label: "NDVI median", format: (value) => fixed(value, 2) },
+    {
+      key: "ring_ndvi_median",
+      label: "Surroundings NDVI",
+      format: (value) => (isMissing(value) ? "" : fixed(value, 2)),
+    },
     { key: "valid_fraction", label: "Valid fraction", format: (value) => fixed(value, 2) },
     { key: "observation_count", label: "Observations", format: formatNumber },
   ]);
@@ -987,6 +1038,10 @@
       });
     }
     points.sort((a, b) => a.year - b.year);
+    const ringPoints = trendRows
+      .filter((item) => hasNumber(item.ring_ndvi_median))
+      .map((item) => ({ year: Number(item.year), ndvi: Number(item.ring_ndvi_median) }))
+      .sort((a, b) => a.year - b.year);
     missingYears.sort((a, b) => a - b);
     const fittedPoints = points.filter((point) => point.fitted);
     const slope = hasNumber(row.slope_per_year) ? Number(row.slope_per_year) : null;
@@ -1003,6 +1058,7 @@
     return {
       decisionYear,
       points,
+      ringPoints,
       missingYears,
       fittedCount: fittedPoints.length,
       excludedCount: points.length - fittedPoints.length,
@@ -1063,6 +1119,9 @@
 
   function yAxis(model) {
     const values = model.points.map((point) => point.ndvi);
+    for (const point of model.ringPoints) {
+      values.push(point.ndvi);
+    }
     if (model.fitLine) {
       values.push(model.fitLine.y1, model.fitLine.y2);
     }
@@ -1135,6 +1194,13 @@
     if (model.missingYears.length > 0) {
       sentences.push("Years with no NDVI value: " + yearList(model.missingYears) + ".");
     }
+    if (model.ringPoints.length > 0) {
+      sentences.push(
+        "Grey line with hollow square markers: the median NDVI of the 500 m ring of surrounding land, for " +
+          yearList(model.ringPoints.map((point) => point.year)) +
+          "."
+      );
+    }
     if (model.fitLine) {
       sentences.push(
         "Line: the Theil-Sen line, whose intercept is the median of NDVI minus slope times year over the fitted years."
@@ -1143,12 +1209,13 @@
     return sentences.join(" ");
   }
 
-  function pointTitle(point) {
+  function pointTitle(point, ringNdvi) {
     const count = point.observations;
     return (
       point.year +
       ": NDVI median " +
       point.ndvi.toFixed(2) +
+      (ringNdvi === undefined ? "" : ", surroundings " + ringNdvi.toFixed(2)) +
       ", " +
       count +
       (count === 1 ? " observation" : " observations") +
@@ -1157,10 +1224,14 @@
   }
 
   function chartKey(doc, model, showDecision) {
-    const entries = [
+    const entries = [];
+    if (model.ringPoints.length > 0) {
+      entries.push(["key-site", "Offset site"], ["key-ring", "Surroundings (500 m ring)"]);
+    }
+    entries.push(
       ["key-fitted", "Fitted year"],
-      ["key-excluded", "Left out of the fit"],
-    ];
+      ["key-excluded", "Left out of the fit"]
+    );
     if (model.fitLine) {
       entries.push(["key-fit", "Theil-Sen line"]);
     }
@@ -1195,8 +1266,9 @@
     const { top, right, bottom, left } = CHART_MARGIN;
     const plotWidth = CHART_WIDTH - left - right;
     const plotHeight = CHART_HEIGHT - top - bottom;
-    const firstYear = model.points[0].year;
-    const lastYear = model.points[model.points.length - 1].year;
+    const years = [...model.points, ...model.ringPoints].map((point) => point.year);
+    const firstYear = Math.min(...years);
+    const lastYear = Math.max(...years);
     const xMin = firstYear - 0.5;
     const xMax = lastYear + 0.5;
     const axis = yAxis(model);
@@ -1274,6 +1346,38 @@
         )
       );
     }
+    const ringByYear = new Map(model.ringPoints.map((point) => [point.year, point.ndvi]));
+    if (model.ringPoints.length > 0) {
+      // One path with a new subpath after each gap year, so a missing ring year is not bridged.
+      let path = "";
+      let previous = null;
+      for (const point of model.ringPoints) {
+        path += (previous !== null && point.year === previous + 1 ? " L " : " M ") +
+          xOf(point.year) + " " + yOf(point.ndvi);
+        previous = point.year;
+      }
+      svg.append(svgNode(doc, "path", { class: "ring-line", d: path.trim() }));
+      for (const point of model.ringPoints) {
+        const group = svgNode(doc, "g", { class: "ring-group" });
+        group.append(
+          svgNode(
+            doc,
+            "title",
+            {},
+            point.year + ": surroundings NDVI median " + point.ndvi.toFixed(2)
+          ),
+          svgNode(doc, "rect", {
+            class: "ring-point",
+            x: round2(xOf(point.year) - 4),
+            y: round2(yOf(point.ndvi) - 4),
+            width: 8,
+            height: 8,
+            fill: "none",
+          })
+        );
+        svg.append(group);
+      }
+    }
     if (model.fitLine) {
       svg.append(
         svgNode(doc, "line", {
@@ -1290,7 +1394,7 @@
       const cx = xOf(point.year);
       const cy = yOf(point.ndvi);
       group.append(
-        svgNode(doc, "title", {}, pointTitle(point)),
+        svgNode(doc, "title", {}, pointTitle(point, ringByYear.get(point.year))),
         svgNode(doc, "circle", { class: "point-hit", cx, cy, r: 12 }),
         svgNode(doc, "circle", {
           class: "point " + (point.fitted ? "point-fitted" : "point-excluded"),
@@ -1324,6 +1428,7 @@
     setHidden(doc, "zoom-to-site", true);
     setHidden(doc, "offset-chart", true);
     renderLegend(doc, trendCounts(data.offsets));
+    renderSurroundingsCounts(doc, surroundingsCounts(data.offsets));
     renderLegendRule(doc);
     renderSensitivity(doc, data.sensitivity);
     const fundOnly = Number.isFinite(entry.fund_only_offsets) ? entry.fund_only_offsets : 0;
@@ -1413,6 +1518,7 @@
         ["Trend class", TREND_LABELS[trendClassOf(row.trend_class)]],
         ["NDVI slope per year", formatSlope(row.slope_per_year)],
         ["Mann-Kendall p-value", formatPValue(row.mk_p_value)],
+        ["Compared with surroundings (500 m ring)", surroundingsText(row)],
         ["Fitted years", formatNumber(row.fitted_years)],
         ["Small site", yesNo(row.is_small_site)],
       ];
@@ -1981,6 +2087,9 @@
     TREND_OUTLINES,
     TREND_FILL_ALPHA,
     TREND_LABELS,
+    SURROUNDINGS_LABELS,
+    SURROUNDINGS_REASONS,
+    surroundingsText,
     TREND_ALPHA,
     TREND_MIN_YEARS,
     NOT_PUBLISHED_MESSAGE,
@@ -2025,6 +2134,8 @@
     borderGeometry,
     borderSymbol,
     trendCounts,
+    surroundingsCounts,
+    renderSurroundingsCounts,
     legendItems,
     renderLegend,
     legendRule,

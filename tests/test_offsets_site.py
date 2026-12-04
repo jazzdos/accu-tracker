@@ -72,6 +72,8 @@ OFFSET_PAGE_IDS = (
     "zoom-to-site",
     "offset-chart",
     "data-files",
+    "surroundings-method",
+    "surroundings-counts",
 )
 
 
@@ -166,6 +168,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "mk_p_value": 0.004,
                 "fitted_years": 6,
                 "is_small_site": False,
+                "surroundings_class": "greener",
+                "surroundings_reason": None,
+                "surroundings_slope": 0.004,
+                "surroundings_p": 0.02,
             },
             (115.80, -32.00),
         ),
@@ -183,6 +189,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "mk_p_value": None,
                 "fitted_years": 0,
                 "is_small_site": True,
+                "surroundings_class": "not_compared",
+                "surroundings_reason": "no_ring",
+                "surroundings_slope": None,
+                "surroundings_p": None,
             },
             (115.82, -32.00),
         ),
@@ -200,6 +210,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "mk_p_value": 0.01,
                 "fitted_years": 5,
                 "is_small_site": False,
+                "surroundings_class": "browner",
+                "surroundings_reason": None,
+                "surroundings_slope": -0.006,
+                "surroundings_p": 0.03,
             },
             (115.84, -32.00),
         ),
@@ -217,6 +231,10 @@ def _stub_features() -> list[dict[str, Any]]:
                 "mk_p_value": 0.6,
                 "fitted_years": 4,
                 "is_small_site": False,
+                "surroundings_class": "no_clear_difference",
+                "surroundings_reason": None,
+                "surroundings_slope": 0.001,
+                "surroundings_p": 0.7,
             },
             (115.86, -32.00),
         ),
@@ -269,6 +287,7 @@ def _stub_trend() -> list[dict[str, Any]]:
                 "ndvi_median": round(base + 0.01 * step, 2),
                 "valid_fraction": 0.9,
                 "observation_count": 12 + step,
+                "ring_ndvi_median": round(base - 0.05, 2),
             }
             assert tuple(row) == OFFSET_TREND_FIELDS
             rows.append(row)
@@ -1978,7 +1997,7 @@ out({ first, detail12, hint, years, ndvi, second, detail3, rows3, unknown, state
     for needle in ("Mann-Kendall p-value", "0.004", "Fitted years"):
         assert needle in result["detail12"], needle
     assert result["years"] == ["2017", "2018", "2019", "2020"]
-    assert len(result["ndvi"]) == 4
+    assert len(result["ndvi"]) == 5
     assert result["second"] is True
     assert result["rows3"] == [["No NDVI measured for this offset."]]
     assert "Yes" in result["detail3"]
@@ -1986,6 +2005,80 @@ out({ first, detail12, hint, years, ndvi, second, detail3, rows3, unknown, state
     assert "not recorded" in result["detail3"]
     assert result["unknown"] is False
     assert result["state"]["selectedId"] == "3"
+
+
+def test_detail_panel_compares_the_offset_with_its_surroundings(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + HELPERS
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+function surroundingsRow(id) {
+  page.select(id);
+  const groups = doc.elements["offset-detail"].children;
+  const label = "Compared with surroundings (500 m ring)";
+  const group = groups.find((g) => cellText(g.children[0]) === label);
+  return group ? cellText(group.children[1]) : null;
+}
+const byClass = {};
+for (const id of ["12", "100", "7", "3"]) byClass[id] = surroundingsRow(id);
+const props = data.offsets.features.find((f) => String(f.properties.offset_id) === "3").properties;
+const byReason = {};
+for (const reason of ["ring_mostly_water", "too_few_years", "no_ring"]) {
+  props.surroundings_reason = reason;
+  byReason[reason] = surroundingsRow("3");
+}
+delete props.surroundings_class;
+delete props.surroundings_reason;
+const missing = surroundingsRow("3");
+out({ byClass, byReason, missing });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["byClass"] == {
+        "12": "Greener than its surroundings",
+        "100": "Browner than its surroundings",
+        "7": "No clear difference from its surroundings",
+        "3": "Not compared: no ring was measured",
+    }
+    assert result["byReason"] == {
+        "ring_mostly_water": "Not compared: the ring is mostly water or sea",
+        "too_few_years": "Not compared: fewer than 4 years with both measured",
+        "no_ring": "Not compared: no ring was measured",
+    }
+    assert result["missing"] == "Not compared: no ring was measured"
+
+
+def test_ndvi_table_has_a_surroundings_column(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        LOAD
+        + HELPERS
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+page.select("12");
+const header = headerCells(doc, "offset-ndvi-table").map(cellText);
+const filled = rowTexts(doc, "offset-ndvi-table");
+data.trend.find((r) => String(r.offset_id) === "12" && r.year === 2018).ring_ndvi_median = null;
+page.select("3");
+page.select("12");
+const withNull = rowTexts(doc, "offset-ndvi-table");
+out({ header, filled, withNull });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["header"] == [
+        "Year",
+        "NDVI median",
+        "Surroundings NDVI",
+        "Valid fraction",
+        "Observations",
+    ]
+    assert [row[2] for row in result["filled"]] == ["0.35"] * 4
+    assert [row[2] for row in result["withNull"]] == ["0.35", "", "0.35", "0.35"]
 
 
 def test_overlap_table_formats_shares_and_escapes_names(
@@ -3342,3 +3435,155 @@ def test_offsets_html_has_the_map_controls() -> None:
     text = site_text("offsets.html")
     assert "Base map" in text
     assert "Context layers" in text
+
+
+# Ring line on the chart, method paragraph and counts (V4 surroundings)
+
+RING_CHART = r"""
+function ringChart(doc) {
+  const figure = doc.elements["offset-chart"];
+  const svg = figure.children.find((child) => child.tagName === "svg");
+  const nodes = svg ? walk(svg) : [];
+  const byClass = (name) => nodes.filter((el) => classes(el).includes(name));
+  const key = figure.children.find((child) => classes(child).includes("chart-key"));
+  return {
+    ringLines: byClass("ring-line").length,
+    ringPoints: byClass("ring-point").length,
+    ringPointFill: byClass("ring-point").map((el) => el.attributes.fill),
+    ringPointSize: byClass("ring-point").map((el) => [el.attributes.width, el.attributes.height]),
+    sitePoints: byClass("point-fitted").length + byClass("point-excluded").length,
+    legend: key ? key.children.map((li) => textOf(li).trim()) : [],
+    order: nodes
+      .map((el) => classes(el).find((c) => ["ring-line", "ring-point", "point-fitted"].includes(c)))
+      .filter(Boolean),
+    ys: byClass("ring-point").map((el) => Number(el.attributes.y) + 4),
+    grid: byClass("grid-line").map((el) => Number(el.attributes.y1)),
+    tickText: byClass("tick").map((el) => textOf(el)),
+  };
+}
+"""
+
+
+def test_chart_model_has_ring_points_for_years_with_a_ring_value(node: str, tmp_path: Path) -> None:
+    body = r"""
+const row = { offset_id: "x", decision_year: null, slope_per_year: 0.01, fitted_years: 3 };
+const rows = [2018, 2019, 2020, 2021].map((year, i) => ({
+  offset_id: "x", year, ndvi_median: 0.3 + 0.01 * i, valid_fraction: 0.9, observation_count: 6,
+  ring_ndvi_median: year === 2020 ? null : 0.25 + 0.01 * i,
+}));
+const bare = rows.map((r) => ({ ...r, ring_ndvi_median: null }));
+const absent = rows.map(({ ring_ndvi_median, ...rest }) => rest);
+out({
+  ring: O.chartModel(row, rows).ringPoints,
+  none: O.chartModel(row, bare).ringPoints,
+  absent: O.chartModel(row, absent).ringPoints,
+});
+"""
+    result = run_js(node, tmp_path, body)
+    assert result["ring"] == [
+        {"year": 2018, "ndvi": 0.25},
+        {"year": 2019, "ndvi": 0.26},
+        {"year": 2021, "ndvi": 0.28},
+    ]
+    assert result["none"] == []
+    assert result["absent"] == []
+
+
+def test_chart_draws_the_ring_line_and_legend_for_a_compared_offset(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + HELPERS
+        + CHART_WALK
+        + RING_CHART
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+const page = O.renderPage(doc, data);
+page.select("12");
+const compared = ringChart(doc);
+const trendRows = data.trend.filter((r) => String(r.offset_id) === "12");
+// Make the ring far below the site so the y scale has to widen to hold it.
+for (const r of data.trend) if (String(r.offset_id) === "12") r.ring_ndvi_median = 0.1;
+page.select("100");
+page.select("12");
+const widened = ringChart(doc);
+for (const r of data.trend) if (String(r.offset_id) === "12") r.ring_ndvi_median = null;
+page.select("100");
+page.select("12");
+const notCompared = ringChart(doc);
+out({ compared, widened, notCompared, years: trendRows.length });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    compared = result["compared"]
+    assert compared["ringLines"] == 1
+    assert compared["ringPoints"] == result["years"] == 4
+    assert compared["ringPointFill"] == ["none"] * 4
+    assert compared["ringPointSize"] == [["8", "8"]] * 4
+    assert "Offset site" in compared["legend"]
+    assert "Surroundings (500 m ring)" in compared["legend"]
+    # The ring is drawn under the site series.
+    order = compared["order"]
+    assert order.index("ring-line") < order.index("point-fitted")
+    assert max(i for i, c in enumerate(order) if c == "ring-point") < order.index("point-fitted")
+    # One y scale: every ring marker sits inside the plot, between the first and last gridline.
+    assert all(min(compared["grid"]) <= y <= max(compared["grid"]) for y in compared["ys"])
+    widened = result["widened"]
+    assert float(widened["tickText"][0]) <= 0.1
+    assert all(min(widened["grid"]) <= y <= max(widened["grid"]) for y in widened["ys"])
+    none = result["notCompared"]
+    assert none["ringLines"] == 0
+    assert none["ringPoints"] == 0
+    assert not any("Surroundings" in entry for entry in none["legend"])
+    assert not any(entry == "Offset site" for entry in none["legend"])
+    assert none["sitePoints"] == 4
+
+
+def test_method_section_explains_the_ring_comparison() -> None:
+    html = site_text("offsets.html")
+    paragraph = re.search(r'<p id="surroundings-method">(.*?)</p>', html, re.S)
+    assert paragraph is not None
+    for needle in ("500 m ring", "gap", "weather", "does not show why"):
+        assert needle in paragraph.group(1), needle
+    by_id = {attrs["id"]: tag for tag, attrs in parse("offsets.html").tags if attrs.get("id")}
+    assert by_id["surroundings-counts"] == "ul"
+    assert html.index('id="sensitivity"') < html.index('id="surroundings-method"')
+    assert html.index('id="surroundings-counts"') < html.index("Data and coordinate systems")
+
+
+def test_surroundings_counts_fill_from_the_features(
+    node: str, tmp_path: Path, stub_export: Path
+) -> None:
+    body = (
+        LOAD
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+O.renderPage(doc, data);
+const items = doc.elements["surroundings-counts"].children.map((li) => textOf(li).trim());
+const counts = O.surroundingsCounts(data.offsets);
+const bare = { features: [{ properties: {} }, { properties: { surroundings_class: "greener" } }] };
+out({ items, counts, bare: O.surroundingsCounts(bare), missing: O.renderSurroundingsCounts(
+  { getElementById: () => null }, counts) });
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["items"] == [
+        "Greener than its surroundings: 1 offset",
+        "No clear difference from its surroundings: 1 offset",
+        "Browner than its surroundings: 1 offset",
+        "Not compared: 1 offset",
+    ]
+    assert result["counts"] == {
+        "greener": 1,
+        "no_clear_difference": 1,
+        "browner": 1,
+        "not_compared": 1,
+    }
+    assert result["bare"] == {
+        "greener": 1,
+        "no_clear_difference": 0,
+        "browner": 0,
+        "not_compared": 1,
+    }
+    assert result["missing"] is False

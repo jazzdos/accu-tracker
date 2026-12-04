@@ -15,6 +15,7 @@
   --selected-bg: #e8f1fb;
   --chart-fitted: #2a78d6;
   --chart-excluded: #55626e;
+  --chart-ring: #7a7a7a;
   --map-height: clamp(320px, 60vh, 640px);
 }
 
@@ -28,6 +29,7 @@
     --selected-bg: #1f2d3a;
     --chart-fitted: #3987e5;
     --chart-excluded: #a3afb9;
+    --chart-ring: #8c8c8c;
   }
 }
 
@@ -415,6 +417,21 @@ tr.selected td {
   stroke-linecap: round;
 }
 
+.ndvi-chart .ring-line {
+  fill: none;
+  stroke: var(--chart-ring);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ndvi-chart .ring-point {
+  fill: none;
+  stroke: var(--chart-ring);
+  stroke-width: 2;
+}
+
 .ndvi-chart .decision-line {
   stroke: var(--muted);
   stroke-width: 1;
@@ -463,6 +480,15 @@ tr.selected td {
 
 .key-excluded {
   border: 2px solid var(--chart-excluded);
+}
+
+.key-site {
+  background: var(--chart-fitted);
+}
+
+.key-ring {
+  border: 2px solid var(--chart-ring);
+  border-radius: 0;
 }
 
 .key-fit {

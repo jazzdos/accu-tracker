@@ -179,8 +179,14 @@ site box plus 500 m, so the ring estimate is at least the site estimate. `s2 run
 --ring --yes` measures the ring (extent `offset_ring`) instead of the site and writes
 `curated/offset_ring_vegetation_trend.parquet` and `reports/offset_ring_s2_bytes_<UTC>.csv`; it never
 reads or writes the site file, and `s2_trend.run` refuses ring projects for any other file.
-`accu-tracker load` does not read the ring file. Nothing about the ring is loaded, built, exported or
-shown until the owner decides on the run.
+`accu-tracker load` loads the ring results file and the ring land fractions into the raw ring tables
+(`raw.offset_ring_vegetation_trend` and `raw.offset_ring_land_fraction`), never into
+`raw.offset_vegetation_trend`. Two dbt marts, both tagged `offsets`, are built from them:
+`marts.fct_offset_surroundings` (the comparison of each current offset's trend with its ring) and
+`marts.fct_offset_ring_trend` (the ring series by year). The export carries the comparison
+(`surroundings_class`, `surroundings_reason`, `surroundings_slope`, `surroundings_p`) and the ring
+series (`ring_ndvi_median`), and the offsets page shows them. The ring results are not refreshed by the
+monthly run: they come from the one-off 2026-11-20 run, `accu-tracker s2 run --subject offsets --ring`.
 
 `accu-tracker load` reads `curated/offset_vegetation_trend.parquet` into `raw.offset_vegetation_trend`,
 with the `project_id` column (which holds the offset ID) exposed as `offset_id`; the table is
@@ -281,12 +287,15 @@ The file is never written under `reports/export/`, and `accu-tracker upload` doe
 marts and the curated offsets geometry, never from the GeoPackage. `offsets-<sha8>.geojson` has one
 feature per current offset at the latest offsets `as_of` that has a polygon, with the properties
 `offset_id`, `offset_type`, `statutory_part`, `offset_bioregions`, `stated_area_ha`,
-`computed_area_ha`, `decision_year`, `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years`
-and `is_small_site`. The
+`computed_area_ha`, `decision_year`, `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years`,
+`is_small_site`, `surroundings_class`, `surroundings_reason`, `surroundings_slope` and
+`surroundings_p`. The four `surroundings_*` properties come from `marts.fct_offset_surroundings`
+(site minus ring NDVI gap); they are null or `not_compared` when no ring is loaded. The
 geometry is simplified in EPSG:7844 with the ACCU tolerance and transformed once to EPSG:4326.
 Fund-only offsets have no polygon, so they are left out and counted as `fund_only_offsets` in
 `manifest.json`. `offset-trend-<sha8>.json` has the rows `offset_id`, `year`, `ndvi_median`,
-`valid_fraction` and `observation_count`; its manifest entry records `crs`, `resolution_m`,
+`valid_fraction`, `observation_count` and `ring_ndvi_median`, which is null unless the offset was
+compared; its manifest entry records `crs`, `resolution_m`,
 `window_start` and `window_end` once. `offset-overlap-<sha8>.json` has the rows `offset_id`,
 `project_id`, `project_name`, `overlap_ha`, `share_of_offset`, `share_of_project`, `touches_cea` and
 `is_sliver`. `offset-trend-sensitivity-<sha8>.json` has the rows `method`, `parameter`,

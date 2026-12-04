@@ -586,3 +586,83 @@ models:
         tests:
           - not_null:
               config: {tags: [offsets]}
+
+  - name: fct_offset_ring_trend
+    description: >-
+      One row per offset and year: annual NDVI of the offset's 500 m context ring (V4), the offset
+      polygon buffered by 500 m in EPSG:3577 minus every offset polygon. Only `offset_ring` rows
+      with status ok are kept, from raw.offset_ring_vegetation_trend. Empty until the ring results
+      are loaded.
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id) the ring surrounds.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: year
+        description: >-
+          Calendar year of the August to October window.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+      - name: ndvi_median
+        description: >-
+          Median NDVI (unitless) of the ring's pooled valid pixels; null when none was valid.
+      - name: observation_count
+        description: >-
+          Number of clear Sentinel-2 observations in the window.
+
+  - name: fct_offset_surroundings
+    description: >-
+      One row per current offset in dim_offset (V4): its NDVI trend compared with its 500 m ring.
+      The gap is site minus ring annual median NDVI over the years where both have at least var
+      min_observations (3) clear observations, from the decision year on (all years without one).
+      The gap is tested with the Mann-Kendall macro of the site trend, at var offset_trend_alpha
+      and var offset_trend_min_years: greener when p is below alpha and the Theil-Sen gap slope is
+      positive, browner when negative, no_clear_difference otherwise. Offsets that cannot be
+      compared are not_compared with a reason. NDVI is unitless; the gap slope is NDVI per year.
+    columns:
+      - name: offset_id
+        description: >-
+          Source offset identifier (o_id).
+        tests:
+          - unique:
+              config: {tags: [offsets]}
+          - not_null:
+              config: {tags: [offsets]}
+      - name: comparison_class
+        description: >-
+          greener, browner, no_clear_difference or not_compared.
+        tests:
+          - not_null:
+              config: {tags: [offsets]}
+          - accepted_values:
+              arguments:
+                values: ['greener', 'browner', 'no_clear_difference', 'not_compared']
+              config: {tags: [offsets]}
+      - name: not_compared_reason
+        description: >-
+          Why the offset is not_compared, in order: no_ring (no ring result or land fraction),
+          ring_mostly_water (ring land fraction under var offset_ring_land_fraction_min, or ring
+          yearly median NDVI under var offset_ring_water_ndvi_cutoff in at least var
+          offset_ring_water_year_share of its years), too_few_years (fewer than var
+          offset_trend_min_years paired years). Null when compared.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['no_ring', 'ring_mostly_water', 'too_few_years']
+              config: {tags: [offsets]}
+      - name: gap_slope_per_year
+        description: >-
+          Theil-Sen slope of the site minus ring gap, NDVI per year; null when not compared.
+      - name: gap_mk_p_value
+        description: >-
+          Two-sided Mann-Kendall p of the gap; null when not compared.
+      - name: compared_years
+        description: >-
+          Years where site and ring both qualify; 0 without a ring.
+      - name: ring_land_fraction
+        description: >-
+          Share of the ring that lies on land, 0 to 1, from raw.offset_ring_land_fraction; null
+          without a ring land fraction.

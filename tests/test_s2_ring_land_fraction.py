@@ -23,6 +23,7 @@ from accu_tracker.s2_trend import (
     run,
     write_ring_land_fractions,
 )
+from tests.fixture_root import clear_ring_results
 from tests.s2_offsets_fakes import grid_load, one_item_search
 
 SUBSET_IDS = [
@@ -42,7 +43,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "abs-states" / "wa-response.json"
 
 def _copy_root(source: Paths, tmp_path: Path) -> Paths:
     shutil.copytree(source.root, tmp_path / "root")
-    return Paths(root=tmp_path / "root")
+    return clear_ring_results(Paths(root=tmp_path / "root"))
 
 
 def _with_boundary(paths: Paths) -> Paths:

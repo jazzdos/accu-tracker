@@ -212,8 +212,19 @@ OFFSET_FEATURE_FIELDS = (
     "mk_p_value",
     "fitted_years",
     "is_small_site",
+    "surroundings_class",
+    "surroundings_reason",
+    "surroundings_slope",
+    "surroundings_p",
 )
-OFFSET_TREND_FIELDS = ("offset_id", "year", "ndvi_median", "valid_fraction", "observation_count")
+OFFSET_TREND_FIELDS = (
+    "offset_id",
+    "year",
+    "ndvi_median",
+    "valid_fraction",
+    "observation_count",
+    "ring_ndvi_median",
+)
 OFFSET_OVERLAP_FIELDS = (
     "offset_id",
     "project_id",
@@ -246,6 +257,8 @@ OFFSETS_MARTS = (
     "fct_offset_vegetation_trend",
     "fct_offset_accu_overlap",
     "fct_offset_trend_sensitivity",
+    "fct_offset_surroundings",
+    "fct_offset_ring_trend",
 )
 OFFSETS_LICENCE = "CC BY-NC 4.0"
 OFFSETS_ATTRIBUTION = (
@@ -270,13 +283,20 @@ SOURCES_MD_NAME = "SOURCES.md"
 OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
-    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site "
+    "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site, "
+    "v.comparison_class as surroundings_class, v.not_compared_reason as surroundings_reason, "
+    "v.gap_slope_per_year as surroundings_slope, v.gap_mk_p_value as surroundings_p "
     "from marts.fct_offset_vegetation_summary s "
-    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ?"
+    "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ? "
+    "left join marts.fct_offset_surroundings v on v.offset_id = s.offset_id"
 )
 OFFSET_TREND_QUERY = (
-    "select offset_id, year, ndvi_median, valid_fraction, observation_count "
-    "from marts.fct_offset_vegetation_trend order by offset_id, year"
+    "select t.offset_id, t.year, t.ndvi_median, t.valid_fraction, t.observation_count, "
+    "case when v.comparison_class <> 'not_compared' then r.ndvi_median end as ring_ndvi_median "
+    "from marts.fct_offset_vegetation_trend t "
+    "left join marts.fct_offset_surroundings v on v.offset_id = t.offset_id "
+    "left join marts.fct_offset_ring_trend r on r.offset_id = t.offset_id and r.year = t.year "
+    "order by t.offset_id, t.year"
 )
 OFFSET_OVERLAP_QUERY = (
     "select offset_id, project_id, project_name, overlap_ha, share_of_offset, "

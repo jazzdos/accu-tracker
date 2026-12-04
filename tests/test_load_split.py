@@ -17,6 +17,8 @@ OFFSETS_TABLES = (
     "offset_geometry",
     "offset_accu_overlap",
     "offset_vegetation_trend",
+    "offset_ring_vegetation_trend",
+    "offset_ring_land_fraction",
 )
 
 
