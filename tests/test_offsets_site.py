@@ -586,7 +586,16 @@ def test_offsets_page_panel_and_trust_cue_markup() -> None:
         assert needle in header, needle
     limits = re.search(r'<p id="ndvi-limits"[^>]*>(.*?)</p>', text, re.DOTALL)
     assert limits is not None
-    for word in ("greenness", "species", "condition", "cause", "not why"):
+    for word in (
+        "greenness",
+        "species",
+        "condition",
+        "cause",
+        "not why",
+        "passed the trend test",
+        "a few hundredths of NDVI",
+        "aerial photos",
+    ):
         assert word in limits.group(1), word
     budget = (ROOT / "src" / "accu_tracker" / "budget.py").read_text(encoding="utf-8")
     assert re.search(r'WINDOW = \("08-01", "10-31"\)', budget)
