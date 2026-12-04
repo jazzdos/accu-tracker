@@ -143,7 +143,14 @@ def test_notebook_names_the_method_and_crs() -> None:
     nb = nbformat.read(NOTEBOOK, as_version=4)
     markdown = "\n".join(c.source for c in nb.cells if c.cell_type == "markdown")
     code = "\n".join(c.source for c in nb.cells if c.cell_type == "code")
-    for text in ("geospatial:accuracy-and-area", "Olofsson", "EPSG:7844", "EPSG:3577"):
+    for text in (
+        "geospatial:accuracy-and-area",
+        "Olofsson",
+        "Stehman",
+        "Wilson",
+        "EPSG:7844",
+        "EPSG:3577",
+    ):
         assert text in markdown, text
     assert "SEED = 20261119" in code
 
@@ -213,9 +220,9 @@ def test_analysis_matches_a_hand_calculation(
 
     table = pd.read_csv(labelled / "v5-accuracy.csv")
     assert list(table.columns) == [
-        "estimator", "measure", "class", "estimate", "se", "low_95", "high_95"
+        "estimator", "measure", "class", "estimate", "se", "low_95", "high_95", "interval"
     ]  # fmt: skip
-    assert set(table["estimator"]) == {"olofsson2014"}
+    assert set(table["estimator"]) == {"stehman2014"}
     z = statistics.NormalDist().inv_cdf(0.975)
     approx = {"rel": 1e-9, "abs": 1e-12}
     rows = {(r["measure"], r["class"]): r for _, r in table.iterrows()}
@@ -226,6 +233,8 @@ def test_analysis_matches_a_hand_calculation(
     weight = {c: DESIGN_COUNTS[c] / total for c in CLASS_ORDER}
     norm = {i: label.strip().lower().replace(" ", "_") for i, label in _labels().items()}
     n = {c: len(DESIGN[c]) for c in CLASS_ORDER}
+    # Stehman (2014) finite population correction per stratum, f_h = 1 - n_h / N_h.
+    fpc = {c: 1 - n[c] / DESIGN_COUNTS[c] for c in CLASS_ORDER}
     n_ij = {(i, j): 0 for i in CLASS_ORDER for j in CLASS_ORDER}
     for i in CLASS_ORDER:
         for offset_id in DESIGN[i]:
@@ -234,28 +243,43 @@ def test_analysis_matches_a_hand_calculation(
     expected: dict[tuple[str, str], tuple[float, float]] = {}
     expected[("overall", "all")] = (
         sum(weight[c] * user[c] for c in CLASS_ORDER),
-        math.sqrt(sum(weight[c] ** 2 * user[c] * (1 - user[c]) / (n[c] - 1) for c in CLASS_ORDER)),
+        math.sqrt(
+            sum(weight[c] ** 2 * fpc[c] * user[c] * (1 - user[c]) / (n[c] - 1) for c in CLASS_ORDER)
+        ),
     )
     for c in CLASS_ORDER:
-        expected[("users", c)] = (user[c], math.sqrt(user[c] * (1 - user[c]) / (n[c] - 1)))
+        expected[("users", c)] = (user[c], math.sqrt(fpc[c] * user[c] * (1 - user[c]) / (n[c] - 1)))
     p = {(i, j): weight[i] * n_ij[(i, j)] / n[i] for i in CLASS_ORDER for j in CLASS_ORDER}
     for j in CLASS_ORDER:
         column = sum(p[(i, j)] for i in CLASS_ORDER)
         producer = p[(j, j)] / column
-        # Olofsson et al. (2014) Eq. 7, written out by hand from N_i, n_i and n_ij.
+        # Olofsson et al. (2014) Eq. 7 with each stratum term times f_h (Stehman 2014), written
+        # out by hand from N_i, n_i and n_ij.
         n_hat = sum(DESIGN_COUNTS[i] * n_ij[(i, j)] / n[i] for i in CLASS_ORDER)
-        own = DESIGN_COUNTS[j] ** 2 * (1 - producer) ** 2 * user[j] * (1 - user[j]) / (n[j] - 1)
+        own = (
+            DESIGN_COUNTS[j] ** 2
+            * fpc[j]
+            * (1 - producer) ** 2
+            * user[j]
+            * (1 - user[j])
+            / (n[j] - 1)
+        )
         others = sum(
-            DESIGN_COUNTS[i] ** 2 * (n_ij[(i, j)] / n[i]) * (1 - n_ij[(i, j)] / n[i]) / (n[i] - 1)
+            DESIGN_COUNTS[i] ** 2
+            * fpc[i]
+            * (n_ij[(i, j)] / n[i])
+            * (1 - n_ij[(i, j)] / n[i])
+            / (n[i] - 1)
             for i in CLASS_ORDER
             if i != j
         )
         variance = (own + producer**2 * others) / n_hat**2
         expected[("producers", j)] = (producer, math.sqrt(variance))
     assert expected[("overall", "all")][0] == pytest.approx(0.8114213197969543)
-    assert expected[("overall", "all")][1] == pytest.approx(0.13735686375138825)
+    assert expected[("overall", "all")][1] == pytest.approx(0.13568255086850672)
+    assert expected[("users", "falling")][1] == pytest.approx(0.2581988897471611)
     assert [expected[("producers", c)][1] for c in CLASS_ORDER] == pytest.approx(
-        [0.0892761527, 0.1551917524, 0.0445823152], rel=1e-6
+        [0.0801886564266565, 0.1501205915256132, 0.042366444273296666]
     )
     assert [expected[("producers", c)][0] for c in CLASS_ORDER] == pytest.approx(
         [0.9042145593869731, 0.16, 0.9398496240601504]
@@ -264,9 +288,23 @@ def test_analysis_matches_a_hand_calculation(
         row = rows[key_]
         assert row["estimate"] == pytest.approx(estimate, **approx), key_
         assert row["se"] == pytest.approx(se, **approx), key_
-        assert row["low_95"] == pytest.approx(estimate - z * se, **approx), key_
-        assert row["high_95"] == pytest.approx(estimate + z * se, **approx), key_
-    assert rows[("users", "falling")]["se"] == pytest.approx(0.28867513459481287)
+        if key_[0] == "users":
+            # Wilson interval on the effective sample size n_eff = n_h / f_h.
+            n_eff = n[key_[1]] / fpc[key_[1]]
+            centre = (estimate + z**2 / (2 * n_eff)) / (1 + z**2 / n_eff)
+            half = (
+                z
+                / (1 + z**2 / n_eff)
+                * math.sqrt(estimate * (1 - estimate) / n_eff + z**2 / (4 * n_eff**2))
+            )
+            assert row["interval"] == "wilson", key_
+            assert row["low_95"] == pytest.approx(centre - half, **approx), key_
+            assert row["high_95"] == pytest.approx(centre + half, **approx), key_
+        else:
+            assert row["interval"] == "normal", key_
+            assert row["low_95"] == pytest.approx(max(estimate - z * se, 0.0), **approx), key_
+            assert row["high_95"] == pytest.approx(min(estimate + z * se, 1.0), **approx), key_
+    assert rows[("users", "falling")]["se"] == pytest.approx(0.2581988897471611)
     # site_count rows: the estimated number of tested sites per reference class.
     site_count = {c: rows[("site_count", c)]["estimate"] for c in CLASS_ORDER}
     # Olofsson Eq. 10 times the total site count N, by hand.
@@ -274,19 +312,26 @@ def test_analysis_matches_a_hand_calculation(
         j: total
         * math.sqrt(
             sum(
-                weight[i] ** 2 * (n_ij[(i, j)] / n[i]) * (1 - n_ij[(i, j)] / n[i]) / (n[i] - 1)
+                weight[i] ** 2
+                * fpc[i]
+                * (n_ij[(i, j)] / n[i])
+                * (1 - n_ij[(i, j)] / n[i])
+                / (n[i] - 1)
                 for i in CLASS_ORDER
             )
         )
         for j in CLASS_ORDER
     }
     assert [count_se[c] for c in CLASS_ORDER] == pytest.approx(
-        [12.8156155, 52.8165063, 54.0415581], rel=1e-6
+        [12.142487389328432, 52.25338904479465, 53.396535468136875]
     )
     for c in CLASS_ORDER:
         row = rows[("site_count", c)]
         assert row["se"] == pytest.approx(count_se[c], **approx)
-        assert row["low_95"] == pytest.approx(row["estimate"] - z * row["se"], **approx)
+        assert row["low_95"] == pytest.approx(max(row["estimate"] - z * row["se"], 0.0), **approx)
+        assert row["high_95"] == pytest.approx(
+            min(row["estimate"] + z * row["se"], total), **approx
+        )
     assert sum(site_count.values()) == pytest.approx(total)
     for j in CLASS_ORDER:
         assert site_count[j] == pytest.approx(total * sum(p[(i, j)] for i in CLASS_ORDER), **approx)
@@ -311,6 +356,26 @@ def test_analysis_matches_a_hand_calculation(
     for i in CLASS_ORDER:
         for j in CLASS_ORDER:
             assert proportions.loc[i, j] == pytest.approx(p[(i, j)], **approx)
+
+
+def test_a_class_sampled_in_full_has_a_zero_width_users_interval(
+    offsets_warehouse: Paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = tmp_path / "fixture"
+    labelled = tmp_path / "labelled"
+    run_notebook(offsets_warehouse.root, fixture, monkeypatch)
+    labelled_copy(fixture, labelled, _labels())
+    key_path = labelled / "v5-sample-key.json"
+    key = json.loads(key_path.read_text())
+    key["class_counts"]["falling"] = 4  # the falling stratum is sampled in full
+    key_path.write_text(json.dumps(key, indent=2))
+    run_notebook(offsets_warehouse.root, labelled, monkeypatch)
+    table = pd.read_csv(labelled / "v5-accuracy.csv")
+    row = table[(table["measure"] == "users") & (table["class"] == "falling")].iloc[0]
+    assert row["interval"] == "wilson"
+    assert row["estimate"] == pytest.approx(0.5)
+    assert row["se"] == 0.0
+    assert row["low_95"] == row["high_95"] == row["estimate"]
 
 
 def test_analysis_waits_for_labels(

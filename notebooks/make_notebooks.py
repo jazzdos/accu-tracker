@@ -241,10 +241,15 @@ that passes is `rising` or `falling` by the sign of its Theil-Sen slope; every o
 `no_clear_trend`. The population is the tested sites only (`rising`, `falling` and
 `no_clear_trend`); `not_tested` sites have no class to check.
 
-The method is the `geospatial:accuracy-and-area` skill: the Olofsson et al. (2014) stratified
-estimators, with the strata equal to the trend classes and the strata weights taken from the
-class counts, computed with `geoframe.accuracy.olofsson`. The estimate is per site, not per
-hectare.
+The method is the `geospatial:accuracy-and-area` skill: the Stehman (2014) stratified
+estimators through `geoframe.accuracy.stehman`, with the strata equal to the trend classes and
+the strata weights N_h taken from the key's class counts. The point estimates equal those of
+Olofsson et al. (2014). Stehman applies the finite population correction 1 - n_h / N_h, so a
+class sampled in full (`falling` at 2026-11-15, 20 of 20 sites) has no sampling error. User's
+accuracy gets a Wilson (1927) 95% interval on the effective sample size, because a normal
+interval under-covers at 20 to 25 units per class; the other intervals are normal from the
+Stehman standard error, clipped to the valid range, and the `interval` column says which. The
+estimate is per site, not per hectare.
 """
 
 V5_OVERVIEW = """## Overview of the task
@@ -283,6 +288,7 @@ and `*.gpkg` are gitignored. Never publish them.
 V5_SETUP = """import json
 import os
 from pathlib import Path
+from statistics import NormalDist
 
 import duckdb
 import geopandas as gpd
@@ -290,7 +296,7 @@ import numpy as np
 import pandas as pd
 import pyogrio
 import shapely
-from geoframe.accuracy import confidence_interval, error_matrix, olofsson
+from geoframe.accuracy import confidence_interval, error_matrix, olofsson, stehman
 from geoframe.crs import expect_epsg
 
 from accu_tracker.config import Paths
@@ -457,18 +463,22 @@ The labeller is the project owner.
 
 V5_ESTIMATE_MD = """### Estimate accuracy
 
-This section follows the `geospatial:accuracy-and-area` skill: the Olofsson et al. (2014)
-estimators through `geoframe.accuracy.olofsson`, with the strata equal to the trend classes and
-the weights W_h = N_h / N taken from the key's class counts (tested sites at the sample's
-`as_of`).
+This section follows the `geospatial:accuracy-and-area` skill: the Stehman (2014) stratified
+estimators through `geoframe.accuracy.stehman`. The point estimates equal the Olofsson et al.
+(2014) estimates; each stratum variance term is multiplied by the finite population correction
+f_h = 1 - n_h / N_h. The strata equal the trend classes and the weights W_h = N_h / N come from
+the key's class counts (tested sites at the sample's `as_of`).
 
 - User's accuracy is the share of sites of a class whose label agrees with the class.
-- Overall, user's and producer's accuracy are reported with standard errors and 95% normal
-  intervals, which are not clipped to 0 to 1.
-- The implementation is checked against Olofsson Table 8 first.
-- A class sampled in full, as `falling` was at 2026-11-15 (20 sites), still gets an Olofsson
-  variance because the estimator has no finite population correction, so its interval is
-  conservative.
+- Overall and producer's accuracy and the site counts are reported with standard errors and 95%
+  normal intervals, clipped to 0 to 1 (0 to the total site count for site counts). User's
+  accuracy gets a Wilson (1927) 95% interval on the effective sample size n_eff = n_h / f_h,
+  because a normal interval under-covers at 20 to 25 units per class; the `interval` column of
+  `v5-accuracy.csv` names the method of each row.
+- The implementation is checked against Olofsson Table 8 first, with both the Olofsson and the
+  Stehman estimators.
+- A class sampled in full, as `falling` was at 2026-11-15 (20 sites), has f_h = 0, so its user's
+  accuracy standard error is 0 and its interval has zero width.
 - The section reads only the labelled GeoPackage and the key, never the warehouse, so a later
   monthly run cannot change the evaluation.
 - It writes `v5-units.csv`, `v5-error-matrix.csv` (sample counts, map class by reference class),
@@ -488,7 +498,25 @@ table8_areas = dict(zip(T8, (18000, 13500, 288000, 580500), strict=True))
 table8 = olofsson(table8_counts, table8_areas, classes=T8)
 assert round(table8.overall, 4) == 0.9465, table8.overall
 assert round(table8.overall_se, 4) == 0.0094, table8.overall_se
-print(f"Olofsson Table 8: overall {table8.overall:.4f}, SE {table8.overall_se:.4f}")"""
+print(f"Olofsson Table 8: overall {table8.overall:.4f}, SE {table8.overall_se:.4f}")
+
+# Stehman (2014) on the same table: one entry per sample unit, strata = map labels, stratum
+# sizes = map area in whole 30 m cells (0.09 ha each), so 18000 ha is 200000 cells.
+table8_units = [
+    (m, r) for m, row in table8_counts.items() for r, count in row.items() for _ in range(count)
+]
+table8_cells = {c: round(area / 0.09) for c, area in table8_areas.items()}
+table8_map = [m for m, _ in table8_units]
+table8_st = stehman(
+    table8_map,
+    map_labels=table8_map,
+    reference_labels=[r for _, r in table8_units],
+    stratum_sizes=table8_cells,
+    classes=T8,
+)
+assert round(table8_st.overall, 4) == 0.9465, table8_st.overall
+assert round(table8_st.overall_se, 4) == 0.0094, table8_st.overall_se
+print(f"Stehman Table 8: overall {table8_st.overall:.4f}, SE {table8_st.overall_se:.4f}")"""
 
 V5_READ_LABELS = r"""labelled = gpd.read_file(SAMPLE_GPKG, layer="sample", engine="pyogrio")
 expect_epsg(labelled.crs, SOURCE_EPSG)
@@ -526,11 +554,32 @@ else:
         raise ValueError(f"labels not in {list(CLASSES)}: {bad}")
     labels_ready = True"""
 
+V5_WILSON = """def wilson_interval(share, n_eff, level):
+    \"\"\"Wilson score interval for a share on an effective sample size n_eff = n_h / f_h.
+
+    f_h = 1 - n_h / N_h is the finite population correction of the stratum. A stratum sampled in
+    full has f_h = 0 and an infinite n_eff, and its interval has zero width.
+    \"\"\"
+    if np.isinf(n_eff):
+        return share, share
+    z = NormalDist().inv_cdf(0.5 + level / 2)
+    denominator = 1 + z**2 / n_eff
+    centre = (share + z**2 / (2 * n_eff)) / denominator
+    half = z / denominator * np.sqrt(share * (1 - share) / n_eff + z**2 / (4 * n_eff**2))
+    return centre - half, centre + half"""
+
 V5_ESTIMATE = """if labels_ready:
     map_labels = [key["units"][i] for i in labelled.offset_id]
     matrix = error_matrix(map_labels=map_labels, reference_labels=list(reference), classes=CLASSES)
     class_counts = {c: key["class_counts"][c] for c in CLASSES}
-    estimate = olofsson(matrix, class_counts, classes=CLASSES)
+    estimate = stehman(
+        map_labels,
+        map_labels=map_labels,
+        reference_labels=list(reference),
+        stratum_sizes=class_counts,
+        classes=CLASSES,
+    )
+    sample_counts = pd.Series(map_labels).value_counts().to_dict()
 
     units = pd.DataFrame(
         {
@@ -551,6 +600,7 @@ V5_ESTIMATE = """if labels_ready:
     proportions_table.columns.name = "reference_class"
     proportions_table.to_csv(outputs / "v5-error-matrix-proportions.csv")
 
+    total_sites = sum(class_counts.values())
     rows = [("overall", "all", estimate.overall, estimate.overall_se)]
     for measure, values, errors in (
         ("users", estimate.users, estimate.users_se),
@@ -560,11 +610,29 @@ V5_ESTIMATE = """if labels_ready:
         rows += [(measure, c, values[c], errors[c]) for c in CLASSES]
     table = []
     for measure, name, value, se in rows:
-        low, high = confidence_interval(value, se, 0.95)
-        table.append((estimate.method, measure, name, value, se, low, high))
+        if measure == "users":
+            n_h, big_n_h = sample_counts[name], class_counts[name]
+            f_h = 1 - n_h / big_n_h
+            low, high = wilson_interval(value, n_h / f_h if f_h > 0 else np.inf, 0.95)
+            interval = "wilson"
+        else:
+            low, high = confidence_interval(value, se, 0.95)
+            upper = total_sites if measure == "site_count" else 1.0
+            low, high = max(low, 0.0), min(high, upper)
+            interval = "normal"
+        table.append((estimate.method, measure, name, value, se, low, high, interval))
     accuracy = pd.DataFrame(
         table,
-        columns=["estimator", "measure", "class", "estimate", "se", "low_95", "high_95"],
+        columns=[
+            "estimator",
+            "measure",
+            "class",
+            "estimate",
+            "se",
+            "low_95",
+            "high_95",
+            "interval",
+        ],
     )
     accuracy.to_csv(outputs / "v5-accuracy.csv", index=False)
     print(accuracy.to_string(index=False))
@@ -580,6 +648,12 @@ V5_SOURCES = """## Sources
 - Olofsson, P., Foody, G. M., Herold, M., Stehman, S. V., Woodcock, C. E. and Wulder, M. A.
   (2014), Good practices for estimating area and assessing accuracy of land change, Remote
   Sensing of Environment 148, 42-57, https://doi.org/10.1016/j.rse.2014.02.015 (cited only).
+- Stehman, S. V. (2014), Estimating area and map accuracy for stratified random sampling when
+  the strata are different from the map classes, International Journal of Remote Sensing 35(13),
+  4923-4939, https://doi.org/10.1080/01431161.2014.930207 (cited only).
+- Wilson, E. B. (1927), Probable inference, the law of succession, and statistical inference,
+  Journal of the American Statistical Association 22(158), 209-212,
+  https://doi.org/10.1080/01621459.1927.10502953 (cited only).
 - Rows in this repo's `data/SOURCES.md` carry the URL, licence, fetch date, checksum and CRS of
   each file.
 """
@@ -1033,6 +1107,7 @@ def v5_accuracy() -> nbformat.NotebookNode:
             new_markdown_cell(V5_ESTIMATE_MD),
             new_code_cell(V5_TABLE8),
             new_code_cell(V5_READ_LABELS),
+            new_code_cell(V5_WILSON),
             new_code_cell(V5_ESTIMATE),
             new_markdown_cell(V5_SOURCES),
         ]
