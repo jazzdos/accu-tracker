@@ -23,6 +23,17 @@ SURROUNDINGS_COLUMNS = [
 ]
 MIN_PAIRED_YEARS = 4
 MIN_OBSERVATIONS = 3
+SIDES_COLUMNS = ["comparison_class", "site_trend_class", "ring_trend_class", "offsets"]
+# Fixture counts (docs/plans/2026-12-05-v4-sides.md, Fixture design). The ring class is empty
+# when the offset is not compared.
+FIXTURE_SIDES = {
+    ("greener", "rising", "no_clear_trend"): 1,
+    ("greener", "rising", "falling"): 1,
+    ("browner", "rising", "rising"): 1,
+    ("no_clear_difference", "no_clear_trend", "no_clear_trend"): 1,
+    ("not_compared", "falling", ""): 1,
+    ("not_compared", "not_tested", ""): 5,
+}
 
 
 def run_notebook(data_root: Path, outputs: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -160,3 +171,49 @@ def test_markdown_names_the_crs_the_ring_and_the_methods() -> None:
         "International Journal of Applied Earth Observation and Geoinformation 59, 42-52",
     ):
         assert needle in text, needle
+
+
+def test_sides_csv_counts_offsets_by_comparison_site_and_ring_class(
+    offsets_warehouse: Paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs = tmp_path / "outputs"
+    run_notebook(offsets_warehouse.root, outputs, monkeypatch)
+    written = read_csv(outputs / "v4-sides.csv")
+    assert list(written.columns) == SIDES_COLUMNS
+    counts = {
+        (row.comparison_class, row.site_trend_class, row.ring_trend_class): int(row.offsets)
+        for row in written.itertuples(index=False)
+    }
+    assert len(counts) == len(written)
+    assert counts == FIXTURE_SIDES
+    expected = query(
+        offsets_warehouse,
+        """
+        select s.comparison_class, v.trend_class, coalesce(s.ring_trend_class, '') as ring,
+               count(*) as n
+        from marts.fct_offset_surroundings s
+        join marts.fct_offset_vegetation_summary v using (offset_id)
+        group by 1, 2, 3
+        """,
+    )
+    assert counts == {(a, b, c): int(n) for a, b, c, n in expected.itertuples(index=False)}
+    current = query(
+        offsets_warehouse, "select count(*) as n from marts.dim_offset where is_current"
+    )
+    assert sum(counts.values()) == int(current["n"].iloc[0])
+
+
+def test_markdown_explains_the_sides_output() -> None:
+    nb = nbformat.read(NOTEBOOK, as_version=4)
+    text = " ".join(" ".join(c.source for c in nb.cells if c.cell_type == "markdown").split())
+    for needle in (
+        "st-5a0c",
+        "v4-sides.csv",
+        "ring_trend_class",
+        "which side moved",
+        "not why a change happened",
+        "EPSG:7844",
+        "EPSG:3577",
+    ):
+        assert needle in text, needle
+    assert "held steady" not in text

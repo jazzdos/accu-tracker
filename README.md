@@ -185,7 +185,12 @@ reads or writes the site file, and `s2_trend.run` refuses ring projects for any 
 `marts.fct_offset_surroundings` (the comparison of each current offset's trend with its ring) and
 `marts.fct_offset_ring_trend` (the ring series by year). The export carries the comparison
 (`surroundings_class`, `surroundings_reason`, `surroundings_slope`, `surroundings_p`) and the ring
-series (`ring_ndvi_median`), and the offsets page shows them. The ring results are not refreshed by the
+series (`ring_ndvi_median`), and the offsets page shows them. `marts.fct_offset_surroundings` also
+classes the ring's own trend over the compared years with the site trend rule (`ring_trend_class`,
+`ring_slope_per_year` and `ring_mk_p_value`, null when the offset is not compared; st-5a0c); the
+export carries the class as `surroundings_ring_class`, and for greener and browner offsets the page
+adds a clause saying which side moved, which gives the direction of each side, not the cause. The
+ring results are not refreshed by the
 monthly run: they come from the one-off 2026-11-20 run, `accu-tracker s2 run --subject offsets --ring`.
 
 `accu-tracker load` reads `curated/offset_vegetation_trend.parquet` into `raw.offset_vegetation_trend`,
@@ -288,9 +293,10 @@ marts and the curated offsets geometry, never from the GeoPackage. `offsets-<sha
 feature per current offset at the latest offsets `as_of` that has a polygon, with the properties
 `offset_id`, `offset_type`, `statutory_part`, `offset_bioregions`, `stated_area_ha`,
 `computed_area_ha`, `decision_year`, `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years`,
-`is_small_site`, `surroundings_class`, `surroundings_reason`, `surroundings_slope` and
-`surroundings_p`. The four `surroundings_*` properties come from `marts.fct_offset_surroundings`
-(site minus ring NDVI gap); they are null or `not_compared` when no ring is loaded. The
+`is_small_site`, `surroundings_class`, `surroundings_reason`, `surroundings_slope`,
+`surroundings_p` and `surroundings_ring_class`. The five `surroundings_*` properties come from
+`marts.fct_offset_surroundings` (site minus ring NDVI gap, and the ring's own trend class); they
+are null or `not_compared` when no ring is loaded. The
 geometry is simplified in EPSG:7844 with the ACCU tolerance and transformed once to EPSG:4326.
 Fund-only offsets have no polygon, so they are left out and counted as `fund_only_offsets` in
 `manifest.json`. `offset-trend-<sha8>.json` has the rows `offset_id`, `year`, `ndvi_median`,

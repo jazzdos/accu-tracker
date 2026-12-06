@@ -10,6 +10,10 @@
 -- var('offset_ring_land_fraction_min'), or ring yearly median NDVI below
 -- var('offset_ring_water_ndvi_cutoff') in at least var('offset_ring_water_year_share') of its ok
 -- years; s2_trend.water_dominated_rings uses the same rule), too_few_years.
+-- The ring's own trend over the same compared years (st-5a0c) follows the site trend rule: the
+-- same macro on the ring's yearly ndvi_median, the Theil-Sen slope as the median pairwise slope,
+-- and offset_trend_class at the same alpha and minimum years. ring_trend_class,
+-- ring_slope_per_year and ring_mk_p_value are null when the offset is not compared.
 {% set min_obs = var('min_observations', 3) %}
 {% set alpha = var('offset_trend_alpha', 0.10) %}
 {% set min_years = var('offset_trend_min_years', 4) %}
@@ -62,7 +66,11 @@ land as (
 
 paired as (
 
-    select s.offset_id, s.year, s.ndvi_median - r.ndvi_median as ndvi_median
+    select
+        s.offset_id,
+        s.year,
+        s.ndvi_median - r.ndvi_median as ndvi_median,
+        r.ndvi_median as ring_ndvi_median
     from site s
     join ring r on r.offset_id = s.offset_id and r.year = s.year
     join current_offsets c on c.offset_id = s.offset_id
@@ -101,6 +109,36 @@ gap_p as (
 
 ),
 
+ring_series as (
+
+    -- the ring's own yearly NDVI over the compared years
+    select offset_id, year, ring_ndvi_median as ndvi_median
+    from paired
+
+),
+
+ring_pairs as (
+
+    select a.offset_id, (b.ndvi_median - a.ndvi_median) / (b.year - a.year) as slope
+    from ring_series a
+    join ring_series b on a.offset_id = b.offset_id and b.year > a.year
+
+),
+
+ring_slopes as (
+
+    select offset_id, median(slope) as ring_slope_per_year
+    from ring_pairs
+    group by 1
+
+),
+
+ring_p as (
+
+    {{ mann_kendall_p_values('ring_series', 'offset_id', ref('offset_mann_kendall_null'), min_years) }}
+
+),
+
 joined as (
 
     select
@@ -110,13 +148,18 @@ joined as (
         coalesce(w.low_years, 0) as low_years,
         coalesce(y.compared_years, 0) as compared_years,
         g.gap_slope_per_year,
-        p.mk_p_value as gap_mk_p_value
+        p.mk_p_value as gap_mk_p_value,
+        rs.ring_slope_per_year,
+        rp.mk_p_value as ring_mk_p_value,
+        rp.fitted_years as ring_fitted_years
     from current_offsets c
     left join land l using (offset_id)
     left join ring_water w using (offset_id)
     left join gap_years y using (offset_id)
     left join gap_slopes g using (offset_id)
     left join gap_p p using (offset_id)
+    left join ring_slopes rs using (offset_id)
+    left join ring_p rp using (offset_id)
 
 ),
 
@@ -146,5 +189,11 @@ select
     case when not_compared_reason is null then gap_slope_per_year end as gap_slope_per_year,
     case when not_compared_reason is null then gap_mk_p_value end as gap_mk_p_value,
     compared_years,
-    ring_land_fraction
+    ring_land_fraction,
+    case
+        when not_compared_reason is null
+            then {{ offset_trend_class('ring_mk_p_value', 'ring_slope_per_year', 'ring_fitted_years', alpha, min_years) }}
+    end as ring_trend_class,
+    case when not_compared_reason is null then ring_slope_per_year end as ring_slope_per_year,
+    case when not_compared_reason is null then ring_mk_p_value end as ring_mk_p_value
 from reasoned

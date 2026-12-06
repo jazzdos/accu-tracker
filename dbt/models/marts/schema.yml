@@ -622,6 +622,8 @@ models:
       and var offset_trend_min_years: greener when p is below alpha and the Theil-Sen gap slope is
       positive, browner when negative, no_clear_difference otherwise. Offsets that cannot be
       compared are not_compared with a reason. NDVI is unitless; the gap slope is NDVI per year.
+      The ring's own trend over the same compared years is classed with the site trend rule
+      (ring_trend_class, ring_slope_per_year, ring_mk_p_value; st-5a0c), null when not compared.
     columns:
       - name: offset_id
         description: >-
@@ -666,3 +668,21 @@ models:
         description: >-
           Share of the ring that lies on land, 0 to 1, from raw.offset_ring_land_fraction; null
           without a ring land fraction.
+      - name: ring_trend_class
+        description: >-
+          The ring's own NDVI trend over the compared years (st-5a0c): rising or falling when the
+          Mann-Kendall p is below var offset_trend_alpha and the Theil-Sen slope is positive or
+          negative, no_clear_trend otherwise, as the site trend class. Null when not compared.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['rising', 'falling', 'no_clear_trend']
+              config: {tags: [offsets]}
+      - name: ring_slope_per_year
+        description: >-
+          Theil-Sen slope of the ring's annual median NDVI over the compared years, NDVI per year;
+          null when not compared.
+      - name: ring_mk_p_value
+        description: >-
+          Two-sided Mann-Kendall p of the ring's annual median NDVI over the compared years; null
+          when not compared.
