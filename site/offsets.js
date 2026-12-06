@@ -58,6 +58,41 @@
     too_few_years: "Not compared: fewer than 4 years with both measured",
     no_ring: "Not compared: no ring was measured",
   });
+  // Which side moved (st-5a0c), for greener and browner offsets only. The site part comes from
+  // the offset's own trend_class and the ring part from surroundings_ring_class, keyed
+  // "site/ring" in the order of the design table. No clear trend is not evidence of no change.
+  const SIDE_PAIRS = Object.freeze([
+    "rising/no_clear_trend",
+    "falling/no_clear_trend",
+    "no_clear_trend/rising",
+    "no_clear_trend/falling",
+    "rising/falling",
+    "falling/rising",
+    "rising/rising",
+    "falling/falling",
+    "no_clear_trend/no_clear_trend",
+  ]);
+  const SIDE_CLAUSES = Object.freeze({
+    "rising/no_clear_trend": "the site rose; its surroundings show no clear trend",
+    "falling/no_clear_trend": "the site fell; its surroundings show no clear trend",
+    "no_clear_trend/rising": "its surroundings rose; the site shows no clear trend",
+    "no_clear_trend/falling": "its surroundings fell; the site shows no clear trend",
+    "rising/falling": "the site rose and its surroundings fell",
+    "falling/rising": "the site fell and its surroundings rose",
+    "no_clear_trend/no_clear_trend":
+      "neither shows a clear trend on its own, but the difference between them does",
+  });
+  // When both sides moved the same way, the comparison class says which moved faster.
+  const SIDE_BOTH_CLAUSES = Object.freeze({
+    greener: Object.freeze({
+      "rising/rising": "both rose, the site faster",
+      "falling/falling": "both fell, the surroundings faster",
+    }),
+    browner: Object.freeze({
+      "rising/rising": "both rose, the surroundings faster",
+      "falling/falling": "both fell, the site faster",
+    }),
+  });
   // These mirror dbt vars offset_trend_alpha and offset_trend_min_years in
   // dbt/dbt_project.yml and are used for the legend text only; the class comes from dbt.
   const TREND_ALPHA = 0.1;
@@ -225,10 +260,26 @@
     return Number(value).toFixed(digits);
   }
 
+  function ownEntry(table, key) {
+    return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
+  }
+
+  // The clause for a greener or browner offset, or null: a site class of not_tested, a missing
+  // ring class, or any other comparison class gives no clause.
+  function sideClause(row) {
+    const both = ownEntry(SIDE_BOTH_CLAUSES, row.surroundings_class);
+    if (!both) {
+      return null;
+    }
+    const pair = row.trend_class + "/" + row.surroundings_ring_class;
+    return ownEntry(both, pair) || ownEntry(SIDE_CLAUSES, pair);
+  }
+
   function surroundingsText(row) {
     const label = SURROUNDINGS_LABELS[row.surroundings_class];
     if (label) {
-      return label;
+      const clause = sideClause(row);
+      return clause ? label + ": " + clause : label;
     }
     return SURROUNDINGS_REASONS[row.surroundings_reason] || SURROUNDINGS_REASONS.no_ring;
   }
@@ -533,6 +584,35 @@
     return counts;
   }
 
+  // Offsets per clause, greener first then browner, each in SIDE_PAIRS order; only clauses
+  // with at least one offset. Offsets with no clause are counted only in surroundingsCounts.
+  function sideCounts(collection) {
+    const tally = new Map();
+    for (const feature of collection.features) {
+      const row = feature.properties || {};
+      if (sideClause(row)) {
+        const key = row.surroundings_class + "|" + row.trend_class + "/" + row.surroundings_ring_class;
+        tally.set(key, (tally.get(key) || 0) + 1);
+      }
+    }
+    const items = [];
+    for (const comparison of ["greener", "browner"]) {
+      for (const pair of SIDE_PAIRS) {
+        const count = tally.get(comparison + "|" + pair) || 0;
+        if (count > 0) {
+          const [site, ring] = pair.split("/");
+          const clause = sideClause({
+            surroundings_class: comparison,
+            trend_class: site,
+            surroundings_ring_class: ring,
+          });
+          items.push({ comparison, clause, count });
+        }
+      }
+    }
+    return items;
+  }
+
   function offsetCount(count) {
     const n = Number.isFinite(count) ? count : 0;
     return n + (n === 1 ? " offset" : " offsets");
@@ -601,6 +681,21 @@
       return li;
     });
     list.replaceChildren(...items);
+    return true;
+  }
+
+  function renderSideCounts(doc, items) {
+    const list = doc.getElementById("surroundings-sides");
+    if (!list) {
+      return false;
+    }
+    const lis = (items || []).map((item) => {
+      const li = doc.createElement("li");
+      li.textContent =
+        SURROUNDINGS_LABELS[item.comparison] + ": " + item.clause + " (" + offsetCount(item.count) + ")";
+      return li;
+    });
+    list.replaceChildren(...lis);
     return true;
   }
 
@@ -1429,6 +1524,7 @@
     setHidden(doc, "offset-chart", true);
     renderLegend(doc, trendCounts(data.offsets));
     renderSurroundingsCounts(doc, surroundingsCounts(data.offsets));
+    renderSideCounts(doc, sideCounts(data.offsets));
     renderLegendRule(doc);
     renderSensitivity(doc, data.sensitivity);
     const fundOnly = Number.isFinite(entry.fund_only_offsets) ? entry.fund_only_offsets : 0;
@@ -2090,6 +2186,10 @@
     SURROUNDINGS_LABELS,
     SURROUNDINGS_REASONS,
     surroundingsText,
+    SIDE_PAIRS,
+    SIDE_CLAUSES,
+    SIDE_BOTH_CLAUSES,
+    sideClause,
     TREND_ALPHA,
     TREND_MIN_YEARS,
     NOT_PUBLISHED_MESSAGE,
@@ -2136,6 +2236,8 @@
     trendCounts,
     surroundingsCounts,
     renderSurroundingsCounts,
+    sideCounts,
+    renderSideCounts,
     legendItems,
     renderLegend,
     legendRule,

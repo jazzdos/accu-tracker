@@ -74,6 +74,8 @@ OFFSET_PAGE_IDS = (
     "data-files",
     "surroundings-method",
     "surroundings-counts",
+    "surroundings-sides-method",
+    "surroundings-sides",
 )
 
 
@@ -172,6 +174,7 @@ def _stub_features() -> list[dict[str, Any]]:
                 "surroundings_reason": None,
                 "surroundings_slope": 0.004,
                 "surroundings_p": 0.02,
+                "surroundings_ring_class": "falling",
             },
             (115.80, -32.00),
         ),
@@ -193,6 +196,7 @@ def _stub_features() -> list[dict[str, Any]]:
                 "surroundings_reason": "no_ring",
                 "surroundings_slope": None,
                 "surroundings_p": None,
+                "surroundings_ring_class": None,
             },
             (115.82, -32.00),
         ),
@@ -214,6 +218,7 @@ def _stub_features() -> list[dict[str, Any]]:
                 "surroundings_reason": None,
                 "surroundings_slope": -0.006,
                 "surroundings_p": 0.03,
+                "surroundings_ring_class": "rising",
             },
             (115.84, -32.00),
         ),
@@ -235,6 +240,7 @@ def _stub_features() -> list[dict[str, Any]]:
                 "surroundings_reason": None,
                 "surroundings_slope": 0.001,
                 "surroundings_p": 0.7,
+                "surroundings_ring_class": "no_clear_trend",
             },
             (115.86, -32.00),
         ),
@@ -2039,8 +2045,8 @@ out({ byClass, byReason, missing });
     )
     result = run_js(node, tmp_path, body, stub_export)
     assert result["byClass"] == {
-        "12": "Greener than its surroundings",
-        "100": "Browner than its surroundings",
+        "12": "Greener than its surroundings: the site rose and its surroundings fell",
+        "100": "Browner than its surroundings: the site fell and its surroundings rose",
         "7": "No clear difference from its surroundings",
         "3": "Not compared: no ring was measured",
     }
@@ -3587,3 +3593,177 @@ out({ items, counts, bare: O.surroundingsCounts(bare), missing: O.renderSurround
         "not_compared": 1,
     }
     assert result["missing"] is False
+
+
+# Which side moved (st-5a0c): the clause after the surroundings label, by site and ring class.
+
+SIDE_LABELS = {
+    "greener": "Greener than its surroundings",
+    "browner": "Browner than its surroundings",
+}
+SIDE_CLAUSES = {
+    ("rising", "no_clear_trend"): "the site rose; its surroundings show no clear trend",
+    ("falling", "no_clear_trend"): "the site fell; its surroundings show no clear trend",
+    ("no_clear_trend", "rising"): "its surroundings rose; the site shows no clear trend",
+    ("no_clear_trend", "falling"): "its surroundings fell; the site shows no clear trend",
+    ("rising", "falling"): "the site rose and its surroundings fell",
+    ("falling", "rising"): "the site fell and its surroundings rose",
+    ("no_clear_trend", "no_clear_trend"): (
+        "neither shows a clear trend on its own, but the difference between them does"
+    ),
+}
+SIDE_BOTH_CLAUSES = {
+    "greener": {
+        ("rising", "rising"): "both rose, the site faster",
+        ("falling", "falling"): "both fell, the surroundings faster",
+    },
+    "browner": {
+        ("rising", "rising"): "both rose, the surroundings faster",
+        ("falling", "falling"): "both fell, the site faster",
+    },
+}
+SIDE_SITE_CLASSES = ("rising", "falling", "no_clear_trend", "not_tested")
+SIDE_RING_CLASSES = ("rising", "falling", "no_clear_trend", None)
+
+
+def test_surroundings_text_says_which_side_moved_for_every_class_pair(
+    node: str, tmp_path: Path
+) -> None:
+    body = r"""
+const SITES = ["rising", "falling", "no_clear_trend", "not_tested"];
+const RINGS = ["rising", "falling", "no_clear_trend", null];
+const texts = {};
+for (const comparison of ["greener", "browner", "no_clear_difference", "not_compared"]) {
+  for (const site of SITES) {
+    for (const ring of RINGS) {
+      texts[comparison + "|" + site + "|" + String(ring)] = O.surroundingsText({
+        surroundings_class: comparison,
+        surroundings_reason: comparison === "not_compared" ? "too_few_years" : null,
+        trend_class: site,
+        surroundings_ring_class: ring,
+      });
+    }
+  }
+}
+out({
+  texts,
+  absent: O.surroundingsText({ surroundings_class: "greener", trend_class: "rising" }),
+  inherited: O.surroundingsText({
+    surroundings_class: "greener",
+    trend_class: "rising",
+    surroundings_ring_class: "toString",
+  }),
+});
+"""
+    result = run_js(node, tmp_path, body)
+    texts = result["texts"]
+    with_clause = 0
+    for comparison, label in SIDE_LABELS.items():
+        for site in SIDE_SITE_CLASSES:
+            for ring in SIDE_RING_CLASSES:
+                key = f"{comparison}|{site}|{'null' if ring is None else ring}"
+                clause = SIDE_BOTH_CLAUSES[comparison].get((site, ring)) or SIDE_CLAUSES.get(
+                    (site, ring)
+                )
+                assert texts[key] == (f"{label}: {clause}" if clause else label), key
+                with_clause += clause is not None
+    assert with_clause == 18
+    for site in SIDE_SITE_CLASSES:
+        for ring in SIDE_RING_CLASSES:
+            suffix = f"{site}|{'null' if ring is None else ring}"
+            assert texts[f"no_clear_difference|{suffix}"] == (
+                "No clear difference from its surroundings"
+            )
+            assert texts[f"not_compared|{suffix}"] == (
+                "Not compared: fewer than 4 years with both measured"
+            )
+    assert result["absent"] == "Greener than its surroundings"
+    assert result["inherited"] == "Greener than its surroundings"
+    assert not any("steady" in text for text in texts.values())
+
+
+def test_side_counts_fill_from_the_features(node: str, tmp_path: Path, stub_export: Path) -> None:
+    body = (
+        LOAD
+        + r"""
+const doc = offsetsDocument(PAGE_IDS);
+O.renderPage(doc, data);
+const items = doc.elements["surroundings-sides"].children.map((li) => textOf(li).trim());
+const f = (surroundings_class, trend_class, surroundings_ring_class) => ({
+  properties: { surroundings_class, trend_class, surroundings_ring_class },
+});
+const mixed = {
+  features: [
+    f("browner", "no_clear_trend", "rising"),
+    f("greener", "rising", "no_clear_trend"),
+    f("greener", "rising", "no_clear_trend"),
+    f("greener", "no_clear_trend", "falling"),
+    f("greener", "not_tested", "falling"),
+    f("greener", "rising", null),
+    f("no_clear_difference", "rising", "rising"),
+    f("not_compared", "rising", null),
+    { properties: {} },
+  ],
+};
+out({
+  items,
+  stub: O.sideCounts(data.offsets),
+  mixed: O.sideCounts(mixed),
+  empty: O.sideCounts({ features: [] }),
+  missing: O.renderSideCounts({ getElementById: () => null }, []),
+});
+"""
+    )
+    result = run_js(node, tmp_path, body, stub_export)
+    assert result["items"] == [
+        "Greener than its surroundings: the site rose and its surroundings fell (1 offset)",
+        "Browner than its surroundings: the site fell and its surroundings rose (1 offset)",
+    ]
+    assert result["stub"] == [
+        {"comparison": "greener", "clause": "the site rose and its surroundings fell", "count": 1},
+        {"comparison": "browner", "clause": "the site fell and its surroundings rose", "count": 1},
+    ]
+    assert result["mixed"] == [
+        {
+            "comparison": "greener",
+            "clause": "the site rose; its surroundings show no clear trend",
+            "count": 2,
+        },
+        {
+            "comparison": "greener",
+            "clause": "its surroundings fell; the site shows no clear trend",
+            "count": 1,
+        },
+        {
+            "comparison": "browner",
+            "clause": "its surroundings rose; the site shows no clear trend",
+            "count": 1,
+        },
+    ]
+    assert result["empty"] == []
+    assert result["missing"] is False
+
+
+def test_method_section_says_the_side_clause_gives_direction_only() -> None:
+    html = site_text("offsets.html")
+    paragraph = re.search(r'<p id="surroundings-sides-method">(.*?)</p>', html, re.S)
+    assert paragraph is not None
+    text = " ".join(paragraph.group(1).split())
+    for needle in (
+        "greener and browner",
+        "direction of each side",
+        "compared years",
+        "does not show why",
+    ):
+        assert needle in text, needle
+    by_id = {attrs["id"]: tag for tag, attrs in parse("offsets.html").tags if attrs.get("id")}
+    assert by_id["surroundings-sides"] == "ul"
+    order = [
+        html.index('id="surroundings-counts"'),
+        html.index('id="surroundings-sides-method"'),
+        html.index('id="surroundings-sides"'),
+        html.index("Data and coordinate systems"),
+    ]
+    assert order == sorted(order)
+    for name in ("offsets.html", "offsets.js"):
+        assert "held steady" not in site_text(name), name

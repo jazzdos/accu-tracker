@@ -1057,6 +1057,10 @@ inside the ABS Western Australia boundary) is under 0.9 is left out (st-405f). A
 median NDVI is below 0 in at least half its years is left out as water (st-4c92, which found it
 at offset 7192). An offset with no ring result is `no_ring`, and one with fewer than 4 paired
 years is `too_few_years`.
+
+The follow-up st-5a0c (design `docs/plans/2026-12-05-v4-sides-design.md`) also classes the
+ring's own NDVI trend over the compared years with the same rule (`ring_trend_class`), so for a
+greener or browner offset the notebook says which side moved.
 """
 
 V4_OVERVIEW = """## Overview of the task
@@ -1070,6 +1074,8 @@ V4_OVERVIEW = """## Overview of the task
    observations, compute the Pearson correlation of the two yearly NDVI series and write
    `v4-year-correlation.csv`. A high correlation means site and ring move together from year to
    year, as rainfall and season would make them. This is context for the gap, not a test.
+4. Count the current offsets by comparison class, site trend class and ring trend class and
+   write `v4-sides.csv`. For a greener or browner offset this says which side moved.
 """
 
 V4_SETUP_MD = """## Setup and data download
@@ -1189,6 +1195,35 @@ correlation = correlation.sort_values(
 correlation.to_csv(outputs / "v4-year-correlation.csv", index=False)
 print(len(correlation), "offsets with at least", MIN_PAIRED_YEARS, "paired years")
 print(correlation["pearson_r"].describe().to_string())"""
+
+V4_SIDES_MD = """### Which side moved
+
+The offsets are counted by comparison class, by the site's own trend class
+(`site_trend_class`, from `marts.fct_offset_vegetation_summary`) and by the ring's own trend
+class over the compared years (`ring_trend_class`, from `marts.fct_offset_surroundings`: the same
+Mann-Kendall test at alpha 0.10 on at least 4 years, with the Theil-Sen slope for the direction).
+For a greener or browner offset this says which side moved. It gives the direction of each side
+only, not why a change happened, and a `no_clear_trend` class is not evidence of no change.
+`ring_trend_class` is empty for offsets that were not compared. Counts are numbers of offsets;
+the trends come from NDVI (unitless) read on the EPSG:3577 grid, and the polygons are stored in
+EPSG:7844.
+"""
+
+V4_SIDES = """sides = con.execute(
+    \"\"\"
+    select
+        s.comparison_class,
+        v.trend_class as site_trend_class,
+        s.ring_trend_class,
+        count(*) as offsets
+    from marts.fct_offset_surroundings s
+    left join marts.fct_offset_vegetation_summary v using (offset_id)
+    group by 1, 2, 3
+    order by 1, 2, 3 nulls last
+    \"\"\"
+).df()
+sides.to_csv(outputs / "v4-sides.csv", index=False)
+print(sides.to_string(index=False))"""
 
 V4_SOURCES = """## Sources
 
@@ -1324,6 +1359,8 @@ def v4_surroundings() -> nbformat.NotebookNode:
             new_code_cell(V4_CROSSTAB),
             new_markdown_cell(V4_CORRELATION_MD),
             new_code_cell(V4_CORRELATION),
+            new_markdown_cell(V4_SIDES_MD),
+            new_code_cell(V4_SIDES),
             new_markdown_cell(V4_SOURCES),
         ]
     )

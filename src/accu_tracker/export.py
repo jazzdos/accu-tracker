@@ -216,6 +216,7 @@ OFFSET_FEATURE_FIELDS = (
     "surroundings_reason",
     "surroundings_slope",
     "surroundings_p",
+    "surroundings_ring_class",
 )
 OFFSET_TREND_FIELDS = (
     "offset_id",
@@ -285,7 +286,8 @@ OFFSETS_FEATURES_QUERY = (
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
     "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site, "
     "v.comparison_class as surroundings_class, v.not_compared_reason as surroundings_reason, "
-    "v.gap_slope_per_year as surroundings_slope, v.gap_mk_p_value as surroundings_p "
+    "v.gap_slope_per_year as surroundings_slope, v.gap_mk_p_value as surroundings_p, "
+    "v.ring_trend_class as surroundings_ring_class "
     "from marts.fct_offset_vegetation_summary s "
     "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ? "
     "left join marts.fct_offset_surroundings v on v.offset_id = s.offset_id"

@@ -51,6 +51,7 @@ from accu_tracker.offsets import OFFSETS_SOURCE
 from tests.test_offset_surroundings_mart import (
     GREENER,
     NO_RING,
+    RING_EXPECTED,
     TOO_FEW_YEARS,
     WATER_BY_LAND_FRACTION,
     WATER_BY_NDVI,
@@ -951,7 +952,8 @@ OFFSETS_FEATURES_QUERY = (
     "select s.offset_id, s.offset_type, s.statutory_part, s.offset_bioregions, "
     "a.stated_area_ha, a.computed_area_ha, s.decision_year, s.trend_class, "
     "s.slope_per_year, s.mk_p_value, s.fitted_years, s.is_small_site, "
-    "v.comparison_class, v.not_compared_reason, v.gap_slope_per_year, v.gap_mk_p_value "
+    "v.comparison_class, v.not_compared_reason, v.gap_slope_per_year, v.gap_mk_p_value, "
+    "v.ring_trend_class "
     "from marts.fct_offset_vegetation_summary s "
     "left join marts.fct_offset_area a on a.offset_id = s.offset_id and a.as_of = ? "
     "left join marts.fct_offset_surroundings v on v.offset_id = s.offset_id"
@@ -1043,6 +1045,7 @@ def test_offsets_constants() -> None:
         "surroundings_reason",
         "surroundings_slope",
         "surroundings_p",
+        "surroundings_ring_class",
     )
     assert OFFSET_SENSITIVITY_FIELDS == ("method", "parameter", "trend_class", "offset_count")
     assert OFFSET_TREND_FIELDS == (
@@ -1182,6 +1185,7 @@ def test_offsets_features_carry_only_the_allowlist_and_match_the_marts(
             assert feature["properties"][key] == pytest.approx(want[key])
         assert feature["properties"]["surroundings_class"] == want["surroundings_class"]
         assert feature["properties"]["surroundings_reason"] == want["surroundings_reason"]
+        assert feature["properties"]["surroundings_ring_class"] == want["surroundings_ring_class"]
         for key in ("surroundings_slope", "surroundings_p"):
             if want[key] is None:
                 assert feature["properties"][key] is None
@@ -1213,6 +1217,18 @@ def test_offsets_features_carry_the_surroundings_cases(
     assert water["surroundings_slope"] is None
     assert water["surroundings_p"] is None
     assert not set(OFFSET_WITHHELD_FIELDS) & set(greener)
+
+
+def test_offsets_features_carry_the_ring_class(offsets_paths: Paths, tmp_path: Path) -> None:
+    manifest = export_offsets(offsets_paths, tmp_path)
+    features = exported_json(offsets_paths, manifest, "offsets")["features"]
+    props = {f["properties"]["offset_id"]: f["properties"] for f in features}
+    for offset_id, ring_class in RING_EXPECTED.items():
+        assert props[offset_id]["surroundings_ring_class"] == ring_class, offset_id
+    not_compared = [p for p in props.values() if p["surroundings_class"] == "not_compared"]
+    assert not_compared
+    assert all(p["surroundings_ring_class"] is None for p in not_compared)
+    assert props[WATER_BY_LAND_FRACTION]["surroundings_ring_class"] is None
 
 
 def test_offset_trend_rows_carry_the_ring_series(offsets_paths: Paths, tmp_path: Path) -> None:

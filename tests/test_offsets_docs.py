@@ -322,3 +322,29 @@ def test_readme_documents_the_offset_ring() -> None:
         "s2 run --subject offsets --ring",
     ):
         assert name in text
+
+
+def test_findings_has_one_st_5a0c_row() -> None:
+    rows = [
+        line
+        for line in FINDINGS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| st-5a0c |")
+    ]
+    assert len(rows) == 1
+    assert len(rows[0].split(" | ")) == 7
+    for name in ("mann_kendall_p_values", "ring_trend_class", "v4-sides.csv"):
+        assert name in rows[0], name
+    assert EM_DASH not in rows[0]
+
+
+def test_readme_names_the_ring_trend_and_the_side_clause() -> None:
+    text = README.read_text(encoding="utf-8")
+    for name in (
+        "ring_trend_class",
+        "ring_slope_per_year",
+        "ring_mk_p_value",
+        "surroundings_ring_class",
+        "which side moved",
+    ):
+        assert name in text, name
+    assert "The four `surroundings_*` properties" not in text
