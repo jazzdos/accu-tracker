@@ -3,7 +3,7 @@ name: site
 on:
   push:
     branches: [main]
-    paths: ["site/**"]
+    paths: ["site/**", "dbt/**", "scripts/build_dbt_docs.sh"]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +19,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the dbt docs page
+        run: |
+          python -m pip install "dbt-core~=1.12.0" "dbt-duckdb~=1.11.0"
+          sh scripts/build_dbt_docs.sh site/docs/index.html
 
       - name: Assume the deploy role through OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -40,4 +49,4 @@ jobs:
         run: aws s3 sync site/ "s3://${{ vars.SITE_BUCKET }}" --delete --exclude "data/*" --exclude "config.local.js" --exclude "README.md"
 
       - name: Invalidate changed paths in CloudFront
-        run: aws cloudfront create-invalidation --distribution-id "${{ vars.DISTRIBUTION_ID }}" --paths "/" "/index.html" "/app.js" "/dashboard.js" "/style.css" "/config.js" "/offsets.html" "/offsets.js"
+        run: aws cloudfront create-invalidation --distribution-id "${{ vars.DISTRIBUTION_ID }}" --paths "/" "/index.html" "/app.js" "/dashboard.js" "/style.css" "/config.js" "/offsets.html" "/offsets.js" "/docs/index.html"

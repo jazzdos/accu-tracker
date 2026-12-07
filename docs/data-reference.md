@@ -4,6 +4,8 @@ Field reference for the files that `accu-tracker export` writes (manifest `forma
 
 ## Overview
 
+Column descriptions of the dbt models behind these files are on the model documentation page (`/docs/index.html`).
+
 ### Finding the current files
 
 Every export writes `manifest.json` last, so a reader that finds a manifest finds every file it names. The export writes `<data root>/reports/export/manifest.json` and the files it names into the same folder. `accu-tracker upload` copies them under the prefix `data/` by default, and the pages request `data/manifest.json`, so the files the manifest names sit beside it under `data/`. Read the manifest first, without caching, check that `format_version` is 1, and take each file name from `files[<logical name>].file`. File names are `<stem>-<sha8>.<ext>`, where `sha8` is the first eight hex characters of the file's SHA-256, so a changed file always has a new name and an unchanged file keeps its name. Do not build a file name from a pattern: `offset-trend-<sha8>.json` and `offset-trend-sensitivity-<sha8>.json` share a prefix, and the hash changes with the content. The site rejects a file name that does not match `^[A-Za-z0-9][A-Za-z0-9._-]*$` or that contains `..`.

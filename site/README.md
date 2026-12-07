@@ -13,6 +13,7 @@ A map of the Western Australian ACCU Scheme project areas, coloured by Sentinel-
 - `dashboard.js`: the page logic (data loading, tables, popup, renderer, notices). Tested under node.
 - `app.js`: the SDK glue (map, project layer, basemap).
 - `offsets.js`: the page logic and SDK glue for the offsets page, in one classic script. Tested under node by `tests/test_offsets_site.py`.
+- `docs/index.html`: the dbt model documentation page. It is built in the deploy and not committed.
 
 Not committed (both are in `.gitignore`): `config.local.js` and `data/`.
 
@@ -93,7 +94,7 @@ python -m tests.test_site site/data
 python -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw. Only the fixture preview shows the not-published message on `http://127.0.0.1:8000/offsets.html`, because the fixture export has no offsets row. The next subsection fills the offsets page with real data.
+To see the docs page locally, run `sh scripts/build_dbt_docs.sh site/docs/index.html` from the repository root. Then open `http://127.0.0.1:8000/`. Without a key that allows localhost, the basemap notice shows and the project areas still draw. Only the fixture preview shows the not-published message on `http://127.0.0.1:8000/offsets.html`, because the fixture export has no offsets row. The next subsection fills the offsets page with real data.
 
 ### Real data from luminosity
 
