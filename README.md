@@ -6,7 +6,7 @@ inside the Western Australian plantings and plantation projects. Stage 1 of a tw
 it is also the spike test of the owner's [geospatial-framework](https://github.com/jazzdos/geospatial-framework)
 on a greenfield repo (findings in `docs/research/framework-findings.md`).
 
-The method in one place: `docs/method.md`. Every published file and field: `docs/data-reference.md`.
+The method in one place: `docs/method.md`. Every published file and field: `docs/data-reference.md`. Model documentation (dbt): `/docs/index.html` on the site, built by the site deploy.
 Decision records: `docs/decisions/`.
 
 ## Architecture
@@ -495,6 +495,8 @@ dispatch on `main`, because the role's trust policy is pinned to `refs/heads/mai
 to the bucket with `--delete`, excluding `data/*`, `config.local.js` and `README.md`. It invalidates
 the site paths (`/`, `/index.html` and the page's own files) and never `/data/*`, which
 `accu-tracker upload` owns. `tests/test_site_workflow.py` checks the workflow offline.
+
+The deploy also builds the dbt docs page with `scripts/build_dbt_docs.sh` (`dbt docs generate --static --empty-catalog` against an empty DuckDB, with `DBT_SEND_ANONYMOUS_USAGE_STATS=false` so the page sends no usage tracking) and copies it to `site/docs/index.html`, which is gitignored. The workflow also runs on changes under `dbt/**`. The catalog is empty, so a column shows a type only where `schema.yml` gives one.
 
 ## Licences
 

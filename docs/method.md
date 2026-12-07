@@ -536,7 +536,7 @@ only when the offsets row allows it, are `offsets.geojson`, `offset-trend.json`,
 `offset-points.geojson` and `wa-boundary.geojson`. They never carry the proponent, delivery agent,
 security and governance arrangements, rationale, conditions, location text, or the offset's
 project name, project number or decision number. The local GeoPackage and the notebook outputs are
-not published. Field definitions are in [docs/data-reference.md](data-reference.md).
+not published. Field definitions are in [docs/data-reference.md](data-reference.md). The model documentation page on the site (`/docs/index.html`) shows every dbt model's description, SQL and lineage.
 
 Source: `src/accu_tracker/export.py`, `README.md`.
 

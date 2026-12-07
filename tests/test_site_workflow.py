@@ -51,6 +51,8 @@ def test_triggers_are_push_to_main_on_site_paths_and_manual() -> None:
     triggers = workflow.get("on", workflow.get(True))
     assert triggers["push"]["branches"] == ["main"]
     assert "site/**" in triggers["push"]["paths"]
+    assert "dbt/**" in triggers["push"]["paths"]
+    assert "scripts/build_dbt_docs.sh" in triggers["push"]["paths"]
     assert "workflow_dispatch" in triggers
 
 
@@ -129,6 +131,26 @@ def test_invalidation_covers_every_deployed_file_and_never_uses_a_wildcard() -> 
     for path in paths:
         assert path != "/*"
         assert not path.startswith("/data")
+
+
+def test_docs_page_is_built_before_the_sync_with_pinned_dbt() -> None:
+    build_index = _index_of("scripts/build_dbt_docs.sh site/docs/index.html")
+    command = _steps()[build_index]["run"]
+    assert 'pip install "dbt-core~=1.12.0" "dbt-duckdb~=1.11.0"' in command
+    assert build_index < _index_of("aws s3 sync")
+    python_steps = [
+        index
+        for index, step in enumerate(_steps())
+        if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+    assert len(python_steps) == 1
+    assert python_steps[0] < build_index
+    assert _steps()[python_steps[0]]["with"]["python-version"] == "3.12"
+
+
+def test_invalidation_names_the_docs_page() -> None:
+    command = _steps()[_index_of("aws cloudfront create-invalidation")]["run"]
+    assert '"/docs/index.html"' in command
 
 
 def test_deploy_is_the_only_job_and_starts_with_checkout_on_ubuntu() -> None:

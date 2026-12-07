@@ -1325,6 +1325,7 @@ def test_local_config_and_preview_data_are_gitignored() -> None:
         "site/config.local.js",
         "site/data/manifest.json",
         "site/data/summary-0123abcd.json",
+        "site/docs/index.html",
     ):
         assert is_ignored(ignored), ignored
     for tracked in (

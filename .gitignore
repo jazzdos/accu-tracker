@@ -82,3 +82,5 @@ infra/**/.terraform/
 # Dashboard: a local ArcGIS key and the fixture data copied for the preview stay out of git
 site/config.local.js
 site/data/
+# Built by the site deploy (scripts/build_dbt_docs.sh), never committed
+site/docs/

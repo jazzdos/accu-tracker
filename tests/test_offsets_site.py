@@ -3769,3 +3769,14 @@ def test_method_section_says_the_side_clause_gives_direction_only() -> None:
     assert order == sorted(order)
     for name in ("offsets.html", "offsets.js"):
         assert "held steady" not in site_text(name), name
+
+
+def test_both_pages_link_the_model_documentation() -> None:
+    for page in ("index.html", "offsets.html"):
+        assert len(links_to(page, "docs/index.html")) == 1, page
+        html = site_text(page)
+        paragraph = re.search(r'<p id="model-docs">(.*?)</p>', html, re.S)
+        assert paragraph is not None, page
+        text = " ".join(re.sub(r"<[^>]+>", "", paragraph.group(1)).split())
+        assert "dbt" in text, page
+        assert html.index("Data and coordinate systems") < html.index('id="model-docs"'), page

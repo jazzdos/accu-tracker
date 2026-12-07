@@ -29,6 +29,7 @@ dbt/                  # dbt project: models/{staging,marts}, seeds, snapshots, t
 notebooks/  tests/  tests/fixtures/  data/SOURCES.md  outputs/
 docs/{plans,decisions,handoffs,research}/  docs/ops-log.md
 system/               # systemd user units and install.sh for the monthly run on luminosity
+scripts/              # build_dbt_docs.sh (site deploy)
 .github/workflows/ci.yml
 ```
 
