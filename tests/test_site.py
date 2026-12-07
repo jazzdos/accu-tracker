@@ -807,6 +807,7 @@ out({
   planting: popup("environmental plantings"),
   forestry: popup("plantation forestry"),
   spaced: popup("  Plantation Forestry "),
+  other: popup("other vegetation"),
   soil: popup("soil carbon"),
   hir: popup("HIR"),
   savanna: popup("savanna"),
@@ -819,8 +820,11 @@ out({
     result = run_js(node, tmp_path, body)
     base = "No NDVI trend for this project."
     left_out = "It was left out of the Sentinel-2 run."
-    only = "NDVI is measured only for environmental plantings and plantation forestry projects."
-    for key in ("planting", "forestry", "spaced"):
+    only = (
+        "NDVI is measured only for environmental plantings, plantation forestry "
+        "and other vegetation projects."
+    )
+    for key in ("planting", "forestry", "spaced", "other"):
         assert base in result[key]
         assert left_out in result[key]
         assert "NDVI is measured only" not in result[key]
@@ -833,6 +837,16 @@ out({
     assert hostile.count("&lt;b&gt;x&lt;/b&gt;") == 1
     assert "Method family: &lt;b&gt;x&lt;/b&gt;" in hostile
     assert result["direct"] == [left_out, only]
+
+
+def test_popup_families_match_s2_trend() -> None:
+    from accu_tracker.s2_trend import FAMILIES
+
+    text = (ROOT / "site" / "dashboard.js").read_text(encoding="utf-8")
+    block = re.search(r"const MEASURED_FAMILIES = \[(.*?)\];", text, re.DOTALL)
+    assert block is not None
+    found = re.findall(r'"([^"]*)"', block.group(1))
+    assert set(found) == set(FAMILIES)
 
 
 def test_crs_note_records_every_crs_and_the_transformation(

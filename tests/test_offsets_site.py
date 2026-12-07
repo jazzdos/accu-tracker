@@ -482,6 +482,15 @@ def site_text(name: str) -> str:
     return (SITE / name).read_text(encoding="utf-8")
 
 
+def test_offsets_page_words_the_observation_rule_like_the_method() -> None:
+    """The year filter counts observation times in the window, not clear observations."""
+    assert "fewer than 3 Sentinel-2 observation times in the August to October window" in site_text(
+        "offsets.html"
+    )
+    for name in ("offsets.html", "offsets.js"):
+        assert "clear observations" not in site_text(name), name
+
+
 def parse(name: str) -> PageParser:
     parser = PageParser()
     parser.feed(site_text(name))
@@ -3020,7 +3029,7 @@ out({
     assert dict((str(y), r) for y, r in result["reasons"]) == {
         "2017": "before the decision year",
         "2018": "before the decision year",
-        "2019": "fewer than 3 clear observations",
+        "2019": "fewer than 3 observation times in the window",
         "2020": None,
         "2021": None,
         "2022": None,
