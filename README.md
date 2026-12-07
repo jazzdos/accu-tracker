@@ -69,7 +69,7 @@ to its project area otherwise (`project_area`), so the table can hold both exten
 is not stated for project files. On 2026-11-14 Jarrod decided to treat the cer.gov.au CC BY 4.0
 copyright policy as covering them (CER was not asked), so the CEA rows in data/SOURCES.md have
 `redistribute_public` true. `ingest cea` records false on the first fetch when no row exists and
-never resets a row later edited in data/SOURCES.md.
+never resets a row later edited in data/SOURCES.md. While a CEA row is not true, the export withholds CEA-extent trend rows and the `touches_cea` values in the offset overlap file.
 
 `accu-tracker ingest offsets --yes` fetches layer 58 (Offsets Register - Offsets, DWER-078) of
 the WA SLIP Environment ArcGIS map service. It requests the row count first, then pages with
@@ -307,7 +307,7 @@ Fund-only offsets have no polygon, so they are left out and counted as `fund_onl
 compared; its manifest entry records `crs`, `resolution_m`,
 `window_start` and `window_end` once. `offset-overlap-<sha8>.json` has the rows `offset_id`,
 `project_id`, `project_name`, `overlap_ha`, `share_of_offset`, `share_of_project`, `touches_cea` and
-`is_sliver`. `offset-trend-sensitivity-<sha8>.json` has the rows `method`, `parameter`,
+`is_sliver`. While the CEA row in data/SOURCES.md is not true, every `touches_cea` value in `offset-overlap` is written as null (the column and rows stay), the manifest entry gains `withheld_touches_cea_rows` with the count nulled, and stdout names the count; with the row true the file and entry are unchanged. `offset-trend-sensitivity-<sha8>.json` has the rows `method`, `parameter`,
 `trend_class` and `offset_count` from `marts.fct_offset_trend_sensitivity`. The manifest names them
 `offsets`, `offset-trend`, `offset-overlap` and `offset-trend-sensitivity`; each entry
 records `offsets_as_of`, the source CRS EPSG:7844, the target CRS EPSG:4326, the area CRS EPSG:3577,
@@ -359,7 +359,7 @@ accu-tracker ingest cea --yes               # needs the marts for the subset; do
 accu-tracker ingest offsets --estimate --yes   # two requests (row count and one page of at most 25 features); prints the row count and an estimated download size; stores nothing
 accu-tracker ingest offsets --yes              # WA Offsets Register layer 58 as raw Esri JSON pages under raw/offsets/<as_of>/; --page-size N (default 500, at most 10000), --as-of YYYY-MM-DD
 accu-tracker offsets gpkg                    # one local GeoPackage (layers offsets, offset_accu_overlap, about) under reports/offsets/; never read by export or upload; needs curate offsets, load and dbt build first; --out PATH, --sources PATH
-accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json; properties `project_id`, `name`, `method_family`, `changed` and the trend fields `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years` from `marts.fct_vegetation_summary`, with `not_tested` and null values for a project that has CEA-masked trend rows while the CEA row is not true) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), plus four WA offsets files (offsets GeoJSON, offset trend, offset overlap and offset trend sensitivity JSON; written only when the offsets row is redistribute_public true and the offsets marts and curated geometry exist, otherwise skipped with a printed reason and a `skipped.offsets` entry in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
+accu-tracker export                         # versioned Parquet and JSON, plus GeoJSON of WA project areas (simplified, EPSG:4326; CRS pair and transformation recorded in manifest.json; properties `project_id`, `name`, `method_family`, `changed` and the trend fields `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years` from `marts.fct_vegetation_summary`, with `not_tested` and null values for a project that has CEA-masked trend rows while the CEA row is not true; `touches_cea` in the offset overlap file is likewise null while the CEA row is not true) and of the WA CEA polygons (written only when the CEA source row is redistribute_public true, otherwise skipped with a printed reason), plus four WA offsets files (offsets GeoJSON, offset trend, offset overlap and offset trend sensitivity JSON; written only when the offsets row is redistribute_public true and the offsets marts and curated geometry exist, otherwise skipped with a printed reason and a `skipped.offsets` entry in manifest.json), with manifest.json last, under reports/export; refuses non-redistributable sources
 accu-tracker upload                         # uploads the export (data files first, manifest.json last) and invalidates /data/*; run on luminosity; needs AWS credentials, bucket and distribution id from options or env
 
 accu-tracker s2 estimate                    # prints the Sentinel-2 download budget, fetches nothing

@@ -42,6 +42,7 @@ Further entry fields, by file:
 | `resolution_m` | array of number | metre | the same three | Grid cell size. `[10.0]`. |
 | `resolution_unit` | string | none | the same three | `metre`. |
 | `withheld_cea_rows` | integer | count | `trend.parquet`, `trend-by-project.json` | Trend rows left out because their extent is `cea` and the CEA source is not marked redistributable. 0 when nothing is withheld. |
+| `withheld_touches_cea_rows` | integer | count | `offset-overlap` | Rows whose `touches_cea` was set to null because the CEA source row is not true; counts values that were not already null. Present only when the CEA row is not true. |
 | `source_crs` | string | none | every GeoJSON entry and the offsets entries | `EPSG:7844` (GDA2020), the CRS the geometry was stored in. |
 | `target_crs` | string | none | every GeoJSON entry and the offsets entries | `EPSG:4326` (WGS 84), the CRS of the published geometry. |
 | `transformation` | string | none | every GeoJSON entry | The operation pyproj used from `source_crs` to `target_crs`, for example `GDA2020 to WGS 84 (2) (with axis order normalized for visualization)`. `none: no features transformed` when the file has no features. |
@@ -92,6 +93,7 @@ The export checks the source datasets it lists for each file, and exports nothin
 
 - Required files. Before the export folder is created, every source behind the nine always-written files is checked. If any is missing or not true, the export stops with exit code 1, names each table key (for example `trend` or `project-areas`) and its source, and writes nothing.
 - CEA. `cea.geojson` is skipped when the CEA source row is not true, with a line on stdout and no manifest entry and no entry under `skipped`. The trend files stay, but rows whose `extent` is `cea` are left out of `trend.parquet` and `trend-by-project.json` and counted in `withheld_cea_rows`. In `project-areas.geojson`, a project with any CEA-masked trend row gets `trend_class` `not_tested` and null `slope_per_year`, `mk_p_value` and `fitted_years`.
+- CEA and `offset-overlap`. When the CEA source row is not true, `offset-overlap` is still written with `touches_cea` null on every row and `withheld_touches_cea_rows` in its manifest entry, with a line on stdout.
 - Offsets and the WA boundary. The five offsets files are written together or not at all. They are skipped when the offsets source row is missing or not true, when an offsets mart is missing from the warehouse, when `marts.fct_offset_area` has no `as_of`, or when the curated offsets geometry for that `as_of` is missing. The export still succeeds and `skipped.offsets` holds the reason. `wa-boundary` is attempted only when the offsets files are written. It is skipped on its own, with `skipped.wa-boundary`, when the ABS source row is missing or not true or no raw ABS snapshot exists.
 
 The sources behind each file:
@@ -101,11 +103,11 @@ The sources behind each file:
 | CER ACCU Scheme project register | CC BY 4.0. Credit: "Based on Clean Energy Regulator material licensed under a Creative Commons Attribution 4.0 licence". | `projects.parquet`, `changes.*`, `issuance.*`, `summary.json`, `project-areas.geojson`, `offset-overlap` |
 | ACCU Scheme project areas (data.gov.au) | CC BY 4.0 | `trend.parquet`, `trend-by-project.json`, `project-areas.geojson`, `offset-overlap` |
 | DEA Sentinel-2 ARD (Geoscience Australia) | CC BY 4.0. Credit: Commonwealth of Australia (Geoscience Australia); "Contains modified Copernicus Sentinel data 2015-present." | `trend.parquet`, `trend-by-project.json`, `project-areas.geojson` (`trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years`), `offsets`, `offset-points`, `offset-trend`, `offset-trend-sensitivity` |
-| CER Carbon Estimation Area zips (WA plantings subset) | Not stated for the project files. `data/SOURCES.md` records the CER copyright policy (CC BY 4.0 for most website content) as the basis. | `cea.geojson`, trend rows with `extent` `cea`, and `offset-overlap` (`touches_cea`), which the export does not check against the CEA row |
+| CER Carbon Estimation Area zips (WA plantings subset) | Not stated for the project files. `data/SOURCES.md` records the CER copyright policy (CC BY 4.0 for most website content) as the basis. | `cea.geojson`, trend rows with `extent` `cea`, and `offset-overlap` (`touches_cea`, null on every row while the CEA row is not true) |
 | WA Offsets Register - Offsets (DWER-078) | The catalogue record says Custom (Active Acceptance) and the SLIP layer description says Creative Commons Non-Commercial (Any). `data/SOURCES.md` records the owner's reading of 2026-11-18 that the layer statement governs, read as CC BY-NC 4.0, and the manifest carries `CC BY-NC 4.0`. Credit text is in each offsets manifest entry. | `offsets`, `offset-points`, `offset-trend`, `offset-overlap`, `offset-trend-sensitivity` |
 | ABS ASGS 2021 states (generalised) | CC BY 4.0. Credit text is in the `wa-boundary` manifest entry. | `wa-boundary` |
 
-Two fields are read from a source that the export does not list for their file. In `offset-overlap`, `touches_cea` comes from the curated CEA file whenever that file exists, and the export does not check it against the CEA row. In `project-areas.geojson`, `trend_class`, `slope_per_year`, `mk_p_value` and `fitted_years` come from Sentinel-2 results, and the export does not check that file against the DEA row directly. A missing or false DEA row still stops the export, because the trend files list it.
+`touches_cea` in `offset-overlap` comes from the curated CEA file, a source that the file's gate does not list. The export checks it against the CEA row: while that row is not true, every `touches_cea` value is written as null and the count of values nulled is recorded as `withheld_touches_cea_rows` in the `offset-overlap` manifest entry. In `project-areas.geojson`, `trend_class`, `slope_per_year`, `mk_p_value` and `fitted_years` come from Sentinel-2 results, and the export does not check that file against the DEA row directly. A missing or false DEA row still stops the export, because the trend files list it.
 
 ### Conventions
 
@@ -431,7 +433,7 @@ The file lists every measured year, including years before the decision year and
 - Format: JSON array. Grain: one record per pair of an offset polygon and an ACCU project polygon that share positive area, ordered by `offset_id` and `project_id` (as text). There is no geometry. The file states shared area and no other relationship between the two.
 - CRS: areas measured in EPSG:3577, in hectares, on the latest curated offsets geometry and the latest curated project-area boundaries. Manifest extras: the common offsets fields.
 - Source: `marts.fct_offset_accu_overlap`.
-- Gate: WA Offsets Register - Offsets (DWER-078), CER ACCU Scheme project register, ACCU Scheme project areas. `touches_cea` is read from the curated CEA file whenever that file exists, and the export does not check it against the CEA source row.
+- Gate: WA Offsets Register - Offsets (DWER-078), CER ACCU Scheme project register, ACCU Scheme project areas. `touches_cea` is read from the curated CEA file, which the CEA source row governs. While that row is false or missing, the file is still written and every row has `touches_cea` null (the column and all rows are kept), stdout prints `offset-overlap: N touches_cea value(s) withheld (the CEA source row is not redistributable)`, and the manifest entry gains `withheld_touches_cea_rows` (the number of non-null values nulled). The key is absent when the CEA row is true. The export is not refused in the false case, as for CEA-extent trend rows.
 
 | Field | Type | Units | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
@@ -441,7 +443,7 @@ The file lists every measured year, including years before the decision year and
 | `overlap_ha` | number | hectare | above 0 | Area shared by the two polygons. |
 | `share_of_offset` | number | fraction | 0 to 1 | `overlap_ha` divided by the offset's area. |
 | `share_of_project` | number | fraction | 0 to 1 | `overlap_ha` divided by the project polygon's area. |
-| `touches_cea` | boolean or null | none | true, false, null | True when any of the shared area lies inside the project's Carbon Estimation Areas (the part inside is above 0 ha), false when none does. Null when there is no curated CEA file or the project has no CEA polygon. |
+| `touches_cea` | boolean or null | none | true, false, null | True when any of the shared area lies inside the project's Carbon Estimation Areas (the part inside is above 0 ha), false when none does. Null when there is no curated CEA file or the project has no CEA polygon. Null on every row while the CEA source row in `data/SOURCES.md` is not true. |
 | `is_sliver` | boolean | none | true, false | True when `overlap_ha` is below 0.01 (one 10 m pixel). Slivers are kept. |
 
 ### `offset-trend-sensitivity-<sha8>.json`
