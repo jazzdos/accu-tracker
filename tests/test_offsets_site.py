@@ -3752,7 +3752,9 @@ def test_method_section_says_the_side_clause_gives_direction_only() -> None:
     for needle in (
         "greener and browner",
         "direction of each side",
-        "compared years",
+        "the site over its fitted years",
+        "as in its trend class",
+        "the ring over the compared years",
         "does not show why",
     ):
         assert needle in text, needle
