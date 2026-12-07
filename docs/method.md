@@ -493,9 +493,6 @@ Surroundings comparison:
 
 - The ring results come from the one-off run of 2026-11-20 to 2026-11-21, which the monthly run
   does not repeat.
-- The offsets page's method sentence says the clause gives the direction of both sides over the
-  compared years. In the code only the ring is classed over the compared years; the site class is
-  over the site's own fitted years.
 - The land fraction is a screen for sea, not a water mask. The generalised boundary sits up to
   about 4.5% inland of the coast at four sites, counts lakes and wetlands as land, and covers WA
   only, so a ring across the NT or SA border reads that part as not land.
