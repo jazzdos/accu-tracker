@@ -1,6 +1,6 @@
 # accu-tracker
 
-Tracks changes in the Clean Energy Regulator's ACCU Scheme project register (monthly CSV) as a type-2 history, joins the area-based project boundaries from data.gov.au, and measures Sentinel-2 NDVI trends inside WA planting and plantation project areas.
+Tracks changes in the Clean Energy Regulator's ACCU Scheme project register (monthly CSV) as a type-2 history, joins the area-based project boundaries from data.gov.au, and measures Sentinel-2 NDVI trends inside WA environmental planting, plantation forestry and other vegetation project areas.
 Design: `docs/plans/2026-10-29-design.md`. Stage 1 plan: `docs/plans/2026-10-29-stage-1.md`. Framework findings: `docs/research/framework-findings.md`. Method: `docs/method.md`. Published files and fields: `docs/data-reference.md`.
 
 ## Verification
@@ -51,5 +51,5 @@ Each has a record in `docs/decisions/` (0001 to 0004, in this order).
 
 - conda with `environment.yml`, not uv; one environment per project (geospatial-framework ADR 0001).
 - dbt-duckdb owns transforms, history and data tests; Python owns ingest, curation and rasters (design 2026-10-29).
-- Stage 1 subset for rasters: WA environmental plantings and plantation forestry projects with a polygon; tables hold every project (design 2026-10-29).
+- Stage 1 subset for rasters: WA environmental plantings and plantation forestry projects with a polygon (the selection code, `s2_trend.FAMILIES`, also accepts other vegetation; no WA project was in it at the 2026-10-20 register); tables hold every project (design 2026-10-29).
 - Format-only changes in method, proponent, agent and method_type open no history row in history rebuilt by `accu-tracker dbt snapshot-all`, which the monthly run does (Option 2, st-2b96, decided 2026-11-05); a history row shows the last spelling of its run. A plain `dbt build` on a new capture opens a row until the next rebuild. Compilation-number changes and source corrections still open rows.

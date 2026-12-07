@@ -16,9 +16,9 @@ the whole load with an error naming the file and the missing columns, and the tr
 back. ``raw.offset_accu_overlap`` holds the geometry-only overlap pairs from
 ``curated/offset_accu_overlap.parquet`` and is created empty when that file is absent; the same
 column check applies to it. Extension auto-install and auto-load are switched off so nothing
-reaches the network. ``load_accu_tables`` and ``load_offsets_tables``
-each load their own four tables in their own transaction, and the ACCU part reads no offsets
-file. ``load_tables`` loads all eight in one transaction.
+reaches the network. ``load_accu_tables`` loads four tables and ``load_offsets_tables``
+loads six, each in its own transaction, and the ACCU part reads no offsets file.
+``load_tables`` loads all ten in one transaction.
 """
 
 from __future__ import annotations
@@ -418,7 +418,7 @@ def load_accu_tables(paths: Paths) -> dict[str, int]:
 
 
 def load_offsets_tables(paths: Paths) -> dict[str, int]:
-    """(Re)build only the four offsets ``raw`` tables in one transaction; returns row counts."""
+    """(Re)build only the six offsets ``raw`` tables in one transaction; returns row counts."""
     return _load_in_one_transaction(paths, OFFSETS_LOADERS)
 
 

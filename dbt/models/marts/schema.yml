@@ -79,9 +79,11 @@ models:
   - name: fct_vegetation_trend
     description: >-
       One row per project and year: NDVI statistics over the valid pixels of all the
-      project's load units, the extent they were masked to, and whether a Sentinel-2
-      year before registration exists (baseline_available). Project-years that failed in
-      `accu-tracker s2 run` (status 'failed') are excluded; they stay in raw.vegetation_trend.
+      project's load units, the extent they were masked to, and baseline_available, which is
+      true when the project's registration year is 2017 or later (the first Sentinel-2 year,
+      var first_sentinel2_year) and false when it is earlier or unknown. Project-years that
+      failed in `accu-tracker s2 run` (status 'failed') are excluded; they stay in
+      raw.vegetation_trend.
     tests:
       - unique:
           column_name: "project_id || ':' || cast(year as varchar)"
@@ -106,6 +108,9 @@ models:
       - name: valid_pixels
         tests: [not_null]
       - name: baseline_available
+        description: >-
+          True when the project's registration year is 2017 or later (var first_sentinel2_year)
+          and false when it is earlier or unknown.
         tests: [not_null]
   - name: fct_register_changes
     description: >-
@@ -121,8 +126,9 @@ models:
               values: ["new", "changed", "removed"]
   - name: fct_vegetation_summary
     description: >-
-      One row per project with at least one year of enough clear observations (var
-      min_observations, 3). ndvi_slope_per_year is a Theil-Sen slope (median of pairwise slopes of
+      One row per project with at least one year of enough observations (var
+      min_observations, 3; observation_count, the distinct acquisition times loaded in the
+      window). ndvi_slope_per_year is a Theil-Sen slope (median of pairwise slopes of
       annual median NDVI) over the years at or after registration. The trend is tested with
       Mann-Kendall over the same fitted years, with the macro the offsets summary uses, so the
       ACCU and offsets pages mean the same by rising and falling. trend_class is rising or falling
@@ -456,7 +462,8 @@ models:
       slope (median of pairwise slopes of annual median NDVI), the same estimator as
       fct_vegetation_summary uses for ACCU projects. The series is the years at or after the decision year,
       or all years when there is no decision year (the placeholder date 2100-01-01 gives none);
-      years with fewer than var min_observations (3) clear observations are dropped. The trend is
+      years with fewer than var min_observations (3) observations (observation_count, the distinct
+      acquisition times loaded in the window) are dropped. The trend is
       tested with Mann-Kendall over the same fitted years. trend_class is rising or falling when
       the two-sided p is below var offset_trend_alpha (0.10) and the Theil-Sen slope is positive or
       negative, no_clear_trend when the offset has at least var offset_trend_min_years (4) fitted
@@ -617,7 +624,8 @@ models:
     description: >-
       One row per current offset in dim_offset (V4): its NDVI trend compared with its 500 m ring.
       The gap is site minus ring annual median NDVI over the years where both have at least var
-      min_observations (3) clear observations, from the decision year on (all years without one).
+      min_observations (3) observations (observation_count, the distinct acquisition times loaded in
+      the window), from the decision year on (all years without one).
       The gap is tested with the Mann-Kendall macro of the site trend, at var offset_trend_alpha
       and var offset_trend_min_years: greener when p is below alpha and the Theil-Sen gap slope is
       positive, browner when negative, no_clear_difference otherwise. Offsets that cannot be

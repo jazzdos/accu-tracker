@@ -210,8 +210,9 @@ per current offset in `marts.dim_offset`, measured or not, with the columns `off
 `statutory_part` and `offset_bioregions`. `slope_per_year` is a Theil-Sen slope, the median of the pairwise slopes of the
 annual median NDVI, over the years at or after the decision year, or over all years when the offset
 has no decision year (the 2100-01-01 placeholder date). `marts.fct_vegetation_summary` uses the
-same Theil-Sen slope and Mann-Kendall class for ACCU projects. Years with fewer clear observations
-than the dbt var `min_observations` (3) are dropped first. `mean_before` and `mean_after` are the
+same Theil-Sen slope and Mann-Kendall class for ACCU projects. Years whose `observation_count` (the
+distinct acquisition times loaded in the year's window) is below the dbt var `min_observations` (3)
+are dropped first. `mean_before` and `mean_after` are the
 means of the remaining years before and at or after the decision year, and each is null when that
 side has no years; an offset decided before 2018 has none before. `fitted_years` is the number of
 years the Theil-Sen slope uses and equals `n_years`. `mk_p_value` is the two-sided Mann-Kendall p
@@ -298,13 +299,15 @@ feature per current offset at the latest offsets `as_of` that has a polygon, wit
 `computed_area_ha`, `decision_year`, `trend_class`, `slope_per_year`, `mk_p_value`, `fitted_years`,
 `is_small_site`, `surroundings_class`, `surroundings_reason`, `surroundings_slope`,
 `surroundings_p` and `surroundings_ring_class`. The five `surroundings_*` properties come from
-`marts.fct_offset_surroundings` (site minus ring NDVI gap, and the ring's own trend class); they
-are null or `not_compared` when no ring is loaded. The
+`marts.fct_offset_surroundings` (site minus ring NDVI gap, and the ring's own trend class); with no
+ring loaded, `surroundings_class` is `not_compared`, `surroundings_reason` is `no_ring`, and
+`surroundings_slope`, `surroundings_p` and `surroundings_ring_class` are null. The
 geometry is simplified in EPSG:7844 with the ACCU tolerance and transformed once to EPSG:4326.
-Fund-only offsets have no polygon, so they are left out and counted as `fund_only_offsets` in
-`manifest.json`. `offset-trend-<sha8>.json` has the rows `offset_id`, `year`, `ndvi_median`,
-`valid_fraction`, `observation_count` and `ring_ndvi_median`, which is null unless the offset was
-compared; its manifest entry records `crs`, `resolution_m`,
+Current offsets with no curated polygon, normally the fund-only ones, are left out of the GeoJSON
+and counted as `fund_only_offsets` in `manifest.json`; the count includes any other current offset
+with no polygon. `offset-trend-<sha8>.json` has the rows `offset_id`, `year`, `ndvi_median`,
+`valid_fraction`, `observation_count` and `ring_ndvi_median`, which is null when the offset was
+not compared and in a year where the ring has no result (no ring row or a null median); its manifest entry records `crs`, `resolution_m`,
 `window_start` and `window_end` once. `offset-overlap-<sha8>.json` has the rows `offset_id`,
 `project_id`, `project_name`, `overlap_ha`, `share_of_offset`, `share_of_project`, `touches_cea` and
 `is_sliver`. While the CEA row in data/SOURCES.md is not true, every `touches_cea` value in `offset-overlap` is written as null (the column and rows stay), the manifest entry gains `withheld_touches_cea_rows` with the count nulled, and stdout names the count; with the row true the file and entry are unchanged. `offset-trend-sensitivity-<sha8>.json` has the rows `method`, `parameter`,
@@ -419,8 +422,8 @@ ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build of
 Ingest offsets is `accu-tracker ingest offsets` at the default page size of 500, and `--yes` covers
 that download. Curate offsets curates every raw offsets snapshot that has no curated rows or
 geometry file yet, then rewrites `curated/offset_accu_overlap.parquet`. Load offsets rebuilds
-`raw.offsets_rows`, `raw.offset_geometry`, `raw.offset_accu_overlap` and
-`raw.offset_vegetation_trend` in one transaction. The dbt snapshot-offsets step is the same replay
+`raw.offsets_rows`, `raw.offset_geometry`, `raw.offset_accu_overlap`, `raw.offset_vegetation_trend`,
+`raw.offset_ring_vegetation_trend` and `raw.offset_ring_land_fraction` in one transaction. The dbt snapshot-offsets step is the same replay
 as `accu-tracker dbt snapshot-offsets`, and the build is `dbt build --select tag:offsets`. Warned
 tests such as `warn_offset_mass_change` are listed and do not fail the run.
 

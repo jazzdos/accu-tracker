@@ -74,7 +74,7 @@ Add a luminosity inventory entry and an ops log entry, following `profiles/ops.m
 
 The service passes `--publish`, so after a successful build the monthly run exports the site data and uploads it. The bucket, distribution id and optional prefix reach the command as `ACCU_TRACKER_UPLOAD_BUCKET`, `ACCU_TRACKER_CLOUDFRONT_DISTRIBUTION` and `ACCU_TRACKER_UPLOAD_PREFIX` (default `data/`).
 
-The export also writes and uploads the WA offsets files (`offsets`, `offset-trend`, `offset-overlap`) when the offsets row in `data/SOURCES.md` has `redistribute_public` true, and otherwise records the reason under `skipped.offsets` in `manifest.json`. The monthly export runs before the offsets steps, so it carries the offsets build of the previous month; a manual `accu-tracker export && accu-tracker upload` after an offsets build publishes the new one.
+The export also writes and uploads the WA offsets files (`offsets`, `offset-trend`, `offset-overlap`, `offset-trend-sensitivity` and `offset-points`) when the offsets row in `data/SOURCES.md` has `redistribute_public` true, and otherwise records the reason under `skipped.offsets` in `manifest.json`. When the offsets files are written, it also writes `wa-boundary`, unless the ABS row in `data/SOURCES.md` does not have `redistribute_public` true or no raw ABS snapshot exists; then `skipped['wa-boundary']` in `manifest.json` records the reason. The snapshot comes from `accu-tracker ingest abs-states --yes`, which the monthly run does not run. The monthly export runs before the offsets steps, so it carries the offsets build of the previous month; a manual `accu-tracker export && accu-tracker upload` after an offsets build publishes the new one.
 
 ### Uploader credential file
 
