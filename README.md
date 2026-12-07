@@ -323,7 +323,7 @@ rationale, offset conditions, offset and project location text, and the offset's
 project number and decision number. `format_version` stays 1.
 
 Two map files are written with them. `offset-points-<sha8>.geojson` has one Point feature per
-current offset that has a polygon (the same offsets, in the same order, as `offsets-<sha8>.geojson`)
+offset in `offsets-<sha8>.geojson` (the same offsets, in the same order)
 with the properties `offset_id` and `trend_class`. Each point is `shapely.point_on_surface` of the
 stored, unsimplified EPSG:7844 polygon, transformed once to EPSG:4326 and rounded to 1e-6 degree;
 its manifest entry records the offsets fields above, the transformation and `point_method`. It is

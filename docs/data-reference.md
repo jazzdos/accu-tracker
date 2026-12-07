@@ -394,12 +394,12 @@ Every offsets entry carries `offsets_as_of`, `source_crs` (`EPSG:7844`), `target
 ### `offset-points-<sha8>.geojson`
 
 - File: `offset-points-<sha8>.geojson`. Manifest key `offset-points`. Optional.
-- Format: GeoJSON FeatureCollection. Grain: one Point per current offset that has a curated polygon, in the same order as `offsets`.
+- Format: GeoJSON FeatureCollection. Grain: one Point per offset in `offsets`, in the same order.
 - CRS: EPSG:4326, longitude then latitude, rounded to 0.000001 degree. Manifest extras: the common offsets fields, `transformation`, `point_method`.
 - Source: `marts.fct_offset_vegetation_summary` and the stored, unsimplified EPSG:7844 polygon. The point is the polygon's point on surface, so it lies inside the polygon, transformed once to EPSG:4326. The unrounded point is kept when rounding would move it off the stored polygon.
 - Gate: WA Offsets Register - Offsets (DWER-078), DEA Sentinel-2 ARD.
 
-The offsets page draws the points at wide zoom so small sites show. An offset whose simplified polygon is empty after rounding is left out of `offsets` but not of this file.
+The offsets page draws the points at wide zoom so small sites show. An offset whose simplified polygon is empty after rounding is left out of both `offsets` and this file.
 
 | Field | Type | Units | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |

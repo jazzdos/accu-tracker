@@ -62,8 +62,9 @@ offsets with no curated geometry (the fund-only offsets) are left out of the Geo
 in ``fund_only_offsets``.
 
 Two map files are written with the offsets files. ``offset-points-<sha8>.geojson`` holds one
-Point per current offset that has a curated geometry (the same offsets, in the same order, as
-``offsets-<sha8>.geojson``), with ``offset_id`` and ``trend_class`` as its only properties. The
+Point per offset kept in ``offsets-<sha8>.geojson``, so the two files hold the same offsets in
+the same order by construction, also when an offset is dropped from ``offsets`` for an empty
+polygon, with ``offset_id`` and ``trend_class`` as its only properties. The
 point is ``shapely.point_on_surface`` of the stored, unsimplified EPSG:7844 polygon, transformed
 once to EPSG:4326 and rounded to ``COORDINATE_PRECISION`` degrees (the unrounded point is kept
 when rounding would move it off the stored polygon). Its manifest entry carries the offsets
@@ -87,7 +88,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -764,22 +765,19 @@ def _offsets_collection(
 
 
 def _offset_points_collection(
-    con: duckdb.DuckDBPyConnection, geometry_path: Path, as_of: str
+    geometry_path: Path, kept: Sequence[tuple[str, str]]
 ) -> tuple[dict[str, Any], str]:
-    """GeoJSON FeatureCollection of one point per current offset with a stored polygon.
+    """GeoJSON FeatureCollection of one point per offset kept in ``offsets``.
 
-    The offsets and their order are those of ``_offsets_collection``. Each point is
+    ``kept`` holds (offset_id, trend_class) of the features ``_offsets_collection`` kept, in
+    their order: the offsets and their order are those of that collection, so an offset dropped
+    there (no polygon, or empty after simplification and rounding) is dropped here. Each point is
     ``point_on_surface`` of the stored (unsimplified) EPSG:7844 polygon, transformed to
     EPSG:4326 with the transformer of ``_web_features`` and rounded to ``COORDINATE_PRECISION``;
     when the rounded point is no longer covered by the stored polygon the unrounded point is
     kept. Returns the collection and the description of the transformation actually used, or
     ``NO_TRANSFORMATION`` when no point was transformed.
     """
-    classes = dict(
-        con.execute(
-            "select offset_id, trend_class from marts.fct_offset_vegetation_summary"
-        ).fetchall()
-    )
     gdf = geopandas.read_parquet(geometry_path, columns=["offset_id", "geometry"])
     expect_epsg(gdf.crs, SOURCE_EPSG)
     stored = gdf.set_index("offset_id").geometry
@@ -788,9 +786,7 @@ def _offset_points_collection(
     back = pyproj.Transformer.from_crs(TARGET_EPSG, SOURCE_EPSG, always_xy=True)
     features: list[dict[str, Any]] = []
     transformed = False
-    for offset_id in sorted(classes, key=_offset_order):
-        if offset_id not in stored.index:
-            continue
+    for offset_id, trend_class in kept:
         polygon = stored.loc[offset_id]
         point = shapely.point_on_surface(polygon)
         lon, lat = transformer.transform(point.x, point.y)
@@ -803,7 +799,7 @@ def _offset_points_collection(
             {
                 "type": "Feature",
                 "geometry": mapping(chosen),
-                "properties": {"offset_id": offset_id, "trend_class": classes[offset_id]},
+                "properties": {"offset_id": offset_id, "trend_class": trend_class},
             }
         )
     # Only valid after a transform ran; it raises ProjError before that.
@@ -897,8 +893,12 @@ def _write_offsets(
     written = _write_json(sensitivity, paths.export_dir, "offset-trend-sensitivity")
     record("offset-trend-sensitivity", written, len(sensitivity))
     files["offset-trend-sensitivity"].update(common)
+    kept = [
+        (f["properties"]["offset_id"], f["properties"]["trend_class"])
+        for f in collection["features"]
+    ]
     points, points_transformation = _offset_points_collection(
-        con, paths.offsets_geometry_parquet(as_of), as_of
+        paths.offsets_geometry_parquet(as_of), kept
     )
     written = _write_json(points, paths.export_dir, "offset-points", ext="geojson")
     record("offset-points", written, len(points["features"]))
