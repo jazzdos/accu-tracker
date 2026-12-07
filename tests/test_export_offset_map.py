@@ -119,6 +119,45 @@ def test_each_offset_point_lies_inside_its_stored_polygon(
         assert polygon.covers(shapely.Point(x, y))
 
 
+def test_offset_emptied_by_rounding_is_missing_from_both_files(
+    offsets_paths: Paths,  # noqa: F811
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    baseline = export_offsets(offsets_paths, tmp_path)
+    before = exported_json(offsets_paths, baseline, "offsets")["features"]
+    parquet = offsets_paths.offsets_geometry_parquet(OFFSETS_AS_OF)
+    stored = geopandas.read_parquet(parquet)
+    expect_epsg(stored.crs, 7844)
+    stored_ids = set(stored["offset_id"])
+    chosen = next(
+        f["properties"]["offset_id"] for f in before if f["properties"]["offset_id"] in stored_ids
+    )
+    sliver = shapely.geometry.Polygon([(120, -30), (120.0000001, -30), (120.0000001, -29.9999999)])
+    stored.loc[stored["offset_id"] == chosen, "geometry"] = sliver
+    stored.to_parquet(parquet)
+    with caplog.at_level("WARNING", logger="accu_tracker.export"):
+        manifest = export_offsets(offsets_paths, tmp_path)
+    offsets = exported_json(offsets_paths, manifest, "offsets")["features"]
+    points = exported_json(offsets_paths, manifest, "offset-points")["features"]
+    offsets_ids = [f["properties"]["offset_id"] for f in offsets]
+    point_ids = [f["properties"]["offset_id"] for f in points]
+    assert chosen not in offsets_ids
+    assert chosen not in point_ids
+    assert point_ids == offsets_ids
+    assert point_ids == sorted(point_ids, key=_offset_order)
+    assert len(offsets_ids) == len(before) - 1
+    assert len(point_ids) == len(before) - 1
+    assert any(
+        "dropped from offsets" in r.getMessage() and chosen in r.getMessage()
+        for r in caplog.records
+    )
+    trend_class = {f["properties"]["offset_id"]: f["properties"]["trend_class"] for f in offsets}
+    for feature in points:
+        offset_id = feature["properties"]["offset_id"]
+        assert feature["properties"]["trend_class"] == trend_class[offset_id]
+
+
 def test_wa_boundary_feature(offsets_paths: Paths, tmp_path: Path) -> None:  # noqa: F811
     manifest = export_offsets(offsets_paths, tmp_path)
     features = exported_json(offsets_paths, manifest, "wa-boundary")["features"]
