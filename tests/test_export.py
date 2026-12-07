@@ -1329,6 +1329,107 @@ def test_offset_trend_and_overlap_records(offsets_paths: Paths, tmp_path: Path) 
     assert [tuple(r[k] for k in OFFSET_OVERLAP_FIELDS) for r in overlap] == want_overlap
 
 
+OVERLAP_QUERY = (
+    "select offset_id, project_id, project_name, overlap_ha, share_of_offset, "
+    "share_of_project, touches_cea, is_sliver "
+    "from marts.fct_offset_accu_overlap order by offset_id, project_id"
+)
+
+
+def mark_touches_cea(paths: Paths, tmp_path: Path) -> Paths:
+    """Paths over a warehouse copy whose overlap rows carry both true and false touches_cea."""
+    copy = copy_warehouse(paths, tmp_path)
+    con = duckdb.connect(str(copy))
+    try:
+        # The fixture has a single overlap row; add a second so both values can be present.
+        con.execute(
+            "insert into marts.fct_offset_accu_overlap "
+            "select * replace ('XTEST000001' as project_id) from marts.fct_offset_accu_overlap"
+        )
+        con.execute(
+            "update marts.fct_offset_accu_overlap set touches_cea = (project_id <> 'XTEST000001')"
+        )
+        values = {
+            row[0]
+            for row in con.execute(
+                "select touches_cea from marts.fct_offset_accu_overlap"
+            ).fetchall()
+        }
+    finally:
+        con.close()
+    assert values == {True, False}
+    return Paths(root=paths.root, duckdb_override=copy)
+
+
+def overlap_export_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("offset-overlap:")]
+
+
+@pytest.mark.parametrize("cea", ["false", None], ids=str)
+def test_offset_overlap_touches_cea_withheld_when_cea_not_redistributable(
+    offsets_paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str], cea: str | None
+) -> None:
+    marked = mark_touches_cea(offsets_paths, tmp_path)
+    sources_md = offsets_sources(tmp_path)
+    if cea is not None:
+        sources.upsert(
+            sources_md,
+            sources.SourceRow(
+                CEA_SOURCE, "https://example.invalid", "CC BY 4.0", "2026-11-01", "0" * 64, "n/a",
+                cea, "",
+            ),
+        )  # fmt: skip
+    capsys.readouterr()
+    manifest = run_export(marked, sources_md)
+    out = capsys.readouterr().out
+    want = mart_rows(marked, OVERLAP_QUERY)
+    non_null = sum(1 for row in want if row[6] is not None)
+    assert non_null > 0
+    overlap = exported_json(marked, manifest, "offset-overlap")
+    assert len(overlap) == len(want)
+    assert all(set(r) == set(OFFSET_OVERLAP_FIELDS) for r in overlap)
+    assert all(r["touches_cea"] is None for r in overlap)
+    got = [tuple(r[k] for k in OFFSET_OVERLAP_FIELDS) for r in overlap]
+    assert [(*g[:6], g[7]) for g in got] == [(*w[:6], w[7]) for w in want]
+    entry = manifest["files"]["offset-overlap"]
+    assert entry["withheld_touches_cea_rows"] == non_null
+    assert entry["rows"] == len(want)
+    assert overlap_export_lines(out) == [
+        f"offset-overlap: {non_null} touches_cea value(s) withheld "
+        "(the CEA source row is not redistributable)"
+    ]
+    for logical in ("offsets", "offset-trend", "offset-trend-sensitivity", "offset-points"):
+        assert logical in manifest["files"]
+    assert manifest["skipped"] == {}
+
+
+def test_offset_overlap_touches_cea_kept_when_cea_redistributable(
+    offsets_paths: Paths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seed_cea(offsets_paths)
+    marked = mark_touches_cea(offsets_paths, tmp_path)
+    sources_md = offsets_sources(tmp_path)
+    sources.upsert(
+        sources_md,
+        sources.SourceRow(
+            CEA_SOURCE, "https://example.invalid", "CC BY 4.0", "2026-11-01", "0" * 64, "n/a",
+            "true", "",
+        ),
+    )  # fmt: skip
+    capsys.readouterr()
+    manifest = run_export(marked, sources_md)
+    out = capsys.readouterr().out
+    want = mart_rows(marked, OVERLAP_QUERY)
+    overlap = exported_json(marked, manifest, "offset-overlap")
+    assert [tuple(r[k] for k in OFFSET_OVERLAP_FIELDS) for r in overlap] == want
+    assert {r["touches_cea"] for r in overlap} == {True, False}
+    entry = manifest["files"]["offset-overlap"]
+    assert "withheld_touches_cea_rows" not in entry
+    assert {"offsets_as_of", "licence", "attribution"} <= set(entry)
+    assert set(entry) == set(manifest["files"]["offset-trend-sensitivity"])
+    assert overlap_export_lines(out) == []
+
+
 def test_offsets_files_carry_no_withheld_text(offsets_paths: Paths, tmp_path: Path) -> None:
     manifest = export_offsets(offsets_paths, tmp_path)
     dim_fields = ("proponent", "delivery_agent", "security_arrangements", "governance_arrangements")

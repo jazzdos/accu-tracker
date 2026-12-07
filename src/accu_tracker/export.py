@@ -61,6 +61,13 @@ party fields in
 offsets with no curated geometry (the fund-only offsets) are left out of the GeoJSON and counted
 in ``fund_only_offsets``.
 
+``offset-overlap`` follows the CEA gate too: its ``touches_cea`` column is derived from the
+curated CEA. While the CEA source row is not true (false or missing), every row is still written,
+with ``touches_cea`` null, a line ``offset-overlap: N touches_cea value(s) withheld`` is printed
+with the reason (N is the number of non-null values nulled), and the manifest entry records
+``withheld_touches_cea_rows: N``. When the row is true the file and entry are unchanged and the
+key is absent.
+
 Two map files are written with the offsets files. ``offset-points-<sha8>.geojson`` holds one
 Point per offset kept in ``offsets-<sha8>.geojson``, so the two files hold the same offsets in
 the same order by construction, also when an offset is dropped from ``offsets`` for an empty
@@ -122,7 +129,9 @@ TABLE_SOURCES: dict[str, tuple[str, ...]] = {
     "summary": (REGISTER_SOURCE,),
     # Trend rows with extent EXTENT_CEA also derive from CEA_SOURCE. That source is conditional and
     # deliberately not listed, so a false or missing CEA row withholds those rows (see
-    # cea_redistributable and REQUIRED_TABLE_SOURCES) instead of refusing the export.
+    # cea_redistributable and REQUIRED_TABLE_SOURCES) instead of refusing the export. The same
+    # holds for offset-overlap: its touches_cea comes from the curated CEA, so a false or missing
+    # CEA row nulls that column (see _write_offsets) rather than refusing the export.
     "trend": (AREAS_SOURCE, DEA_S2_SOURCE),
     "project-areas": (AREAS_SOURCE, REGISTER_SOURCE),
     "cea": (CEA_SOURCE,),
@@ -843,13 +852,30 @@ def _write_offsets(
     as_of: str,
     record: Callable[[str, tuple[str, str], int], None],
     files: dict[str, dict[str, Any]],
+    *,
+    withhold_cea: bool = False,
 ) -> None:
-    """Write the four offsets files and add their manifest entries to ``files``."""
+    """Write the four offsets files and add their manifest entries to ``files``.
+
+    With ``withhold_cea`` every ``touches_cea`` value of the overlap rows is nulled, because it
+    derives from the curated CEA, and the count of non-null values nulled is recorded and printed.
+    """
     collection, transformation, fund_only = _offsets_collection(
         con, paths.offsets_geometry_parquet(as_of), as_of
     )
     trend = _records(con, OFFSET_TREND_QUERY)
     overlap = _records(con, OFFSET_OVERLAP_QUERY)
+    withheld_touches_cea = 0
+    if withhold_cea:
+        for row in overlap:
+            if row["touches_cea"] is not None:
+                withheld_touches_cea += 1
+                row["touches_cea"] = None
+        print(
+            f"offset-overlap: {withheld_touches_cea} touches_cea value(s) withheld "
+            f"({CEA_WITHHELD_REASON})",
+            flush=True,
+        )
     grid = con.execute(OFFSET_TREND_GRID_QUERY).fetchall()
     common = {
         "offsets_as_of": as_of,
@@ -889,6 +915,8 @@ def _write_offsets(
     written = _write_json(overlap, paths.export_dir, "offset-overlap")
     record("offset-overlap", written, len(overlap))
     files["offset-overlap"].update(common)
+    if withhold_cea:
+        files["offset-overlap"]["withheld_touches_cea_rows"] = withheld_touches_cea
     sensitivity = _records(con, OFFSET_SENSITIVITY_QUERY)
     written = _write_json(sensitivity, paths.export_dir, "offset-trend-sensitivity")
     record("offset-trend-sensitivity", written, len(sensitivity))
@@ -1060,7 +1088,7 @@ def run_export(paths: Paths, sources_md: Path, *, now: datetime | None = None) -
             if data_reason is not None:
                 offsets_reason, offsets_stdout = data_reason
         if offsets_reason is None:
-            _write_offsets(con, paths, offsets_as_of, record, files)
+            _write_offsets(con, paths, offsets_as_of, record, files, withhold_cea=withhold_cea)
             boundary_reason = wa_boundary_skip_reason(sources_md, paths, public=True)
             if boundary_reason is not None:
                 skipped["wa-boundary"] = boundary_reason
