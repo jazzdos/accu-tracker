@@ -305,3 +305,11 @@ what: Push main from the Mac to origin (6029b23 onward, ending with this entry's
 why: Jarrod asked on 2026-12-07 for the dbt docs on the site under /docs (design A approved the same day) and approved the page sentence fix. story done ran the test and lint gates for st-c158 and st-542c, and both passed. The first st-542c run was stopped by another session's pkill of "bin/pytest -q" (exit 143), and the rerun passed. A gitleaks scan of 6029b23..bd26f17 found no leaks.
 backup path: none on a host. The previous site is main at 6029b23, and reverting the two merges and pushing redeploys it; sync --delete then removes docs/index.html from the bucket.
 ```
+
+```text
+date: 2026-12-07
+host: the Mac, with GitHub Actions and the site bucket
+what: Outcome of the push in the previous entry. Main was pushed to origin at 3684369 (6029b23..3684369). site.yml run 47767853537 and ci.yml run 47767853407 for that commit concluded success, and site.yml's "Build the dbt docs page" step passed. Read through CloudFront with the site's basic auth, /docs/index.html returns 200 (3,171,977 bytes, dbt_version 1.12.8) and holds "send_anonymous_usage_stats": false once and the true form nowhere. It holds no /home/runner or /Users/ path, and its 161 compiled_path entries all start target/compiled/. The same path without basic auth returns 401. offsets.html carries "the site over its fitted years", and index.html and offsets.html both carry the model-docs link to docs/index.html. A copy of the deployed page, served on 127.0.0.1 and loaded in headless Chrome, rendered the model tree and fct_offset_surroundings with its description and columns. It requested no third-party host. Its only failed requests were three same-origin 404s from dbt's own unrendered template strings (two getIcon icon paths and a favicon require).
+why: Records the outcome of the st-c158 and st-542c site deploy.
+backup path: none on a host, as in the previous entry.
+```
