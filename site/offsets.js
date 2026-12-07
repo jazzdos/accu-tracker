@@ -97,7 +97,7 @@
   // dbt/dbt_project.yml and are used for the legend text only; the class comes from dbt.
   const TREND_ALPHA = 0.1;
   const TREND_MIN_YEARS = 4;
-  // Mirrors dbt var min_observations: clear observations a year needs to count towards the fit.
+  // Mirrors dbt var min_observations: observation times (distinct acquisition times in the year's window) a year needs to count towards the fit.
   const MIN_OBSERVATIONS = 3;
   const SVG_NS = "http://www.w3.org/2000/svg";
   const NOT_PUBLISHED_MESSAGE = "The WA offsets data is not published yet.";
@@ -1095,7 +1095,7 @@
     return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
 
-  // The window rule of fct_offset_vegetation_summary: enough clear observations, an NDVI value,
+  // The window rule of fct_offset_vegetation_summary: enough observation times, an NDVI value,
   // and a year on or after the decision year (when there is one).
   function isFittedYear(row, decisionYear) {
     return (
@@ -1122,7 +1122,7 @@
         reason =
           decisionYear !== null && year < decisionYear
             ? "before the decision year"
-            : "fewer than " + MIN_OBSERVATIONS + " clear observations";
+            : "fewer than " + MIN_OBSERVATIONS + " observation times in the window";
       }
       points.push({
         year,

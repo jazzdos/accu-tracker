@@ -46,7 +46,10 @@ Mirrors dbt var ``offset_trend_alpha``.
 TREND_MIN_YEARS = 4
 """Fitted years below which an offset is not tested; mirrors dbt var ``offset_trend_min_years``."""
 MIN_OBSERVATIONS = 3
-"""Clear observations per year; mirrors dbt var ``min_observations``."""
+"""Observation times (distinct acquisition times in a year's window) a year needs.
+
+Mirrors dbt var ``min_observations``.
+"""
 SMALL_SITE_MIN_PIXELS = 50
 """Pixel count below which a site is small; mirrors dbt var ``offset_min_pixels``."""
 

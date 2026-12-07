@@ -398,12 +398,22 @@
     return "Measured over a mix of Carbon Estimation Areas and the whole project area.";
   }
 
+  // Mirrors s2_trend.FAMILIES, the families the Sentinel-2 run measures; a test checks they match.
+  const MEASURED_FAMILIES = [
+    "environmental plantings",
+    "plantation forestry",
+    "other vegetation",
+  ];
+
   function noTrendReason(methodFamily) {
     const family = String(methodFamily).trim().toLowerCase();
-    if (family === "environmental plantings" || family === "plantation forestry") {
+    if (MEASURED_FAMILIES.includes(family)) {
       return "It was left out of the Sentinel-2 run.";
     }
-    return "NDVI is measured only for environmental plantings and plantation forestry projects.";
+    return (
+      "NDVI is measured only for environmental plantings, plantation forestry " +
+      "and other vegetation projects."
+    );
   }
 
   function popupHtml(attributes, data) {
