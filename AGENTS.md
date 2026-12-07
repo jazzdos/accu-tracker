@@ -1,7 +1,7 @@
 # accu-tracker
 
 Tracks changes in the Clean Energy Regulator's ACCU Scheme project register (monthly CSV) as a type-2 history, joins the area-based project boundaries from data.gov.au, and measures Sentinel-2 NDVI trends inside WA planting and plantation project areas.
-Design: `docs/plans/2026-10-29-design.md`. Stage 1 plan: `docs/plans/2026-10-29-stage-1.md`. Framework findings: `docs/research/framework-findings.md`.
+Design: `docs/plans/2026-10-29-design.md`. Stage 1 plan: `docs/plans/2026-10-29-stage-1.md`. Framework findings: `docs/research/framework-findings.md`. Method: `docs/method.md`. Published files and fields: `docs/data-reference.md`.
 
 ## Verification
 
@@ -45,6 +45,8 @@ Data root is `~/data/accu-tracker/{raw,external,interim,curated,reports}` plus `
 - `accu-tracker monthly --offsets` (off by default on the command line; `system/accu-tracker.service` passes it since 2026-11-18, ops-log entry of that date, and any change to its `--offsets` on luminosity, removal included, needs Jarrod's approval with an ops-log entry written first) runs ingest offsets, curate offsets, load offsets, dbt snapshot-offsets, dbt build offsets after every ACCU step, after export and upload, and after the ACCU build marker, also when the ACCU side has no change. The monthly ACCU load reads no offsets file and its dbt build runs with `--exclude tag:offsets`, so offsets cannot hold the ACCU publish. An offsets failure skips the remaining offsets steps and exits 4; an ACCU step failure exits 1.
 
 ## Locked decisions
+
+Each has a record in `docs/decisions/` (0001 to 0004, in this order).
 
 - conda with `environment.yml`, not uv; one environment per project (geospatial-framework ADR 0001).
 - dbt-duckdb owns transforms, history and data tests; Python owns ingest, curation and rasters (design 2026-10-29).

@@ -6,6 +6,9 @@ inside the Western Australian plantings and plantation projects. Stage 1 of a tw
 it is also the spike test of the owner's [geospatial-framework](https://github.com/jazzdos/geospatial-framework)
 on a greenfield repo (findings in `docs/research/framework-findings.md`).
 
+The method in one place: `docs/method.md`. Every published file and field: `docs/data-reference.md`.
+Decision records: `docs/decisions/`.
+
 ## Architecture
 
 ```mermaid
