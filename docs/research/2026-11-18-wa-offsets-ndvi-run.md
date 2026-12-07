@@ -1,5 +1,7 @@
 # WA offsets NDVI run
 
+> Note, 2026-12-07: the trend rule in this note (a 0.005 NDVI per year slope threshold, classes flat, rising, falling and none) was superseded. The current rule is a Mann-Kendall test at alpha 0.10 on at least 4 fitted years with a Theil-Sen slope, giving rising, falling, no_clear_trend and not_tested (see `docs/method.md`, section "Fitted years and slope" and the trend class table). The counts and the 0.005 rule below are kept as the record of the 2026-11-18 run.
+
 Results of the Sentinel-2 NDVI run over the 553 measured WA environmental offsets, 2017 to 2026, for story st-0c64 (design `docs/plans/2026-11-15-offsets-register-design.md`). The run and a retry of 15 failed offset-years were made on the host `luminosity` between 2026-11-16 and 2026-11-18, and the figures were read from the logs, the curated parquet and the DuckDB file there, read-only. This note holds counts and distributions only. No register row, offset name, proponent or location is copied here. Offset identifiers appear only in the retried-offset line and the failed-years line. The raw data and the curated files stay on `luminosity`.
 
 ## Summary

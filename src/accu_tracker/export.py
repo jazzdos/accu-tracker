@@ -58,8 +58,8 @@ when nothing is skipped), when the offsets row in ``data/SOURCES.md`` is missing
 party fields in
 ``OFFSET_WITHHELD_FIELDS`` are never written. Each offsets manifest entry records the offsets
 ``as_of``, the CRS pair, the area CRS and unit, the licence and the attribution. Current
-offsets with no curated geometry (the fund-only offsets) are left out of the GeoJSON and counted
-in ``fund_only_offsets``.
+offsets with no curated polygon, normally the fund-only ones, are left out of the GeoJSON and
+counted in ``fund_only_offsets``; the count includes any other current offset with no polygon.
 
 ``offset-overlap`` follows the CEA gate too: its ``touches_cea`` column is derived from the
 curated CEA. While the CEA source row is not true (false or missing), every row is still written,

@@ -14,7 +14,8 @@ clean-targets: ["target", "dbt_packages"]
 vars:
   # Register snapshot date to replay; null means the latest as_of in stg_register_tracked.
   as_of: null
-  # Clear observations an annual NDVI median needs to count towards a trend.
+  # observation_count (distinct acquisition times loaded in the year's window) an annual NDVI
+  # median needs to count towards a trend.
   min_observations: 3
   # Mann-Kendall two-sided p below which a fitted trend is rising or falling. Read by
   # models/marts/fct_vegetation_summary.sql and models/marts/fct_offset_vegetation_summary.sql, so
