@@ -321,3 +321,11 @@ what: Push main from the Mac to origin (7676810 onward, ending with this entry's
 why: Jarrod asked on 2026-12-07 to complete all stories; st-615b was filed from st-c9ed during the run. story done ran the test and lint gates for st-b665, st-c9ed and st-615b, and all passed. The first st-615b run was stopped by another session's pkill -f "pytest -q" (test gate exit -1), and the rerun passed. A gitleaks scan of 7676810..f84794c found no leaks.
 backup path: none on a host. The previous site is main at 7676810; reverting the three merges and pushing redeploys it.
 ```
+
+```text
+date: 2026-12-08
+host: the Mac, with GitHub Actions and the site bucket
+what: Outcome of the push in the previous entry. Main was pushed to origin at 8ddd38b (7676810..8ddd38b), after a gitleaks scan of the range found no leaks. site.yml run 47945803402 and ci.yml run 47945803861 for that commit concluded success, and site.yml's "Build the dbt docs page" step passed. Read through CloudFront with the site's basic auth, all four files return 200. dashboard.js has MEASURED_FAMILIES equal to environmental plantings, plantation forestry and other vegetation, and the three-family no-trend text. offsets.html carries "fewer than 3 Sentinel-2 observation times in the August to October window are left out", offsets.js carries "observation times in the window", and neither file still holds "clear observations". /docs/index.html (3,172,403 bytes) carries the new baseline_available description ("registration year is 2017 or later") and holds "send_anonymous_usage_stats": false once, the true form nowhere, and no /home/runner or /Users/ path. The same path without basic auth returns 401.
+why: Records the outcome of the st-b665, st-c9ed and st-615b site deploy.
+backup path: none on a host, as in the previous entry.
+```
